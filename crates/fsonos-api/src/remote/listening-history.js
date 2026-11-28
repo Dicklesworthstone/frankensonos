@@ -130,9 +130,9 @@ const ListeningHistoryRemote = (() => {
           let payload, reason = '';
           try { payload = replayOf(row, source); } catch (e) { reason = message(e); }
           const review = el('button', { type: 'button', text: 'Review replay or queue',
-            disabled: !payload || !control.pick(row), onclick: () => {
+            disabled: !payload || state.loading || state.stale, onclick: () => {
               if (!control.pick(row) || !payload) return;
-              if (onreplay(payload) === false) error.textContent = 'The source editor did not open. Use Play a link or stream.';
+              if (onreplay(payload) === false) error.textContent = 'The recorded source could not be imported. Finish or clear the current source draft, then try again.';
             } });
           entry.append(review);
           if (reason) entry.append(el('p', { class: 'by', text: `Replay unavailable here: ${reason}` }));
@@ -150,17 +150,34 @@ const ListeningHistoryRemote = (() => {
     refresh.addEventListener('click', () => { void control.refresh(); });
     details.addEventListener('toggle', (event) => {
       if (event.target !== details) return;
-      if (details.open) void control.refresh(); else control.close();
+      if (details.open && !doc.hidden) void control.refresh(); else control.close();
     });
-    const closeWhenHidden = () => { if (doc.hidden) control.close(); };
+    function suspend() { details.open = false; control.close(); }
+    const closeWhenHidden = () => { if (doc.hidden) suspend(); };
     doc.addEventListener('visibilitychange', closeWhenHidden);
     render(control.state);
-    return { node, model: control, dispose: () => { doc.removeEventListener('visibilitychange', closeWhenHidden); control.dispose(); } };
+    return { node, model: control, suspend, dispose: () => { doc.removeEventListener('visibilitychange', closeWhenHidden); control.dispose(); } };
   }
-  return { routes, limits, playsOf, visible, replayOf, model, panel };
+  function dashboard({ call, replay, source, document: doc = document }) {
+    function element(tag, attrs = {}, ...children) {
+      const node = doc.createElement(tag);
+      for (const [key, value] of Object.entries(attrs)) {
+        if (value === false) continue;
+        if (key === 'text') node.textContent = value;
+        else if (key === 'onclick') node.addEventListener('click', value);
+        else node.setAttribute(key, value === true ? '' : String(value));
+      }
+      node.append(...children);
+      return node;
+    }
+    return panel({ document: doc, el: element, source, onreplay: replay,
+      call: (_, { query, signal }) => call('/history?' + new URLSearchParams(query), undefined, { signal }),
+    });
+  }
+  return { routes, limits, playsOf, visible, replayOf, model, panel, dashboard };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ListeningHistoryRemote;
-else {
+else if (typeof ROUTES !== 'undefined') {
   Object.assign(ROUTES, ListeningHistoryRemote.routes);
   const listeningPanel = ListeningHistoryRemote.panel({ call, el,
     source: SourcePlayerRemote.source,

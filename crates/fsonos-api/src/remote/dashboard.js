@@ -108,7 +108,7 @@
     }
     if (url.endsWith('/eq')) return { room: decodeURIComponent(url.split('/')[2]).split('@')[0], bass: 0, treble: 0, loudness: true };
     if (url.startsWith('/history')) return ['The Space Between', 'Soft Landing', 'Weightless', 'Another Morning'].map((name, i) => ({ title: name,
-      artist: ['Canopy', 'Mira Sol', 'Northlight Ensemble', 'Adrian Vale'][i], source_uri: `demo:history${i}`, played_at: Math.floor(Date.now() / 1000) - (i + 1) * 420 }));
+      artist: ['Canopy', 'Mira Sol', 'Northlight Ensemble', 'Adrian Vale'][i], room: ['Studio', 'Terrace', 'Reading room', 'Studio'][i], source_uri: `spotify:track:${String(i + 1).padStart(22, '0')}`, played_at: Math.floor(Date.now() / 1000) - (i + 1) * 420 }));
     throw new Error('No preview fixture for this request.');
   }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -172,6 +172,13 @@
     workspace?.invalidate(targets);
     if (active && targets.includes(controller.state.selected)) await session.load();
   } });
+  let listeningHistory;
+  if (typeof ListeningHistoryRemote !== 'undefined') {
+    listeningHistory = ListeningHistoryRemote.dashboard({ call, source: SourcePlayerRemote.source,
+      replay: demo ? null : payload => active && !immersive && sourcePlayer.offer(payload),
+    });
+    $('history').after(listeningHistory.node);
+  }
   if (typeof QueueCopyPanel !== 'undefined') {
     queueCopy = QueueCopyPanel.dashboard({ call, controller, canOpen: () => !demo && active && !immersive,
       completed: async targets => {
@@ -249,7 +256,7 @@
     $('stage').classList.toggle('immersive', value); document.body.classList.toggle('is-immersive', value); $('exit-immerse').hidden = !value;
     for (const n of document.querySelectorAll('.sidebar,.topbar,.greeting,.demo-banner,#summary,#error,#room-section,.intelligence-column,.lower-grid,.recent-section,.page-footer,.player-dock,.outcome,.mobile-nav')) n.inert = value;
     workspace?.immerse(value); renderer.immersive(value); resize();
-    if (value) { seek?.suspend(); playMode?.suspend(); roomGroups?.suspend(); sleepTimer?.suspend(); roomVolume?.suspend(); speakerSound?.suspend(); sceneCapture?.suspend(); routines?.suspend(); announcements?.suspend(); direction?.suspend(); djTargets?.suspend(); preferences?.suspend(); configuration?.suspend(); roomConfiguration?.suspend(); policyConfiguration?.suspend(); rehearsal?.suspend(); music?.suspend(); sourcePlayer?.suspend(); queueCopy?.suspend(); playlistSave?.suspend(); favorites?.suspend(); }
+    if (value) { listeningHistory?.suspend(); seek?.suspend(); playMode?.suspend(); roomGroups?.suspend(); sleepTimer?.suspend(); roomVolume?.suspend(); speakerSound?.suspend(); sceneCapture?.suspend(); routines?.suspend(); announcements?.suspend(); direction?.suspend(); djTargets?.suspend(); preferences?.suspend(); configuration?.suspend(); roomConfiguration?.suspend(); policyConfiguration?.suspend(); rehearsal?.suspend(); music?.suspend(); sourcePlayer?.suspend(); queueCopy?.suspend(); playlistSave?.suspend(); favorites?.suspend(); }
     else if (active) { seek?.resume(); playMode?.resume(); roomGroups?.resume(); sleepTimer?.resume(); roomVolume?.resume(); speakerSound?.resume(); sceneCapture?.resume(); routines?.resume(); announcements?.resume(); direction?.resume(); djTargets?.resume(); preferences?.resume(); configuration?.resume(); roomConfiguration?.resume(); policyConfiguration?.resume(); rehearsal?.resume(); music?.resume(); sourcePlayer?.resume(); queueCopy?.resume(); playlistSave?.resume(); favorites?.resume(); }
     if (value) {
       $('exit-immerse').focus();
@@ -582,7 +589,7 @@
   });
   function kick(user = false) { if (user) catalogsDirty = true; live.refresh(user); }
   function suspend() {
-    active = false; ++historyVersion;
+    active = false; ++historyVersion; listeningHistory?.suspend();
     clearTimeout(clockTimer); clockTimer = null; clearTimeout(searchTimer); searchTimer = null;
     live.suspend(); request.cancelReads();
     audio.stop('Microphone stopped while hidden. Enable it again explicitly to resume.');

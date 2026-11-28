@@ -525,10 +525,10 @@ const DashboardSource = (() => {
         let offered;
         try { offered = P.offeredSource(value); }
         catch (error) { state.message = C.problem(error); publish(); return false; }
-        if (state.loading || state.pending || manager.state.cached || state.catalog.basket.length || state.input.trim() || state.title.trim() || state.nativeQuery.trim() || state.playlist || state.lineIn) {
+        if (state.loading || state.pending || manager.state.cached || manager.state.recovery || state.catalog.basket.length || state.input.trim() || state.title.trim() || state.nativeQuery.trim() || state.destinationInput.trim() || state.playlist || state.lineIn) {
           state.open = true; state.message = 'Finish this source action, or clear its draft before importing another source.'; publish(); return false;
         }
-        open(); clearPlaylists(); clearLineIn(); state.sourceType = 'link'; state.input = offered.input; state.title = offered.title; state.mode = 'play'; publish(); return true;
+        open(); clearPlaylists(); clearLineIn(); state.sourceType = 'link'; state.destinationMode = 'selected'; state.input = offered.input; state.title = offered.title; state.mode = 'play'; publish(); return true;
       },
       async offerTracks(value) {
         if (disposed || !active || state.writing || manager.busy() || manager.state.recovery || manager.state.cached || controller.state.busy

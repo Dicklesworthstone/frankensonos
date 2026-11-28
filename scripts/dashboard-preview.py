@@ -24,13 +24,13 @@ SCRIPTS = [
     "room-configuration.js", "room-configuration-panel.js", "policy-configuration.js", "policy-configuration-panel.js", "source-targets.js", "source-player.js", "queue-copy.js", "queue-copy-panel.js",
     "dj-targets.js", "dj-targets-panel.js", "dashboard-source.js", "dashboard-playlist-save.js",
     "dashboard-playlist-save-panel.js", "favorites.js", "favorites-panel.js", "spotify-connect.js", "library-sync.js", "dashboard-music.js",
-    "dashboard.js",
+    "listening-history.js", "dashboard.js",
 ]
 STYLES = [
     "dashboard.css", "dashboard-library.css", "dashboard-queue.css", "dashboard-activity.css",
     "dashboard-announcements.css", "dashboard-direction.css", "dashboard-preferences.css", "dj-configuration.css",
     "dashboard-rehearsal.css", "dashboard-source.css", "queue-copy.css", "dj-targets.css", "dashboard-music.css",
-    "dashboard-playlist-save.css", "favorites.css", "room-configuration.css", "policy-configuration.css", "dashboard-equalizer.css", "room-sets.css",
+    "dashboard-playlist-save.css", "favorites.css", "room-configuration.css", "policy-configuration.css", "dashboard-equalizer.css", "room-sets.css", "listening-history.css",
 ]
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")

@@ -193,3 +193,11 @@ dialog{color:var(--text);background:var(--panel);border:1px solid var(--line-str
 .routines-dialog .dj-direction-grid label{display:grid;gap:7px;min-width:0;font-size:11px}
 .routines-dialog .dj-direction-grid .dj-direction-check{display:flex;align-items:center;gap:8px;min-height:44px}
 @media(max-width:600px){.routines-dialog{padding:20px}.routine-card,.routine-form,.routine-review{padding:14px}.routine-card-heading{display:block}.routine-status{display:block;margin-bottom:10px}.routine-times,.routines-dialog .dj-direction-grid{grid-template-columns:1fr}.routine-times{gap:3px}.routine-times dd{margin-bottom:9px}.routine-toolbar{gap:8px}.routine-actions{justify-content:space-between}}
+
+.recent-section .listening-history{--card:var(--panel);margin-top:1rem}
+.recent-section .listening-history-body{display:grid;gap:.75rem}
+.recent-section .listening-history-body .row{display:flex;align-items:end;gap:.75rem}
+.recent-section .listening-history-body input,.recent-section .listening-history-body select{border:1px solid var(--line-strong);border-radius:6px;padding:.45rem .65rem}
+.recent-section .listening-history-body .by,.recent-section .listening-history-body time{color:var(--muted)}
+.recent-section .listening-history-body button{padding:.5rem .8rem;min-height:40px;border:1px solid var(--line-strong);border-radius:6px;color:var(--accent)}
+.recent-section .listening-history-list{max-height:65vh;overflow-y:auto;scroll-padding:.5rem}

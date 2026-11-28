@@ -69,6 +69,19 @@ household's favorites, and plays the exact reviewed result rather than a new
 first-ranked match. These workflows share one mutation lane with transport and
 volume, retaining native policy and action logging.
 
+## Find a previous listen
+
+Under **In recent rotation**, expand **Recently played · find music again** to
+read the newest 20, 100 or 500 recorded plays. Filter the loaded window by
+title, artist, recorded room or source. Each occurrence keeps its listening
+time, including repeated plays of the same track.
+
+**Review replay or queue** copies the selected source into **Play a link**.
+Choose Play now, Queue next or Queue at end, review the current group and
+confirm. A historical room label never chooses the destination. Unsupported
+sources stay visible with the reason replay is unavailable. Searching and
+opening the editor leave playback untouched.
+
 ## Connect Spotify and refresh the music library
 
 Open **Music library** in the sidebar, or **Manage library** inside collection

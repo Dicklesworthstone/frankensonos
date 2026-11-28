@@ -544,3 +544,51 @@ test('dashboard catalog pagination buttons keep pages read-only until a source i
   assert.equal(f.writes().length, 0); assert.equal(f.source.state.input, '');
   assert.equal(f.source.state.pending, null);
 });
+
+test('dashboard searches recorded listens and queues the picked occurrence in the selected group', async () => {
+  const history = require('../crates/fsonos-api/src/remote/listening-history.js');
+  const player = require('../crates/fsonos-api/src/remote/source-player.js');
+  const f = await fixture({ dom: true }).ready();
+  const events = f.doc.createElement('div');
+  f.doc.addEventListener = events.addEventListener;
+  const row = { source_uri: uri('track'), title: 'Night music', artist: 'Quartet', room: 'Old label', played_at: 200 };
+  const reads = [];
+  const panel = history.dashboard({ document: f.doc, source: player.source, replay: value => f.source.offer(value),
+    call: async (url, body, options) => {
+      assert.equal(body, undefined); assert.equal(options.signal.aborted, false); reads.push(url);
+      return [row, { ...row, played_at: 100 }, { ...row, title: 'Morning', artist: 'Trio', source_uri: 'local:unavailable' }];
+    },
+  });
+  const all = (node, predicate) => typeof node !== 'object' ? []
+    : [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => all(child, predicate))];
+  assert.deepEqual(reads, []);
+  const details = panel.node.children[0]; details.open = true; details.fire('toggle');
+  await settled(() => panel.model.state.loaded);
+  assert.deepEqual(reads, ['/history?limit=20']);
+  const search = all(details, n => n.attributes.type === 'search')[0];
+  search.value = 'quartet'; search.fire('input');
+  const buttons = all(details, n => n.tag === 'button' && n.textContent === 'Review replay or queue');
+  assert.equal(buttons.length, 2, 'two listens to the same source stay distinct');
+  assert.equal(reads.length, 1, 'filtering only searches the observed window');
+  buttons[1].fire('click');
+  assert.equal(f.source.state.open, true); assert.equal(f.source.state.input, row.source_uri);
+  assert.equal(f.source.state.target, 'Den@S2'); assert.equal(f.source.state.pending, null);
+  assert.equal(f.source.edit('mode', 'end'), true);
+  const reviewed = await f.source.review(); assert.ok(reviewed);
+  assert.equal(f.writes().length, 0); assert.equal(await f.source.apply(reviewed), true);
+  assert.deepEqual(f.writes().map(({ url, body }) => [url, body]), [
+    ['/queue', { zone: 'Den@S2', source_uri: row.source_uri, title: row.title, next: false }],
+  ]);
+  panel.suspend(); assert.equal(details.open, false); assert.equal(panel.model.state.stale, true);
+  f.source.clearDraft(); buttons[0].fire('click'); assert.equal(f.source.state.input, '');
+});
+
+test('recorded source handoff preserves an existing room-set draft', async () => {
+  const f = await fixture().ready();
+  f.source.open(); f.source.edit('destinationMode', 'set'); f.source.edit('destinationInput', 'everywhere');
+  assert.equal(f.source.offer({ source_uri: uri('track') }), false);
+  assert.equal(f.source.state.destinationInput, 'everywhere'); assert.equal(f.source.state.input, '');
+  f.source.clearDraft(); f.source.edit('destinationMode', 'set');
+  assert.equal(f.source.offer({ source_uri: uri('track') }), true);
+  assert.equal(f.source.state.destinationMode, 'selected'); assert.equal(f.writes().length, 0);
+});
