@@ -1015,14 +1015,14 @@ fn search_query(req: &Request) -> Result<SearchRequest, Failure> {
 struct HistoryQuery {
     /// A room: only its group's plays.
     zone: Option<String>,
-    /// At most this many, newest first (default 20, at most 200).
+    /// At most this many, newest first (default 20, at most 500).
     limit: Option<usize>,
 }
 
 fn history_query(req: &Request) -> Result<HistoryQuery, Failure> {
     let limit = whole_number(req, "limit")?;
-    if limit.is_some_and(|n| n == 0 || n > 200) {
-        return Err(Failure::invalid("limit must be 1 to 200"));
+    if limit.is_some_and(|n| n == 0 || n > 500) {
+        return Err(Failure::invalid("limit must be 1 to 500"));
     }
     Ok(HistoryQuery {
         zone: query_param(req, "zone")?,

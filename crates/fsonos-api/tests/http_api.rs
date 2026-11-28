@@ -1199,6 +1199,10 @@ fn search_and_history_validate_and_answer_empty_without_a_store() {
     );
     let (status, plays) = api.get("/history");
     assert_eq!((status, plays), (200, json!([])));
+    let (status, plays) = api.get("/history?limit=500");
+    assert_eq!((status, plays), (200, json!([])));
+    let (status, _) = api.get("/history?limit=501");
+    assert_eq!(status, 422);
     let (status, err) = api.get("/history?limit=0");
     assert_eq!(
         (status, err["code"].as_str()),

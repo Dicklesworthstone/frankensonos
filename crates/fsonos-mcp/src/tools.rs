@@ -885,7 +885,7 @@ async fn search_and_play(
 }
 
 #[tool(
-    description = "What played recently, newest first: each play's URI, the room whose group played it, and when (unix seconds). Plays started through fsonos and by the DJ are recorded. Optional `zone` (a room) narrows it to that group; `limit` default 20, at most 200.",
+    description = "What played recently, newest first: each play's URI, the room whose group played it, and when (unix seconds). Plays started through fsonos and by the DJ are recorded. Optional `zone` (a room) narrows it to that group; `limit` default 20, at most 500.",
     annotations(read_only, idempotent)
 )]
 async fn recent_plays(
@@ -894,7 +894,7 @@ async fn recent_plays(
     limit: Option<u32>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
     let limit = limit.map_or(20, |n| {
-        usize::try_from(n).unwrap_or(usize::MAX).clamp(1, 200)
+        usize::try_from(n).unwrap_or(usize::MAX).clamp(1, 500)
     });
     with_backend_off_thread(ctx, move |b| b.recent_plays(zone.as_deref(), limit)).await
 }

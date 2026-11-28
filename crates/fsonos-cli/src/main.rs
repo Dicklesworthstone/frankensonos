@@ -187,8 +187,8 @@ enum Command {
     History {
         /// Only this room's group.
         zone: Option<String>,
-        /// At most this many (1-200).
-        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=200))]
+        /// At most this many (1-500).
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=500))]
         limit: u32,
     },
     /// The queue a room's group plays from: its tracks, and which one plays.
