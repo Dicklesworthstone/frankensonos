@@ -186,9 +186,9 @@ test('automatic DJ routines explicitly clear previous steering; custom days and 
 
 test('pause, resume and remove manage exact IDs independently of speaker state', async () => {
   for (const [action, enabled] of [['pause', true], ['resume', false], ['remove', true], ['remove', false]]) {
-    const f = await fixture({ rows: [row({ enabled })] }).ready();
+    const f = await fixture({ rows: [row({ enabled, revision: 'observed-revision' })] }).ready();
     assert.equal(f.control.review(action, 7), true); assert.equal(await f.control.apply(), true);
-    assert.deepEqual(f.writes(), [{ url: '/schedules/' + action, body: { id: 7 } }]);
+    assert.deepEqual(f.writes(), [{ url: '/schedules/' + action, body: { id: 7, expected_revision: 'observed-revision' } }]);
     assert.equal(f.calls.every(item => item.url.startsWith('/schedules')), true);
     assert.equal(f.control.state.result.row.enabled, action === 'remove' ? enabled : action === 'resume');
   }

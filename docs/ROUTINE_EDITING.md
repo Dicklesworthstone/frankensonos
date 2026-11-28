@@ -131,6 +131,11 @@ cannot claim it. If a run wins first, the editor's revision becomes stale. An
 already claimed run can finish; editing does not cancel it or undo speaker
 commands. Pause, resume and removal also compare the observed row before
 changing it, preventing a concurrent replacement from being overwritten.
+Their HTTP requests accept an optional `expected_revision` from `GET /schedules`.
+Both browser remotes recheck the reviewed definition and enabled state before
+sending the revision from that final read. A later edit or occurrence claim
+returns HTTP 409 and leaves the newer routine intact. Older id-only callers
+continue to operate on the row observed by the daemon.
 
 Scheduled pause and volume actions retain the physical players and group
 membership resolved during readiness. Changing a room alias after admission

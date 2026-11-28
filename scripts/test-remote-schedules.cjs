@@ -130,6 +130,16 @@ test('resume and removal use their native endpoints without replaying music', as
   }
 });
 
+test('management binds each write to the revision from its final read', async () => {
+  for (const [action, enabled, route] of [['pause', true, 'schedulePause'], ['resume', false, 'scheduleResume'], ['remove', true, 'scheduleRemove']]) {
+    const f = fixture([row({ enabled, revision: 'first' })]);
+    const pending = await reviewed(f, action);
+    f.set([row({ enabled, revision: 'claimed', last_fired: '2030-01-15T07:30:00-05:00' })]);
+    assert.equal(await f.control.confirm(pending), true);
+    assert.deepEqual(f.writes, [{ name: route, body: { id: 7, expected_revision: 'claimed' } }]);
+  }
+});
+
 test('a stale confirmation cannot confirm a newer review', async () => {
   const f = fixture([row(), row({ id: 8 })]);
   const old = await reviewed(f);

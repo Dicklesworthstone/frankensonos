@@ -197,10 +197,8 @@ const DashboardRoutines = (() => {
               : S.addedOf(await send('/schedules', reviewed.body), rows, reviewed);
           } else {
             const row = rows.find(item => item.id === reviewed.row.id);
-            if (!row || S.definition(row) !== S.definition(reviewed.row) || row.enabled !== reviewed.row.enabled) {
-              fail('The routine changed or was removed. Refresh and review it again.');
-            }
-            valid(); sent = true; result = S.changedOf(await send(`/schedules/${reviewed.action}`, { id: row.id }), row, reviewed.action);
+            const body = S.managementRequest(row, reviewed.row);
+            valid(); sent = true; result = S.changedOf(await send(`/schedules/${reviewed.action}`, body), row, reviewed.action);
           }
           return { done: done(reviewed.action, result), changed: true };
         }, { stored: 'schedules' });

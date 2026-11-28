@@ -416,3 +416,36 @@ fn a_scheduler_claim_between_observation_and_commit_refuses_the_edit() {
     assert_eq!(after.spec, observed.spec);
     assert_eq!(after.last_fired, Some(clock.now().timestamp()));
 }
+
+#[test]
+fn reviewed_management_refuses_changed_routines_and_accepts_current_revisions() {
+    let (surface, _) = fixture(Policy::default());
+    let client = Client::Cli;
+    let added = surface
+        .add_schedule(&client, &pause("daily 09:30"))
+        .unwrap();
+    let edited = surface
+        .update_schedule(&client, &edit(&added, pause("daily 10:30")))
+        .unwrap();
+    let id = added.id;
+    for result in [
+        surface.pause_schedule_if_current(&client, id, true, Some(&added.revision)),
+        surface.pause_schedule_if_current(&client, id, false, Some(&added.revision)),
+        surface.remove_schedule_if_current(&client, id, Some(&added.revision)),
+    ] {
+        assert_eq!(result.unwrap_err().code, ErrorCode::ConfigChanged);
+    }
+    let paused = surface
+        .pause_schedule_if_current(&client, id, true, Some(&edited.revision))
+        .unwrap();
+    assert!(!paused.enabled);
+    let resumed = surface
+        .pause_schedule_if_current(&client, id, false, Some(&paused.revision))
+        .unwrap();
+    assert!(resumed.enabled);
+    let removed = surface
+        .remove_schedule_if_current(&client, id, Some(&resumed.revision))
+        .unwrap();
+    assert_eq!(removed.revision, resumed.revision);
+    assert!(surface.schedules(&client).unwrap().is_empty());
+}

@@ -1654,6 +1654,15 @@ impl Surface {
 
     /// Remove schedule `id` (`remove_schedule`); answers what it was.
     pub fn remove_schedule(&self, client: &Client, id: i64) -> Result<ScheduleDto, Failure> {
+        self.remove_schedule_if_current(client, id, None)
+    }
+
+    pub(crate) fn remove_schedule_if_current(
+        &self,
+        client: &Client,
+        id: i64,
+        expected_revision: Option<&str>,
+    ) -> Result<ScheduleDto, Failure> {
         let tool = "remove_schedule";
         self.authorize_write(client, tool)?;
         let _restoring = self.log.as_ref().map(|log| {
@@ -1668,6 +1677,9 @@ impl Surface {
             &format!("#{id}"),
             Some(schedule.creator.as_str()),
         )?;
+        if expected_revision.is_some_and(|revision| revision != schedule.revision()) {
+            return Err(update::changed());
+        }
         let dto = ScheduleDto::new(&schedule, self.clock.now().to_utc());
         let removed = self
             .with_store(|s| s.delete_schedule_if_unchanged(&row))?
@@ -1704,6 +1716,16 @@ impl Surface {
         id: i64,
         paused: bool,
     ) -> Result<ScheduleDto, Failure> {
+        self.pause_schedule_if_current(client, id, paused, None)
+    }
+
+    pub(crate) fn pause_schedule_if_current(
+        &self,
+        client: &Client,
+        id: i64,
+        paused: bool,
+        expected_revision: Option<&str>,
+    ) -> Result<ScheduleDto, Failure> {
         let tool = if paused {
             "pause_schedule"
         } else {
@@ -1722,6 +1744,9 @@ impl Surface {
             &format!("#{id}"),
             Some(schedule.creator.as_str()),
         )?;
+        if expected_revision.is_some_and(|revision| revision != schedule.revision()) {
+            return Err(update::changed());
+        }
         let now = self.clock.now().to_utc();
         let did_change = row.enabled == paused;
         let mut replacement = row.clone();

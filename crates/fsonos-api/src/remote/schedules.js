@@ -467,6 +467,16 @@ const SchedulesRemote = (() => {
     return result;
   }
 
+  function managementRequest(row, reviewed) {
+    if (!row || definition(row) !== definition(reviewed) || row.enabled !== reviewed.enabled
+        || (reviewed.revision && !row.revision)) {
+      throw new Error('The schedule changed or was removed. Refresh and review it again.');
+    }
+    // Countdown and scheduler activity may advance during review. Bind the
+    // POST to the row just rechecked so an edit or claim after this read wins.
+    return row.revision ? { id: row.id, expected_revision: row.revision } : { id: row.id };
+  }
+
   function changedOf(value, row, action) {
     const result = scheduleOf(value);
     const expected = action === 'remove' ? row.enabled : action === 'resume';
@@ -733,12 +743,10 @@ const SchedulesRemote = (() => {
           return true;
         }
         const row = rows.find((r) => r.id === reviewed.row.id);
-        if (!row || definition(row) !== definition(reviewed.row) || row.enabled !== reviewed.row.enabled) {
-          throw new Error('The schedule changed or was removed. Refresh and review it again.');
-        }
+        const body = managementRequest(row, reviewed.row);
         const route = { pause: 'schedulePause', resume: 'scheduleResume', remove: 'scheduleRemove' }[reviewed.action];
         sent = true;
-        changedOf(await call(route, { body: { id: row.id } }), row, reviewed.action);
+        changedOf(await call(route, { body }), row, reviewed.action);
         if (current(version)) {
           state.message = `Schedule #${row.id} ${reviewed.action === 'remove' ? 'removed' : reviewed.action === 'pause' ? 'paused' : 'resumed'}. Refresh to see its current state.`;
         }
@@ -961,7 +969,7 @@ const SchedulesRemote = (() => {
   }
 
   return { routes, scheduleOf, schedulesOf, definition, announcementOf, roomsOf, scenesOf, moodsOf,
-    timeOf, creation, draftOf, draftFromSchedule, actionDraft, choices, resolvesGroups, reviewTargets, noDuplicate, addedOf, changedOf, editUnchanged, updatePlan, targetsUnchanged, updatedOf, updateEffect, updateObservation, routineForm, routineTargets, displayTime, DAYS: Object.freeze(DAYS), model, panel };
+    timeOf, creation, draftOf, draftFromSchedule, actionDraft, choices, resolvesGroups, reviewTargets, noDuplicate, addedOf, changedOf, managementRequest, editUnchanged, updatePlan, targetsUnchanged, updatedOf, updateEffect, updateObservation, routineForm, routineTargets, displayTime, DAYS: Object.freeze(DAYS), model, panel };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = SchedulesRemote;

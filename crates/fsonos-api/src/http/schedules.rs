@@ -18,11 +18,22 @@ use super::{CONTROL, Ctx, Op, answer, body, query_param};
 use crate::execute::OutcomeDto;
 use crate::failure::Failure;
 use crate::surface::schedules::{
-    FadePauseRequest, FadeVolumeRequest, ScheduleDto, ScheduleIdRequest, ScheduleRequest,
-    SleepOutcome, SleepRequest, SleepTimerDto, UpdateScheduleRequest,
+    FadePauseRequest, FadeVolumeRequest, ScheduleDto, ScheduleRequest, SleepOutcome, SleepRequest,
+    SleepTimerDto, UpdateScheduleRequest,
 };
 
 const SCHEDULES: &str = "schedules";
+
+/// Select a saved routine and optionally bind the mutation to the caller's read.
+#[derive(serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ScheduleIdRequest {
+    /// The id from GET /schedules.
+    id: i64,
+    /// Refuse a changed definition, enabled state or recorded occurrence.
+    #[serde(default)]
+    expected_revision: Option<String>,
+}
 
 /// Every sleep-timer and schedule route.
 pub(super) fn routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
@@ -105,8 +116,10 @@ pub(super) fn routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
         routes.push(
             cx.route(&Op::post(path, id, SCHEDULES, summary), move |s, c, req| {
                 answer(body::<ScheduleIdRequest>(req).and_then(|r| match paused {
-                    Some(paused) => s.pause_schedule(c, r.id, paused),
-                    None => s.remove_schedule(c, r.id),
+                    Some(paused) => {
+                        s.pause_schedule_if_current(c, r.id, paused, r.expected_revision.as_deref())
+                    }
+                    None => s.remove_schedule_if_current(c, r.id, r.expected_revision.as_deref()),
                 }))
             })
             .request_schema::<ScheduleIdRequest>(true)
