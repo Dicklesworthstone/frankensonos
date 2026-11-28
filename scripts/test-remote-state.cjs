@@ -168,7 +168,7 @@ test('failed writes are not replayed and old reads cannot paint over the post-ac
   const h = harness(); await h.api.loadZones(); const p = parts(h), old = deferred(); let stateReads = 0;
   h.custom = (url, init) => {
     if (init.method === 'POST') return Promise.reject(new Error('reply lost'));
-    if (url.endsWith('/state')) return ++stateReads === 1 ? old.promise : state(h.zones[0], 'Fresh');
+    if (url.endsWith('/state')) return ++stateReads === 1 ? old.promise : state(h.zones[0], stateReads === 2 ? 'Current' : 'Fresh');
   };
   const read = h.api.refreshZone(h.zones[0]); p.next.emit('click'); await settle();
   old.resolve(state(h.zones[0], 'Old')); await read; await settle();

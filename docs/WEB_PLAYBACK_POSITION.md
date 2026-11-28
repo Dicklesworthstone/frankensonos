@@ -51,3 +51,18 @@ malformed or rejected seek reply is never automatically repeated. Passive
 state updates can show where playback is now, but an uncertain seek keeps its
 controls disabled until **Refresh position** succeeds. The old confirmation
 stays consumed even then: another seek requires a new preview and confirmation.
+
+## Play, pause and skip from the room card
+
+A card enables its playback controls after observing the group's current state.
+Playing and paused rooms can still be paused or resumed when track metadata
+is unavailable. Previous and Next require an identified track. Incomplete,
+transitioning or stale observations keep the corresponding controls disabled.
+
+A tap reserves the card's command lane and reads the exact group's state again.
+Changed membership, transport state, track URI or queue position consumes the
+tap. This includes a repeated URI at a different queue position. Check the
+updated card and tap again to act on the new music. Ordinary timing and volume
+changes preserve the selection. A confirmed match sends one native command;
+regrouping or hiding the card during the read cancels the unsent action.
+Another controller can still change a physical speaker after the final read.

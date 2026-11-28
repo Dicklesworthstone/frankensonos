@@ -295,6 +295,7 @@ function registerCardPanel(factory) {
 }
 function notifyCard(parts, method, ...args) {
   if (method === 'stale') parts.lastState = null;
+  if (method === 'stale' || method === 'observe') playbackControls(parts, parts.writing || transportBusy(parts));
   parts.queue?.[method]?.(...args);
   for (const panel of parts.panels || []) panel[method]?.(...args);
 }
@@ -477,12 +478,10 @@ function card(zone) {
   };
   parts.art.addEventListener('load', () => { parts.art.hidden = false; });
   parts.art.addEventListener('error', () => { parts.art.hidden = true; });
-  parts.play.addEventListener('click', () => {
-    const verb = parts.zone.transport_state === 'playing' ? 'pause' : 'resume';
-    act(parts, () => call(verb, { body: { zone: name } }));
-  });
-  parts.next.addEventListener('click', () => act(parts, () => call('next', { body: { zone: name } })));
-  parts.previous.addEventListener('click', () => act(parts, () => call('previous', { body: { zone: name } })));
+  parts.play.addEventListener('click', () => transportAction(parts,
+    parts.lastState?.transport_state === 'playing' ? 'pause' : 'resume'));
+  parts.next.addEventListener('click', () => transportAction(parts, 'next'));
+  parts.previous.addEventListener('click', () => transportAction(parts, 'previous'));
   parts.favorite.addEventListener('change', () => {
     const favorite = parts.favorite.value;
     parts.favorite.value = '';
@@ -654,8 +653,46 @@ function transportBusy(parts) {
   return transportRooms(parts).some((room) => transportFlights.has(room));
 }
 
+// Pausing and resuming can work while a player has no track metadata.
+// Stepping must still address the occurrence that was on the card.
+function transportAvailable(state, verb) {
+  if (!['playing', 'paused', 'stopped'].includes(state?.transport_state)) return false;
+  if (verb === 'pause') return state.transport_state === 'playing';
+  if (verb === 'resume' && state.transport_state === 'playing') return false;
+  if (verb === 'resume' && state.transport_state === 'paused') return true;
+  const track = state.track;
+  return typeof track?.uri === 'string' && !!track.uri.trim() && track.uri !== 'NOT_IMPLEMENTED'
+    && (track.queue_position == null || Number.isSafeInteger(track.queue_position) && track.queue_position > 0);
+}
+
+function playbackControls(parts, busy) {
+  const state = parts.lastState;
+  parts.play.disabled = busy || !transportAvailable(state, state?.transport_state === 'playing' ? 'pause' : 'resume');
+  parts.next.disabled = parts.previous.disabled = busy || !transportAvailable(state, 'next');
+}
+
+function transportAction(parts, verb) {
+  const shown = parts.lastState;
+  if (document.hidden || !ownsCard(parts) || !transportAvailable(shown, verb)) return;
+  return act(parts, async () => {
+    const version = parts.readVersion;
+    const fresh = await call('state', { params: { room: parts.name } });
+    if (document.hidden || !ownsCard(parts) || !parts.lastState || parts.readVersion !== version) {
+      throw new Error('The room changed while checking playback. Check the current room before trying again.');
+    }
+    checkedZones([fresh?.zone]);
+    if (!transportAvailable(fresh, verb) || groupShape(fresh.zone) !== groupShape(parts.zone)
+        || fresh.transport_state !== shown.transport_state || fresh.track?.uri !== shown.track?.uri
+        || (fresh.track?.queue_position ?? null) !== (shown.track?.queue_position ?? null)) {
+      throw new Error('Playback or group membership changed. Check the current music before trying again.');
+    }
+    return call(verb, { body: { zone: parts.name } });
+  });
+}
+
 function actionControls(parts, busy) {
-  for (const control of [parts.play, parts.next, parts.previous, parts.favorite,
+  playbackControls(parts, busy);
+  for (const control of [parts.favorite,
     parts.dj, parts.skip, parts.mood, parts.like, parts.dislike]) control.disabled = busy;
   parts.favorite.disabled = busy || !(house.favorites.get(parts.zone.household) || []).length;
   notifyCard(parts, 'block', busy);
@@ -684,7 +721,7 @@ function endAction(parts) {
     ++current.readVersion;
     const busy = current.writing || transportBusy(current);
     actionControls(current, busy);
-    if (!busy) void refreshZone(current.zone).catch(() => {});
+    if (!busy && !document.hidden) void refreshZone(current.zone).catch(() => {});
   }
 }
 

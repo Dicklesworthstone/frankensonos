@@ -93,7 +93,7 @@ function room(h, name = 'Den', household = 'S2') {
   let observations = 0;
   const parts = { zone, node: new Element(), name: target, disposed: false, readVersion: 0, tag: '',
     sliders: new Map([[name, level]]), panels: [], queue: { observe() { observations++; }, stale() {} },
-    play: new Element(), title: new Element(), by: new Element(), state: new Element(), art: new Element() };
+    play: new Element(), next: new Element(), previous: new Element(), title: new Element(), by: new Element(), state: new Element(), art: new Element() };
   h.house.zones.push(zone); h.house.layout = JSON.stringify(h.house.zones.map(h.groupShape)); h.house.dj = false;
   h.house.cards.set(h.zoneKey(zone), parts);
   const state = (volume = 20) => ({ zone, transport_state: 'playing', track: null, volume, mute: false });

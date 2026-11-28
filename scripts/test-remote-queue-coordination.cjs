@@ -167,7 +167,7 @@ test('detached contextual move buttons cannot retarget a refreshed queue page', 
 
 for (const kind of ['play', 'add', 'remove', 'move']) {
   test(`a pending native action retires detached queue ${kind} handlers and reviews`, async () => {
-    const h = browser(), p = h.parts()[0]; await prepare(h, p, kind);
+    const h = browser(), p = h.parts()[0]; await h.api.refreshZone(p.zone); await prepare(h, p, kind);
     const key = { play: 'play-1', add: 'Add to end', remove: 'Remove entries', move: 'Move entries' }[kind];
     const old = h.control(p, key), hold = deferred(); h.intercept = (route, args) => args.body ? hold.promise : undefined;
     p.next.emit('click'); old.emit('click'); await settle();
@@ -224,6 +224,7 @@ test('lost and malformed queue replies release native controls but never replay 
 
 test('a native action fences an earlier queue read before it can reenable editing', async () => {
   const h = browser(), p = h.parts()[0], reading = deferred(), writing = deferred();
+  await h.api.refreshZone(p.zone);
   h.intercept = (route, args) => route === 'queue' ? reading.promise : args.body ? writing.promise : undefined;
   await h.open(p); p.next.emit('click'); reading.resolve(page()); await settle();
   assert.equal(h.control(p, 'play-1'), undefined);
@@ -345,7 +346,7 @@ test('queue lifecycle listeners are released when topology removes their cards',
 });
 
 test('native actions trigger automatic open-queue recovery without needing a new SSE event', async () => {
-  const h=browser(),p=h.parts()[0];await h.open(p);h.intercept=(r,a)=>r==='queue'?page(a.query.offset,5,'after native action'):undefined;
+  const h=browser(),p=h.parts()[0];await h.api.refreshZone(p.zone);await h.open(p);h.intercept=(r,a)=>r==='queue'?page(a.query.offset,5,'after native action'):undefined;
   p.next.emit('click');await settle();assert.equal(queueReads(h).length,2);assert.equal(h.control(p,'play-1').disabled,false);
   assert.deepEqual(h.posts().map(([r])=>r),['next']);
 });

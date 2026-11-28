@@ -12,7 +12,7 @@ function transportFixture() {
   { setTimeout, clearTimeout, read: (zone) => reads.push(zone),
     document: { createElement: () => ({ setAttribute(key, value) { this[key] = value; } }) } });
   const part = (group) => {
-    const parts = { zone: group, writing: false, disposed: false, readVersion: 0,
+    const parts = { zone: group, lastState: state(group), writing: false, disposed: false, readVersion: 0,
       panels: [{ block(value) { this.blocked = value; } }] };
     for (const key of ['play', 'next', 'previous', 'favorite', 'dj', 'skip', 'mood', 'like', 'dislike']) parts[key] = {};
     parts.favorite = { value: '', replaceChildren() {}, append() {} };
@@ -152,7 +152,7 @@ function browser({ fetcher, install = true } = {}) {
   vm.runInContext(source.replace(/\nstart\(\);\s*$/, ''), ctx);
   h.install = () => vm.runInContext(playbackSource, ctx);
   if (install) h.install();
-  h.api = vm.runInContext('({house, loadZones, refreshZone, render, listen, act})', ctx);
+  h.api = vm.runInContext('({house, loadZones, refreshZone, render, listen, act, notifyCard})', ctx);
   h.parts = () => [...h.api.house.cards.values()][0];
   return h;
 }
@@ -166,7 +166,8 @@ test('paused seek controls disable immediately when another native action starts
   await h.api.loadZones(); const p = h.parts(), panel = p.panels[0];
   const range = descendants(panel.node).find(n => n.tag === 'input');
   assert.equal(range.disabled, false);
-  const hold = deferred(); h.custom = (url, init) => init.method === 'POST' ? hold.promise : undefined;
+  const hold = deferred(); h.custom = (url, init) => init.method === 'POST' ? hold.promise
+    : url.endsWith('/state') ? state(h.zones[0], { transport_state: 'paused' }) : undefined;
   p.next.emit('click');
   assert.equal(range.disabled, true, 'no animation tick or network refresh is required');
   assert.equal(panel.preview(60), null);
@@ -234,8 +235,12 @@ test('a lost reply releases inherited exclusion with read-only reconciliation, n
 
 test('failed post-action observations leave the seek panel stale rather than enabling an old destination', async () => {
   const h = browser(); await h.api.loadZones(); const p = h.parts(), hold = deferred();
-  h.custom = (url, init) => init.method === 'POST' ? hold.promise : url.endsWith('/state') ? null : undefined;
-  p.next.emit('click'); hold.resolve({ done: 'next', changed: true }); await settle();
+  let sent = false;
+  h.custom = (url, init) => {
+    if (init.method === 'POST') { sent = true; return hold.promise; }
+    if (sent && url.endsWith('/state')) return null;
+  };
+  p.next.emit('click'); await settle(); hold.resolve({ done: 'next', changed: true }); await settle();
   assert.equal(p.writing, false); assert.equal(p.panels[0].view().fresh, false);
   assert.equal(p.panels[0].view().seekable, false); assert.equal(p.panels[0].preview(60), null);
   assert.equal(writes(h).length, 1);
@@ -244,4 +249,63 @@ test('failed post-action observations leave the seek panel stale rather than ena
 test('the regression gate runs both serialized volume and regrouped transport suites', () => {
   const ci = fs.readFileSync(path.join(root, '.github/workflows/linux-speech.yml'), 'utf8');
   assert.match(ci, /run: node --test scripts\/test-remote-transport.cjs scripts\/test-remote-volume.cjs/);
+});
+
+test('a stale button cannot step past the new occurrence or change another group', async () => {
+  for (const change of ['uri', 'occurrence', 'group', 'transport', 'unreadable']) {
+    const h = browser(); await h.api.loadZones();
+    const current = state(h.zones[0]);
+    if (change === 'uri') current.track.uri = 'renderer:other';
+    if (change === 'occurrence') current.track.queue_position++;
+    if (change === 'group') current.zone.members.push('Kitchen');
+    if (change === 'transport') current.transport_state = 'paused';
+    h.custom = url => url.endsWith('/state') ? change === 'unreadable' ? null : current : undefined;
+    h.parts().next.emit('click'); await settle();
+    assert.equal(writes(h).length, 0, change);
+    assert.equal(h.parts().writing, false, change);
+  }
+});
+
+test('the Play or Pause tap retains the displayed verb even if another controller acts first', async () => {
+  const h = browser(); await h.api.loadZones();
+  h.custom = url => url.endsWith('/state') ? state(h.zones[0], { transport_state: 'paused' }) : undefined;
+  h.parts().play.emit('click'); await settle();
+  assert.equal(writes(h).length, 0);
+  assert.equal(h.parts().play.textContent, 'Play');
+  h.parts().play.emit('click'); await settle();
+  assert.deepEqual(writes(h), [['/resume', 'POST', { zone: 'Den@S2' }]]);
+});
+
+test('missing track metadata still allows pause and resume while unknown playback stays read-only', async () => {
+  for (const [transport, verb] of [['playing', 'pause'], ['paused', 'resume'], ['stopped', null], ['unknown', null], ['transitioning', null]]) {
+    const h = browser();
+    h.custom = url => url.endsWith('/state')
+      ? state(h.zones[0], { transport_state: transport, track: null, track_error: 'Position unavailable' }) : undefined;
+    await h.api.loadZones(); const p = h.parts();
+    assert.equal(p.next.disabled, true); assert.equal(p.previous.disabled, true);
+    assert.equal(p.play.disabled, !verb);
+    p.next.emit('click'); p.previous.emit('click'); p.play.emit('click'); await settle();
+    assert.deepEqual(writes(h).map(([url]) => url), verb ? ['/' + verb] : []);
+  }
+});
+
+test('a fresh read has to return while the same visible card still owns the action', async () => {
+  for (const change of ['hide', 'replace', 'invalidate']) {
+    const h = browser(); await h.api.loadZones();
+    const p = h.parts(), held = deferred(); h.custom = url => url.endsWith('/state') ? held.promise : undefined;
+    p.previous.emit('click'); p.next.emit('click'); await settle();
+    if (change === 'hide') h.doc.hidden = true;
+    if (change === 'replace') { h.api.house.zones = []; h.api.render(); }
+    if (change === 'invalidate') h.api.notifyCard(p, 'stale');
+    held.resolve(state(h.zones[0])); await settle();
+    assert.equal(writes(h).length, 0, change);
+  }
+});
+
+test('changing only elapsed time, volume and title leaves the same occurrence available', async () => {
+  const h = browser(); await h.api.loadZones(); const current = state(h.zones[0]);
+  current.track.position_secs++; current.volume++; current.track.title = 'Corrected title';
+  h.custom = url => url.endsWith('/state') ? current : undefined;
+  h.parts().previous.emit('click'); await settle();
+  assert.deepEqual(writes(h), [['/previous', 'POST', { zone: 'Den@S2' }]]);
 });
