@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 
 use super::{
-    DjConfig, Factor, PickContext, PlayRecord, Rng, UnavailableTrack, WorkPool, pick_next, plan,
+    DjConfig, Factor, PickContext, PlayRecord, Recency, Rng, UnavailableTrack, WorkPool, pick_next,
+    plan,
 };
 use crate::library::{LibraryItem, Origin};
 use crate::test_shelf::{item, works_of};
@@ -51,6 +52,150 @@ fn without_artist_spacing() -> DjConfig {
     DjConfig {
         artist_cooldown_works: 0,
         ..DjConfig::default()
+    }
+}
+
+#[test]
+fn work_recency_counts_restarts_and_repeated_movements_as_separate_plays() {
+    let pool = shelf();
+    let prior = &pool.works()[3];
+    let repeated = &pool.works()[0];
+    for (movements, expected) in [
+        (vec![0], 1),
+        (vec![0, 1], 1),
+        (vec![0, 0], 2),
+        (vec![0, 1, 0, 1], 2),
+        (vec![1, 0, 1], 2),
+        (vec![0, 0, 1], 2),
+        (vec![0, 1, 1], 2),
+    ] {
+        let mut history = vec![PlayRecord::at(&prior.movements[0].track.source_uri, 100)];
+        history.extend(movements.iter().enumerate().map(|(index, &movement)| {
+            PlayRecord::at(
+                &repeated.movements[movement].track.source_uri,
+                200 + i64::try_from(index).unwrap(),
+            )
+        }));
+        let recency = Recency::scan(&pool, &history, &DjConfig::default());
+        assert_eq!(
+            recency.work_ago[prior.work_key.as_str()],
+            expected,
+            "movement history {movements:?}"
+        );
+        assert_eq!(recency.work_ago[repeated.work_key.as_str()], 0);
+        assert_eq!(
+            recency.work_at[repeated.work_key.as_str()],
+            history.last().unwrap().played_at.unwrap(),
+            "counting repeats retains the latest actual listening time"
+        );
+    }
+}
+
+#[test]
+fn forward_skips_stay_one_play_and_other_recordings_or_tracks_start_another() {
+    let pool = works_of(&crate::test_shelf::shelf_items(1));
+    let prior = &pool.works()[0];
+    let symphony = pool.work_of("spotify:track:5-1-0").unwrap();
+    assert_eq!(symphony.movements.len(), 4);
+    let mut history = vec![PlayRecord::new(&prior.movements[0].track.source_uri)];
+    history.extend(
+        [0, 2, 3].map(|movement| PlayRecord::new(&symphony.movements[movement].track.source_uri)),
+    );
+    let recency = Recency::scan(&pool, &history, &DjConfig::default());
+    assert_eq!(recency.work_ago[prior.work_key.as_str()], 1);
+
+    let pool = shelf();
+    let prior = &pool.works()[3];
+    for middle in [
+        pool.works()[1].movements[0].track.source_uri.as_str(),
+        "spotify:track:outside-the-pool",
+    ] {
+        let history = [
+            PlayRecord::new(&prior.movements[0].track.source_uri),
+            PlayRecord::new(&pool.works()[0].movements[0].track.source_uri),
+            PlayRecord::new(middle),
+            PlayRecord::new(&pool.works()[0].movements[1].track.source_uri),
+        ];
+        let recency = Recency::scan(&pool, &history, &DjConfig::default());
+        assert_eq!(recency.work_ago[prior.work_key.as_str()], 3, "{middle}");
+    }
+}
+
+fn repeated_play_shelf(classical: bool) -> WorkPool {
+    let mut items = Vec::new();
+    for (id, composer) in [
+        ("previous", "Ludwig van Beethoven"),
+        ("repeated", "Wolfgang Amadeus Mozart"),
+        ("unheard", "Joseph Haydn"),
+    ] {
+        if classical {
+            let mut movements = recording(id, 1);
+            for movement in &mut movements {
+                movement.artists[0] = composer.into();
+            }
+            items.extend(movements);
+        } else {
+            items.push(LibraryItem {
+                source_uri: format!("spotify:track:{id}"),
+                title: format!("Song {id}"),
+                artists: vec![format!("Synthetic {id} Artist")],
+                album_uri: Some(format!("spotify:album:{id}")),
+                genres: vec!["pop".into()],
+                duration_secs: Some(180),
+                ..LibraryItem::default()
+            });
+        }
+    }
+    let pool = works_of(&items);
+    assert_eq!(pool.len(), 3);
+    pool
+}
+
+#[test]
+fn repeated_songs_and_restarted_works_advance_work_and_artist_cooldowns() {
+    for classical in [false, true] {
+        let pool = repeated_play_shelf(classical);
+        let prior = &pool.works()[0];
+        let repeated = &pool.works()[1];
+        let unheard = &pool.works()[2];
+        for (work_cooldown_plays, artist_cooldown_works) in [(2, 0), (0, 2)] {
+            let config = DjConfig {
+                work_cooldown_plays,
+                artist_cooldown_works,
+                work_cooldown_secs: 0,
+                ..DjConfig::default()
+            };
+            let mut history = vec![PlayRecord::new(&prior.movements[0].track.source_uri)];
+            for plays in 1..=2 {
+                history.extend(
+                    repeated
+                        .movements
+                        .iter()
+                        .map(|movement| PlayRecord::new(&movement.track.source_uri)),
+                );
+                let context = PickContext {
+                    history: &history,
+                    ..PickContext::default()
+                };
+                let selected: HashSet<_> = (0..128)
+                    .map(|seed| {
+                        pick_next(&pool, &context, &config, &mut Rng::new(seed))
+                            .unwrap()
+                            .work
+                            .work_key
+                            .as_str()
+                    })
+                    .collect();
+                assert!(selected.contains(unheard.work_key.as_str()));
+                assert!(!selected.contains(repeated.work_key.as_str()));
+                assert_eq!(
+                    selected.contains(prior.work_key.as_str()),
+                    plays == 2,
+                    "classical={classical}, performances={plays}, \
+                     work cooldown={work_cooldown_plays}, artist cooldown={artist_cooldown_works}"
+                );
+            }
+        }
     }
 }
 

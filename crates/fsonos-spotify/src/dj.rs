@@ -735,24 +735,31 @@ impl<'p> Recency<'p> {
     fn scan(pool: &'p WorkPool, history: &[PlayRecord], config: &DjConfig) -> Self {
         let mut seen = Self::default();
         let mut ago = 0;
-        // The work of the play being counted (`Some(None)`: a non-pool track).
-        let mut current: Option<Option<usize>> = None;
+        // The recording and movement of the newer row (`Some(None)`: a
+        // non-pool track). Only forward movement through one recording is
+        // one work play; repeating a song or restarting a work counts again.
+        let mut current: Option<Option<(usize, usize)>> = None;
         let mut run_open = true;
         let mut genre_run_open = true;
         let latest_first = history.iter().rev().take(config.history_horizon);
         for (row, play) in latest_first.enumerate() {
             let hit = pool.by_track.get(play.source_uri.as_str()).copied();
             let work = hit.map(|(w, _)| w);
-            // A work's movements heard back to back are one play; any other
-            // row (including a track outside the pool) is a play of its own.
+            // History is scanned backwards: an earlier movement belongs to
+            // the newer row's play only if its position is strictly smaller.
+            // Forward skips stay within the work, but repeats and backwards
+            // seeks cannot keep an older artist in cooldown indefinitely.
             let new_play = match current {
                 None => true,
-                Some(prev) => work.is_none() || work != prev,
+                Some(Some((newer_work, newer_movement))) => {
+                    hit.is_none_or(|(w, m)| w != newer_work || m >= newer_movement)
+                }
+                Some(None) => true,
             };
             if new_play && current.is_some() {
                 ago += 1;
             }
-            current = Some(work);
+            current = Some(hit);
             if row == 0 {
                 seen.last_energy = work
                     .map(|w| &pool.works[w])
