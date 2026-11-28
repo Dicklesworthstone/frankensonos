@@ -3,7 +3,7 @@
 
 use super::{LEAVE_POLL, LEAVE_WAIT};
 use crate::{CoreError, HouseholdState};
-use fsonos_proto::topology::{ZoneGroupInfo, ZoneGroupState, ZoneMember, get_zone_group_state};
+use fsonos_proto::topology::{ZoneGroupInfo, ZoneGroupState, ZoneMember};
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::PlayerId;
 use std::collections::HashSet;
@@ -110,7 +110,7 @@ pub(super) fn prepare_join<T: Transport + ?Sized>(
         .player(coordinator)
         .expect("the destination belongs to this household")
         .ip;
-    let target = get_zone_group_state(t, destination)?;
+    let target = crate::topology::read_at(t, destination, coordinator)?;
     validate(households, index, &target, coordinator, destination)?;
     if !crate::topology::coordinator_at(&target, destination, coordinator)?
         || !player_at(&target, member, host)
@@ -120,7 +120,7 @@ pub(super) fn prepare_join<T: Transport + ?Sized>(
         ));
     }
     guard(&target)?;
-    let current = get_zone_group_state(t, host)?;
+    let current = crate::topology::read_at(t, host, member)?;
     validate(households, index, &current, member, host)?;
     guard(&current)?;
     if !crate::topology::coordinator_at(&current, destination, coordinator)? {
@@ -140,7 +140,7 @@ pub(super) fn prepare_leave<T: Transport + ?Sized>(
 ) -> Result<HouseholdState, CoreError> {
     let (index, known) = household(households, member)?;
     let host = known.player(member).expect("household found the player").ip;
-    let current = get_zone_group_state(t, host)?;
+    let current = crate::topology::read_at(t, host, member)?;
     validate(households, index, &current, member, host)?;
     let mut household = known.clone();
     household.apply_topology(&current);
@@ -229,11 +229,9 @@ fn observe<T: Transport + ?Sized>(
                 return None;
             }
             read_any = true;
-            match get_zone_group_state(t, *host) {
+            match crate::topology::read_at(t, *host, responder) {
                 Ok(state) => {
-                    if crate::topology::validate(&state).is_err()
-                        || !player_at(&state, responder, *host)
-                    {
+                    if !player_at(&state, responder, *host) {
                         failed.push(*host);
                     } else if matches(&state) {
                         return Some(state);

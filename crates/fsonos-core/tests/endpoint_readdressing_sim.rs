@@ -503,6 +503,68 @@ fn conflicting_or_hidden_member_evidence_never_reaches_description_repair() {
 }
 
 #[test]
+fn grouping_accepts_a_verified_dhcp_move_on_either_endpoint() {
+    for generation in [1, 2] {
+        for moving_room_is_readdressed in [true, false] {
+            let f = Fixture::new(generation);
+            let t = f.evidence();
+            let (member, coordinator, moved_room) = if moving_room_is_readdressed {
+                (&f.target, &f.peer_id, "Target")
+            } else {
+                (&f.peer_id, &f.target, "Peer")
+            };
+            let marker = f.sim.soap_log().len();
+            control::join(&t, &f.repaired(), member, coordinator).unwrap();
+            assert_eq!(
+                writes(&f.sim, marker),
+                [(moved_room.into(), "SetAVTransportURI".into())]
+            );
+            let current = parse_zone_group_state(&document(&f.sim.lan(), f.peer)).unwrap();
+            let mut house = HouseholdState::default();
+            house.apply_topology(&current);
+            assert_eq!(house.coordinator_of(member), Some(coordinator));
+            assert!(!t.descriptions.borrow().is_empty());
+            assert!(
+                t.descriptions
+                    .borrow()
+                    .iter()
+                    .all(|url| url == &description_url(f.host))
+            );
+        }
+    }
+}
+
+#[test]
+fn leaving_after_a_dhcp_move_checks_ownership_before_the_room_detaches() {
+    for generation in [1, 2] {
+        let f = Fixture::new(generation);
+        soap::join_group(&f.sim.lan(), f.host, &f.peer_id).unwrap();
+        let grouped = document(&f.sim.lan(), f.host);
+        let mut t = f.evidence();
+        t.topology = set_member_attribute(
+            &grouped,
+            &f.target,
+            "Location",
+            &description_url(f.original_host),
+        );
+        let marker = f.sim.soap_log().len();
+        t.fault = DescriptionFault::DuplicateUdn;
+        assert!(control::leave(&t, &f.repaired(), &f.target).is_err());
+        assert!(writes(&f.sim, marker).is_empty());
+        t.fault = DescriptionFault::None;
+        control::leave(&t, &f.repaired(), &f.target).unwrap();
+        assert_eq!(
+            writes(&f.sim, marker),
+            [("Target".into(), "SetAVTransportURI".into())]
+        );
+        let mut house = HouseholdState::default();
+        house.apply_topology(&parse_zone_group_state(&document(&f.sim.lan(), f.peer)).unwrap());
+        assert_eq!(house.coordinator_of(&f.target), Some(&f.target));
+        assert_eq!(house.coordinator_of(&f.peer_id), Some(&f.peer_id));
+    }
+}
+
+#[test]
 fn fresh_identity_cannot_authorize_a_group_or_boot_change_during_its_read() {
     for generation in [1, 2] {
         let f = Fixture::new(generation);
