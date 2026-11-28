@@ -1034,7 +1034,7 @@ pub fn leave<T: Transport + ?Sized>(
             Err(ProtoError::SoapFault { .. }) => None,
             Err(cause) if grouping_state::uncertain(&cause) => {
                 let Some(state) = grouping_state::delegated(t, households, member, &heir) else {
-                    return Err(cause.into());
+                    return Err(incomplete_leave(cause));
                 };
                 lost_departure = Some(cause);
                 Some(state)
@@ -1064,7 +1064,7 @@ pub fn leave<T: Transport + ?Sized>(
             }
             Err(cause) if grouping_state::uncertain(&cause) => {
                 let Some(state) = grouping_state::departed(t, households, member) else {
-                    return Err(cause.into());
+                    return Err(incomplete_leave(cause));
                 };
                 lost_departure = Some(cause);
                 state

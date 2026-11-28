@@ -2,8 +2,9 @@
 //! after the simulator acts. Recovery observes topology and never replays.
 
 use fsonos_core::moving::{MoveMethod, move_playback};
-use fsonos_core::{CoreError, HouseholdState, control, resolve_room};
+use fsonos_core::{CoreError, HouseholdState, control, heal, resolve_room};
 use fsonos_proto::control as soap;
+use fsonos_proto::ssdp::Advert;
 use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_sim::{SimHandle, SimHousehold, SimLan, SimModel, SimPlayerSpec};
@@ -107,6 +108,7 @@ struct Lost {
     malformed: bool,
     acknowledge: bool,
     writes: Cell<usize>,
+    surveys: Cell<usize>,
     unavailable: Option<IpAddr>,
     all_unavailable: bool,
     missing: Option<String>,
@@ -120,6 +122,7 @@ impl Lost {
             malformed,
             acknowledge: false,
             writes: Cell::new(0),
+            surveys: Cell::new(0),
             unavailable: None,
             all_unavailable: false,
             missing: None,
@@ -135,6 +138,11 @@ impl Lost {
 }
 
 impl Transport for Lost {
+    fn ssdp_search(&self, _: u8, _: Duration) -> Result<Vec<Advert>, ProtoError> {
+        self.surveys.set(self.surveys.get() + 1);
+        Ok(Vec::new())
+    }
+
     fn soap_post(
         &self,
         host: IpAddr,
@@ -274,34 +282,52 @@ fn move_completes_after_its_join_reply_is_lost() {
 
 #[test]
 fn unavailable_topology_preserves_uncertainty_and_never_repeats() {
-    for action in ["SetAVTransportURI", "DelegateGroupCoordinationTo"] {
-        let f = Fixture::new(1);
-        if action == "DelegateGroupCoordinationTo" {
-            soap::join_group(&f.sim.lan(), f.member_host, &f.leader).unwrap();
-        }
-        let mut t = Lost::new(&f, action, false);
+    for generation in [1, 2] {
+        let f = Fixture::new(generation);
+        let mut t = Lost::new(&f, "SetAVTransportURI", false);
         t.all_unavailable = true;
         let before = f.sim.soap_log().len();
-        let result = if action == "DelegateGroupCoordinationTo" {
-            control::leave(&t, &f.houses(), &f.leader)
-        } else {
-            control::join(&t, &f.houses(), &f.member, &f.leader)
-        };
-        if action == "SetAVTransportURI" {
-            assert!(
-                matches!(result, Err(CoreError::Uncertain(ref detail))
-                    if detail.contains("group write acknowledgement lost")
-                        && detail.contains("inspect")),
-                "{result:?}"
-            );
-        } else {
-            assert!(
-                matches!(result, Err(CoreError::Proto(ProtoError::Network { ref detail, .. }))
-                    if detail == "group write acknowledgement lost")
-            );
-        }
+        let result = control::join(&t, &f.houses(), &f.member, &f.leader);
+        assert!(
+            matches!(result, Err(CoreError::Uncertain(ref detail))
+                if detail.contains("group write acknowledgement lost") && detail.contains("inspect")),
+            "{result:?}"
+        );
         assert_eq!(t.writes.get(), 1);
-        assert_eq!(f.writes_since(before), [action]);
+        assert_eq!(f.writes_since(before), ["SetAVTransportURI"]);
+    }
+}
+
+#[test]
+fn an_unconfirmed_leave_does_not_enter_address_recovery_after_dispatch() {
+    for generation in [1, 2] {
+        for handoff in [false, true] {
+            for malformed in [false, true] {
+                let f = Fixture::new(generation);
+                soap::join_group(&f.sim.lan(), f.member_host, &f.leader).unwrap();
+                let (room, action) = if handoff {
+                    (&f.leader, "DelegateGroupCoordinationTo")
+                } else {
+                    (&f.member, "SetAVTransportURI")
+                };
+                let mut t = Lost::new(&f, action, malformed);
+                t.all_unavailable = true;
+                let mut houses = f.houses();
+                let before = f.sim.soap_log().len();
+                let result = heal::readdressing(&t, &[], &mut houses, room, |current| {
+                    control::leave(&t, current, room)
+                });
+                assert!(
+                    matches!(result, Err(CoreError::Uncertain(ref detail))
+                        if detail.contains("inspect")
+                            && (malformed || detail.contains("group write acknowledgement lost"))),
+                    "S{generation} {action}: {result:?}"
+                );
+                assert_eq!(t.surveys.get(), 0);
+                assert_eq!(t.writes.get(), 1);
+                assert_eq!(f.writes_since(before), [action]);
+            }
+        }
     }
 }
 
