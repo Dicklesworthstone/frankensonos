@@ -60,7 +60,7 @@ pub use http::app;
 pub use identity::Identity;
 pub use log::{ActionDto, ActionsQuery, UndoDto, UndoRequest};
 pub use plan::Command;
-pub use reads::{FavoriteDto, HitDto, PlayDto, RoomDto, TrackDto, ZoneStateDto};
+pub use reads::{FavoriteDto, HitDto, PlayDto, PlayPageDto, RoomDto, TrackDto, ZoneStateDto};
 pub use request::{
     DjStartRequest, DjSteerRequest, GroupRequest, MoveRequest, MuteRequest, PartyRequest,
     PlayFavoriteRequest, PlayRequest, SearchPlayRequest, SearchRequest, SeekRequest, VolumeChange,

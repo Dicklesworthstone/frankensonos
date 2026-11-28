@@ -234,6 +234,16 @@ impl Direct {
         self.surface.recent_plays(&Client::Cli, zone, limit)
     }
 
+    /// Read an exclusive cursor page from the local listening archive.
+    pub fn history_page(
+        &self,
+        zone: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<fsonos_api::PlayPageDto, Failure> {
+        self.surface.history_page(&Client::Cli, zone, before, limit)
+    }
+
     /// A page of the queue `zone`'s group plays from.
     pub fn queue(&self, zone: &str, offset: u32, limit: u32) -> Result<QueueDto, Failure> {
         self.households()?;
@@ -514,6 +524,18 @@ pub fn history_text(plays: &[PlayDto]) -> String {
             _ => play.source_uri.clone(),
         };
         let _ = writeln!(text, "{when}  {room}: {what}");
+    }
+    text
+}
+
+/// Render the current page and its continuation, when older plays exist.
+pub fn history_page_text(page: &fsonos_api::PlayPageDto) -> String {
+    let mut text = history_text(&page.items);
+    if let Some(before) = &page.next_before {
+        let _ = writeln!(
+            text,
+            "Older plays: repeat this history command with --before {before}"
+        );
     }
     text
 }

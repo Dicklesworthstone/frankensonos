@@ -58,8 +58,10 @@ fn an_agent_reads_the_house_searches_and_plays() {
     s.check(
         "tools",
         "mcp",
-        "search_library and recent_plays are listed",
-        names.contains(&"search_library") && names.contains(&"recent_plays"),
+        "search and both listening history tools are listed",
+        names.contains(&"search_library")
+            && names.contains(&"recent_plays")
+            && names.contains(&"listening_history_page"),
         names.join(", "),
     );
     check_resources(&mut s, &mut mcp);
@@ -112,7 +114,86 @@ fn an_agent_reads_the_house_searches_and_plays() {
         latest.contains(" in Living Room at "),
         &history,
     );
+    let page = call(
+        &mut mcp,
+        "listening_history_page",
+        &json!({ "zone": "Living Room", "limit": 1 }),
+    );
+    let document: Value = serde_json::from_str(&text(&page)).unwrap();
     drop(mcp);
+    let cli = s.cli(
+        "history-page",
+        &[
+            "--direct",
+            "--json",
+            "history",
+            "Living Room",
+            "--page",
+            "--limit",
+            "1",
+        ],
+    );
+    let direct: Value = serde_json::from_str(&cli.stdout).unwrap();
+    s.check(
+        "paged-history",
+        "cli/mcp",
+        "CLI and text-era MCP return the same newest recorded play and continuation",
+        cli.ok()
+            && direct == document
+            && direct["items"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1)
+            && direct.get("next_before").is_some(),
+        format!("{direct}; {page}"),
+    );
+    let terminal = s.cli(
+        "history-end",
+        &[
+            "--direct",
+            "--json",
+            "history",
+            "Living Room",
+            "--before",
+            "1",
+        ],
+    );
+    let end: Value = serde_json::from_str(&terminal.stdout).unwrap();
+    assert!(terminal.ok(), "{terminal:?}");
+    assert_eq!(end, json!({"items": [], "next_before": null}));
+
+    let mut daemon = s.spawn(
+        "history-daemon",
+        &[
+            "serve",
+            "--http",
+            "127.0.0.1:0",
+            "--mcp-http",
+            "127.0.0.1:0",
+        ],
+    );
+    assert!(
+        daemon
+            .wait_line("fsonos serve: live", Duration::from_secs(20))
+            .is_some()
+    );
+    let remote = s.cli(
+        "remote-history-page",
+        &[
+            "--daemon",
+            "--json",
+            "history",
+            "Living Room",
+            "--page",
+            "--limit",
+            "1",
+        ],
+    );
+    assert!(remote.ok(), "{remote:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&remote.stdout).unwrap(),
+        direct
+    );
+    assert_eq!(daemon.interrupt(Duration::from_secs(10)), Some(0));
     s.finish();
 }
 

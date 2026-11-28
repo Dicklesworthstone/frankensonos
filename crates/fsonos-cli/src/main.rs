@@ -192,6 +192,12 @@ enum Command {
         /// At most this many (1-500).
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=500))]
         limit: u32,
+        /// Return a page of recorded plays and a cursor for older entries.
+        #[arg(long)]
+        page: bool,
+        /// Continue a history page before this cursor, keeping the same room filter.
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        before: Option<i64>,
     },
     /// The queue a room's group plays from: its tracks, and which one plays.
     Queue {
@@ -691,10 +697,21 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let queue = Direct::survey(global)?.queue(&zone, offset, limit)?;
             emit(global.json, &queue, QueueDto::text)
         }
-        Command::History { zone, limit } => {
+        Command::History {
+            zone,
+            limit,
+            page,
+            before,
+        } => {
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            let plays = Direct::survey(global)?.history(zone.as_deref(), limit)?;
-            emit(global.json, &plays, |p| direct::history_text(p))
+            let direct = Direct::survey(global)?;
+            if page || before.is_some() {
+                let archive = direct.history_page(zone.as_deref(), before, limit)?;
+                emit(global.json, &archive, direct::history_page_text)
+            } else {
+                let plays = direct.history(zone.as_deref(), limit)?;
+                emit(global.json, &plays, |p| direct::history_text(p))
+            }
         }
         Command::Log {
             client,
@@ -1545,6 +1562,36 @@ mod tests {
         Cli::try_parse_from(std::iter::once("fsonos").chain(args.iter().copied()))
             .unwrap_or_else(|e| panic!("{args:?}: {e}"))
             .command
+    }
+
+    #[test]
+    fn history_pages_are_opt_in_and_preserve_full_width_cursors() {
+        assert!(matches!(
+            parse(&["history"]),
+            Command::History {
+                page: false,
+                before: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["history", "--page"]),
+            Command::History {
+                page: true,
+                before: None,
+                ..
+            }
+        ));
+        let Command::History { zone, before, .. } =
+            parse(&["history", "Living Room", "--before", "9007199254740995"])
+        else {
+            panic!("expected history")
+        };
+        assert_eq!(zone.as_deref(), Some("Living Room"));
+        assert_eq!(before, Some(9_007_199_254_740_995));
+        for value in ["0", "-1", "9223372036854775808", "bad"] {
+            assert!(Cli::try_parse_from(["fsonos", "history", "--before", value]).is_err());
+        }
     }
 
     /// One S2 household: `Den` coordinating `Kitchen`.

@@ -26,6 +26,14 @@ plays inserted between reads stay ahead of the cursor. Pruned plays disappear
 from later pages. Use cursors with the same daemon database. The original
 `GET /history` still returns a JSON array.
 
+For a command-line page, run `fsonos history --page --limit 100`. To continue,
+pass its cursor to `fsonos history --before <cursor> --limit 100`. Add the
+same room name to both commands to follow that group. With `--json`, a paged
+request returns `items` and `next_before`. Plain `fsonos history` keeps its
+existing output. MCP clients can call `listening_history_page` with the
+same optional `zone` and `limit`, then pass `next_before` back as the
+string argument `before`. A null cursor finishes the archive.
+
 ## Startup and event recovery
 
 The history follower subscribes before reading the current live snapshot. It

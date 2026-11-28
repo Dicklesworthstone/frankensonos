@@ -530,6 +530,41 @@ impl Backend {
         })
     }
 
+    /// Read an archive page while retaining integer cursor precision for JSON clients.
+    pub fn listening_history_page(
+        &self,
+        zone: Option<&str>,
+        before: Option<&str>,
+        limit: u32,
+    ) -> McpResult<FinalCallToolResult> {
+        respond(|| {
+            let before = before
+                .map(|value| {
+                    value
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| Failure::invalid("before must be a positive history cursor"))
+                })
+                .transpose()?;
+            if !(1..=500).contains(&limit) {
+                return Err(Failure::invalid("limit must be 1 to 500"));
+            }
+            let mut path = format!("/history/page?limit={limit}");
+            if let Some(zone) = zone {
+                let _ = write!(path, "&zone={}", segment(zone));
+            }
+            if let Some(cursor) = before {
+                let _ = write!(path, "&before={cursor}");
+            }
+            let page = self.read(&path, || {
+                self.surface
+                    .history_page(&self.client, zone, before, limit as usize)
+            })?;
+            Ok((json_document(&page)?, page))
+        })
+    }
+
     /// `sonos://zones`: every zone, as `list_zones` returns them.
     pub fn zones_document(&self) -> Result<String, Failure> {
         let zones = self.read("/zones", || self.surface.zones(&self.client))?;
@@ -897,6 +932,22 @@ async fn recent_plays(
         usize::try_from(n).unwrap_or(usize::MAX).clamp(1, 500)
     });
     with_backend_off_thread(ctx, move |b| b.recent_plays(zone.as_deref(), limit)).await
+}
+
+#[tool(
+    description = "Read a page of recorded plays in newest recording order. Omit before for the first page. Pass its next_before string unchanged as before to continue with the same zone. Each page returns items and next_before; null means the end of the archive. Optional zone narrows to a room's group. Limit defaults to 20 and must be 1-500.",
+    annotations(read_only, idempotent)
+)]
+async fn listening_history_page(
+    ctx: &McpContext,
+    zone: Option<String>,
+    before: Option<String>,
+    limit: Option<u32>,
+) -> McpResult<CompleteResult<FinalCallToolResult>> {
+    with_backend_off_thread(ctx, move |b| {
+        b.listening_history_page(zone.as_deref(), before.as_deref(), limit.unwrap_or(20))
+    })
+    .await
 }
 
 #[tool(

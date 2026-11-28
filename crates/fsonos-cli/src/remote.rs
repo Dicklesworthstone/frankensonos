@@ -892,13 +892,28 @@ fn read(daemon: &Daemon, global: &GlobalArgs, command: &Command) -> anyhow::Resu
             ))?;
             emit(json, &queue, QueueDto::text)?;
         }
-        Command::History { zone, limit } => {
-            let mut path = format!("/history?limit={limit}");
+        Command::History {
+            zone,
+            limit,
+            page,
+            before,
+        } => {
+            let paged = *page || before.is_some();
+            let route = if paged { "/history/page" } else { "/history" };
+            let mut path = format!("{route}?limit={limit}");
             if let Some(zone) = zone {
                 let _ = write!(path, "&zone={}", pct(zone));
             }
-            let plays: Vec<PlayDto> = daemon.get(&path)?;
-            emit(json, &plays, |p| direct::history_text(p))?;
+            if let Some(cursor) = before {
+                let _ = write!(path, "&before={cursor}");
+            }
+            if paged {
+                let archive: fsonos_api::PlayPageDto = daemon.get(&path)?;
+                emit(json, &archive, direct::history_page_text)?;
+            } else {
+                let plays: Vec<PlayDto> = daemon.get(&path)?;
+                emit(json, &plays, |p| direct::history_text(p))?;
+            }
         }
         Command::Log {
             client,

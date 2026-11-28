@@ -287,6 +287,7 @@ fn configured_server(
             .tool(library::PlaylistContents)
             .tool(tools::SearchAndPlay)
             .tool(tools::RecentPlays)
+            .tool(tools::ListeningHistoryPage)
             .tool(tools::GetQueue)
             .tool(tools::SearchQueue)
             .tool(tools::AddToQueue)

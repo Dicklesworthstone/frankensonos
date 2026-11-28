@@ -242,7 +242,7 @@ fn daemon_policy(session: &mut McpSession) {
     );
 }
 
-fn configuration_reads(session: &mut McpSession, id: i64) {
+fn configuration_reads(session: &mut McpSession, id: i64, revision: &str) {
     let scenes = success(session, "list_scenes", json!({}));
     assert!(
         scenes.starts_with(&format!("{SCENE}: Kitchen:")),
@@ -250,7 +250,7 @@ fn configuration_reads(session: &mut McpSession, id: i64) {
     );
     assert!(!scenes.contains(LOCAL_SCENE), "{scenes}");
     let saved = success(session, "get_scene", json!({ "name": SCENE }));
-    assert_eq!(saved, scenes);
+    assert_eq!(saved, format!("{scenes}\nRevision: {revision}"));
     let schedules = success(session, "list_schedules", json!({}));
     assert!(
         schedules.contains(&format!("#{id} "))
@@ -294,7 +294,9 @@ fn stdio_configuration_stays_on_the_daemon_and_scheduled_work_outlives_the_agent
     success(&mut session, "save_scene", scene(28));
     assert_eq!(fixture.get(SCENE_PATH)["volumes"]["Kitchen"], 28);
     success(&mut session, "save_scene", scene(24));
-    assert_eq!(fixture.get(SCENE_PATH)["volumes"]["Kitchen"], 24);
+    let current = fixture.get(SCENE_PATH);
+    assert_eq!(current["volumes"]["Kitchen"], 24);
+    let revision = current["revision"].as_str().unwrap();
     success(&mut session, "add_schedule", add_schedule());
     let schedules = fixture.get("/schedules");
     assert_eq!(schedules.as_array().unwrap().len(), 1, "{schedules}");
@@ -302,7 +304,7 @@ fn stdio_configuration_stays_on_the_daemon_and_scheduled_work_outlives_the_agent
     assert_eq!(schedules[0]["creator"], "mcp-stdio", "{schedules}");
     assert_eq!(schedules[0]["volume"], 80, "{schedules}");
     assert_eq!(schedules[0]["enabled"], true, "{schedules}");
-    configuration_reads(&mut session, id);
+    configuration_reads(&mut session, id, revision);
     success(&mut session, "pause_schedule", json!({ "id": id }));
     assert_eq!(fixture.schedule(id)["enabled"], false);
     success(&mut session, "resume_schedule", json!({ "id": id }));
@@ -312,7 +314,7 @@ fn stdio_configuration_stays_on_the_daemon_and_scheduled_work_outlives_the_agent
     // A fresh stdio process reads the same authoritative configuration.
     fixture.local_unchanged();
     let mut session = fixture.session();
-    configuration_reads(&mut session, id);
+    configuration_reads(&mut session, id, revision);
     success(&mut session, "apply_scene", json!({ "name": SCENE }));
     assert_eq!(fixture.volume(), 24);
     drop(session);

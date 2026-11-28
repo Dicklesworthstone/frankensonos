@@ -109,6 +109,34 @@ fn writes() -> Vec<(&'static str, Value)> {
 }
 
 #[test]
+fn archive_pages_keep_64_bit_cursors_and_read_only_the_selected_daemon() {
+    let page = json!({"items": [{"source_uri": "fixture:late", "played_at": 20}], "next_before": "9007199254740993"});
+    let (backend, reply) = fixture(Some(Ok(page.clone())));
+    let result = backend
+        .listening_history_page(Some("Room / &@S2"), Some("9007199254740995"), 1)
+        .unwrap();
+    assert_eq!(result.structured_content, Some(page.clone()));
+    assert_eq!(serde_json::from_str::<Value>(&text(&result)).unwrap(), page);
+    assert_eq!(
+        *reply.calls.lock().unwrap(),
+        [json!([
+            "GET",
+            "/history/page?limit=1&zone=Room%20%2F%20%26%40S2&before=9007199254740995",
+            null
+        ])]
+    );
+    for invalid in ["0", "-1", "not-a-cursor", "9223372036854775808"] {
+        assert!(
+            backend
+                .listening_history_page(None, Some(invalid), 1)
+                .is_err()
+        );
+    }
+    assert!(backend.listening_history_page(None, None, 501).is_err());
+    assert_eq!(reply.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn ordinary_controls_forward_exact_requests_and_preserve_cap_notes() {
     let answer = json!({"done":"daemon acted", "changed":true,
         "notes":[{"code":"VOLUME_CLAMPED", "detail":"Room lowered first"}]});
