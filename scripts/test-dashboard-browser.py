@@ -12,7 +12,7 @@ import re
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1] / 'crates/fsonos-api/src/remote'
-SCRIPTS = ['event-feed.js', 'dashboard-core.js', 'dashboard-seek.js', 'dashboard-live.js', 'dashboard-visualizer.js', 'dashboard-audio.js', 'scene-queue.js', 'dj-direction.js', 'dj-configuration.js', 'dj-configuration-panel.js', 'queue-tracks.js', 'playlist-contents.js', 'dashboard-library.js', 'dashboard-session.js', 'dashboard-queue.js', 'dashboard-library-panel.js', 'dashboard-activity.js', 'dashboard-activity-panel.js', 'dashboard-workspace.js', 'dashboard-play-mode.js', 'dashboard-groups.js', 'timers.js', 'dashboard-sleep.js', 'dashboard-volume.js', 'dashboard-equalizer.js', 'dashboard-scenes.js', 'schedules.js', 'dashboard-routines.js', 'announcements.js', 'dashboard-announcements.js', 'dj-steering.js', 'dashboard-direction.js', 'dj-preferences.js', 'dashboard-preferences.js', 'dj-session.js', 'dashboard-rehearsal.js', 'room-sets.js', 'room-sets-panel.js', 'room-configuration.js', 'room-configuration-panel.js', 'policy-configuration.js', 'policy-configuration-panel.js', 'source-targets.js', 'source-player.js', 'queue-copy.js', 'queue-copy-panel.js', 'dj-targets.js', 'dj-targets-panel.js', 'dashboard-source.js', 'dashboard-playlist-save.js', 'dashboard-playlist-save-panel.js', 'favorites.js', 'favorites-panel.js', 'spotify-connect.js', 'library-sync.js', 'dashboard-music.js', 'dashboard.js']
+SCRIPTS = ['event-feed.js', 'dashboard-core.js', 'dashboard-seek.js', 'dashboard-live.js', 'dashboard-visualizer.js', 'dashboard-audio.js', 'scene-queue.js', 'dj-direction.js', 'dj-configuration.js', 'dj-configuration-panel.js', 'queue-tracks.js', 'playlist-contents.js', 'dashboard-library.js', 'dashboard-session.js', 'dashboard-queue.js', 'dashboard-library-panel.js', 'dashboard-activity.js', 'dashboard-activity-panel.js', 'dashboard-workspace.js', 'dashboard-play-mode.js', 'dashboard-groups.js', 'timers.js', 'dashboard-sleep.js', 'dashboard-volume.js', 'dashboard-equalizer.js', 'dashboard-scenes.js', 'schedules.js', 'dashboard-routines.js', 'announcements.js', 'dashboard-announcements.js', 'dj-steering.js', 'dashboard-direction.js', 'dj-preferences.js', 'dashboard-preferences.js', 'dj-session.js', 'dashboard-rehearsal.js', 'room-sets.js', 'room-sets-panel.js', 'room-configuration.js', 'room-configuration-panel.js', 'policy-configuration.js', 'policy-configuration-panel.js', 'source-targets.js', 'source-player.js', 'queue-copy.js', 'queue-copy-panel.js', 'dj-targets.js', 'dj-targets-panel.js', 'dashboard-source.js', 'dashboard-playlist-save.js', 'dashboard-playlist-save-panel.js', 'favorites.js', 'favorites-panel.js', 'spotify-connect.js', 'library-sync.js', 'dashboard-music.js', 'listening-history.js', 'dashboard.js']
 FIXTURE = r"""
 window.fixture = {
   writes: [], calls: [], feeds: [], savedScenes: [], routines: [], nextRoutine:100, offline:false, lost:false, partial:false, rawTitle:'II. Fixture movement', directions:[null,null],
@@ -74,7 +74,10 @@ window.fetch=async(url,init)=>{
     if(f.lost)throw new Error('Fixture lost reply');
   }
   else if(url.startsWith('/library/search')) data=[f.hit];
-  else if(url.startsWith('/history')) data=[];
+  else if(url.startsWith('/history')) data=[
+    {title:'First quartet', artist:'Fixture ensemble', source_uri:'spotify:track:0123456789ABCDEFGHIJKL', played_at:100, room:'Old room'},
+    {title:'Second quartet', artist:'Fixture ensemble', source_uri:'spotify:track:1234567890ABCDEFGHIJKL', played_at:90, room:'Old room'},
+  ];
   else if(init.method==='POST'){
     const body=JSON.parse(init.body); f.writes.push({url,body});
     const target=f.zones.findIndex(z=>z.members.some(member=>`${member}@${z.household}`===body.zone));
@@ -148,7 +151,7 @@ def load(page, preview=False):
     if preview: html=html.replace('<body>','<body data-preview="true">')
     html=re.sub(r'<link[^>]+>|<script[^>]+></script>','',html)
     page.set_content(html)
-    for name in ['dashboard.css', 'dashboard-library.css', 'dashboard-queue.css', 'dashboard-activity.css', 'dashboard-announcements.css', 'dashboard-direction.css', 'dashboard-preferences.css', 'dj-configuration.css', 'dashboard-rehearsal.css', 'dashboard-source.css', 'queue-copy.css', 'dj-targets.css', 'dashboard-music.css', 'dashboard-playlist-save.css', 'favorites.css', 'room-configuration.css', 'policy-configuration.css', 'dashboard-equalizer.css']:
+    for name in ['dashboard.css', 'dashboard-library.css', 'dashboard-queue.css', 'dashboard-activity.css', 'dashboard-announcements.css', 'dashboard-direction.css', 'dashboard-preferences.css', 'dj-configuration.css', 'dashboard-rehearsal.css', 'dashboard-source.css', 'queue-copy.css', 'dj-targets.css', 'dashboard-music.css', 'dashboard-playlist-save.css', 'favorites.css', 'room-configuration.css', 'policy-configuration.css', 'dashboard-equalizer.css', 'room-sets.css', 'listening-history.css']:
         page.add_style_tag(content=(ROOT/name).read_text())
     page.add_script_tag(content=FIXTURE)
     for name in SCRIPTS: page.add_script_tag(content=(ROOT/name).read_text())
@@ -174,6 +177,19 @@ def main():
         assert '×1.4' in page.locator('#factor-list').inner_text()
         assert '×0.8' in page.locator('#factor-list').inner_text()
         checks.append('whole-work progress and actual selection multipliers')
+        history = page.locator('.recent-section .listening-history')
+        history.locator('summary').first.click()
+        history.get_by_role('searchbox').fill('second')
+        replay = history.get_by_role('button', name='Review replay or queue')
+        replay.click()
+        assert page.locator('#source-input').input_value()=='spotify:track:1234567890ABCDEFGHIJKL'
+        assert page.locator('#source-title').input_value()=='Second quartet'
+        assert 'Studio' in page.locator('#source-context').inner_text()
+        assert page.evaluate('fixture.writes.length')==0
+        page.locator('#source-clear').click()
+        page.locator('#close-source').click()
+        history.locator('summary').first.click()
+        checks.append('recorded listen opens its exact source for the current group without sending a command')
         page.locator('#play').click()
         page.wait_for_function("document.getElementById('stage-status').textContent==='PAUSED'")
         assert page.evaluate('fixture.writes[0]')=={'url':'/pause','body':{'zone':'Studio@S2'}}
