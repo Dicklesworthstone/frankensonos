@@ -65,6 +65,7 @@ pub mod room_config;
 pub mod scenes;
 pub mod schedules;
 pub mod sonos_playlists;
+mod track_search;
 pub mod spotify_auth;
 pub mod spotify_search;
 

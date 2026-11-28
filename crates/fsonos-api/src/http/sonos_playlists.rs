@@ -10,8 +10,9 @@ use crate::surface::sonos_playlists::{
     ManagedSonosPlaylistDto, MoveSonosPlaylistTracksRequest, PlaySonosPlaylistRequest,
     RemoveSonosPlaylistRequest, RemoveSonosPlaylistTracksRequest, RenameSonosPlaylistRequest,
     SaveSonosPlaylistRequest, SavedSonosPlaylistDto, SonosPlaylistContentsDto,
-    SonosPlaylistContentsRequest, SonosPlaylistDto, SonosPlaylistTrackDto,
-    SonosPlaylistTrackRequest, SonosPlaylistTracksDto, SonosPlaylistTracksRequest,
+    SonosPlaylistContentsRequest, SonosPlaylistDto, SonosPlaylistSearchDto,
+    SonosPlaylistSearchRequest, SonosPlaylistTrackDto, SonosPlaylistTrackRequest,
+    SonosPlaylistTracksDto, SonosPlaylistTracksRequest,
 };
 use crate::{Failure, OutcomeDto};
 
@@ -37,6 +38,15 @@ pub(super) fn routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
         )
         .query_schema::<ContentsQuery>(true)
         .response_schema::<SonosPlaylistContentsDto>(200, "A coherent native playlist page with its continuation revision"),
+        cx.route(
+            &Op::get(
+                "/sonos/playlists/search", "search_sonos_playlist", TAG,
+                "Find original saved playlist occurrences by title, artist and album (list_favorites permission)",
+            ),
+            |s, c, req| answer(search_query(req).and_then(|q| s.sonos_playlist_search(c, &q))),
+        )
+        .query_schema::<SonosPlaylistSearchRequest>(true)
+        .response_schema::<SonosPlaylistSearchDto>(200, "Matching native occurrences and a revision-bound continuation"),
         cx.route(
             &Op::post(
                 "/sonos/playlists/track", "sonos_playlist_track", TAG,
@@ -172,7 +182,22 @@ struct ContentsQuery {
     expected_revision: Option<String>,
 }
 
-fn contents_query(req: &Request) -> Result<SonosPlaylistContentsRequest, Failure> {
+fn search_query(req: &Request) -> Result<SonosPlaylistSearchRequest, Failure> {
+    let fields = page_fields(req, true)?;
+    let request = SonosPlaylistSearchRequest {
+        zone: fields.zone,
+        playlist: fields.playlist,
+        query: query_param(req, "query")?
+            .ok_or_else(|| Failure::invalid("search for words with query"))?,
+        offset: fields.offset.unwrap_or(0),
+        limit: fields.limit.unwrap_or(50),
+        expected_revision: fields.expected_revision,
+    };
+    request.validate()?;
+    Ok(request)
+}
+
+fn page_fields(req: &Request, search: bool) -> Result<ContentsQuery, Failure> {
     let raw = req.query().unwrap_or_default();
     if raw.len() > 32_768 {
         return Err(Failure::invalid(
@@ -184,9 +209,9 @@ fn contents_query(req: &Request) -> Result<SonosPlaylistContentsRequest, Failure
         let (name, _) = pair
             .split_once('=')
             .ok_or_else(|| Failure::invalid("playlist parameters must be name=value pairs"))?;
-        if !["zone", "playlist", "offset", "limit", "expected_revision"].contains(&name)
-            || !seen.insert(name)
-        {
+        let allowed = ["zone", "playlist", "offset", "limit", "expected_revision"].contains(&name)
+            || (search && name == "query");
+        if !allowed || !seen.insert(name) {
             return Err(Failure::invalid(
                 "unknown or repeated saved playlist contents parameter",
             ));
@@ -197,7 +222,7 @@ fn contents_query(req: &Request) -> Result<SonosPlaylistContentsRequest, Failure
             .map(|n| u32::try_from(n).map_err(|_| Failure::invalid(format!("{name} is too large"))))
             .transpose()
     };
-    let query = ContentsQuery {
+    Ok(ContentsQuery {
         zone: query_param(req, "zone")?
             .ok_or_else(|| Failure::invalid("name the room with zone"))?,
         playlist: query_param(req, "playlist")?
@@ -205,7 +230,11 @@ fn contents_query(req: &Request) -> Result<SonosPlaylistContentsRequest, Failure
         offset: number("offset")?,
         limit: number("limit")?,
         expected_revision: query_param(req, "expected_revision")?,
-    };
+    })
+}
+
+fn contents_query(req: &Request) -> Result<SonosPlaylistContentsRequest, Failure> {
+    let query = page_fields(req, false)?;
     let request = SonosPlaylistContentsRequest {
         zone: query.zone,
         playlist: query.playlist,

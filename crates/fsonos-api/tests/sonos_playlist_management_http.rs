@@ -27,6 +27,74 @@ const REMOVE_TRACKS: &str = "/sonos/playlists/remove-tracks";
 const MOVE_TRACKS: &str = "/sonos/playlists/move-tracks";
 
 #[test]
+fn http_search_finds_duplicate_saved_tracks_and_refuses_a_changed_playlist() {
+    use fsonos_api::surface::sonos_playlists::SonosPlaylistSearchRequest;
+    for s2 in [false, true] {
+        let sim = sim(s2);
+        let api = Api::start(&sim, Client::LoopbackHttp);
+        let before = api.get(CONTENTS);
+        let queue = api.get("/zones/Room/queue");
+        let mut request = SonosPlaylistSearchRequest {
+            zone: "Room".into(),
+            playlist: before["playlist"]["title"].as_str().unwrap().into(),
+            query: before["items"][0]["title"].as_str().unwrap().into(),
+            offset: 0,
+            limit: 1,
+            expected_revision: None,
+        };
+        let first = api.get(&request.path().unwrap());
+        assert_eq!(first["items"][0], before["items"][0]);
+        assert_eq!(first["revision"], before["revision"]);
+        assert_eq!(first["next_offset"], 1);
+        request.offset = 1;
+        request.playlist = first["playlist"]["id"].as_str().unwrap().into();
+        request.expected_revision = Some(first["revision"].as_str().unwrap().into());
+        request.limit = 100;
+        let path = request.path().unwrap();
+        let next = api.get(&path);
+        let past_end = SonosPlaylistSearchRequest {
+            offset: u32::MAX - 1,
+            ..request.clone()
+        };
+        let empty = api.get(&past_end.path().unwrap());
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["scanned"], 0);
+        assert_eq!(empty["complete"], true);
+        assert_eq!(next["complete"], true);
+        assert!(
+            next["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["position"] == 3)
+        );
+        assert_eq!(api.get("/zones/Room/queue"), queue);
+
+        let start = sim.soap_log().len();
+        for bad in [
+            "query=a&query=b",
+            "query=%00",
+            "query=a&limit=101",
+            "query=a&offset=1",
+            "query=a&unknown=1",
+        ] {
+            let path = format!("/sonos/playlists/search?zone=Room&playlist=SQ%3A7&{bad}");
+            assert_eq!(api.call(&path, None).0, 422);
+        }
+        assert_eq!(sim.soap_log().len(), start);
+        let removal = json!({
+            "zone": "Room", "playlist": "SQ:7", "expected_revision": before["revision"],
+            "position": 1, "count": 1,
+        });
+        let (status, body) = api.call(REMOVE_TRACKS, Some(&removal));
+        assert_eq!(status, 200, "{body}");
+        let (status, error) = api.call(&path, None);
+        assert_eq!(status, 409, "{error}");
+        assert_eq!(error["code"], "QUEUE_CHANGED");
+    }
+}
+
+#[test]
 fn http_saved_occurrence_edits_confirm_new_revisions_and_reject_stale_or_unbound_requests() {
     for s2 in [false, true] {
         let sim = sim(s2);

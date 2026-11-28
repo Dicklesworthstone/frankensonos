@@ -14,6 +14,9 @@ use crate::OutcomeDto;
 use crate::failure::{ErrorCode, Failure};
 use crate::request::zone_name;
 
+mod search;
+pub use search::{SonosPlaylistSearchDto, SonosPlaylistSearchRequest};
+
 mod contents;
 pub use contents::{SonosPlaylistContentsDto, SonosPlaylistContentsRequest, SonosPlaylistItemDto};
 

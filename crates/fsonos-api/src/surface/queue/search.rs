@@ -24,8 +24,6 @@ pub const MAX_SEARCH_RESULTS: u32 = 200;
 // Checked between data-page reads; an in-flight read and final validation
 // retain their transport deadlines. Slow sections return a continuation.
 const SEARCH_SCAN_BUDGET: Duration = Duration::from_secs(15);
-const MAX_QUERY_BYTES: usize = 1024;
-const MAX_QUERY_TERMS: usize = 32;
 const MAX_FIELD_BYTES: usize = 16 * 1024;
 
 const fn default_limit() -> u32 {
@@ -72,18 +70,7 @@ impl QueueSearchRequest {
     /// Validate limits and continuation identity before any player reads.
     pub fn validate(&self) -> Result<(), Failure> {
         zone_name("zone", &self.zone)?;
-        if self.query.len() > MAX_QUERY_BYTES || self.query.chars().any(char::is_control) {
-            return Err(Failure::invalid(format!(
-                "query must be at most {MAX_QUERY_BYTES} bytes without control characters"
-            )));
-        }
-        let normalized = normalize(&self.query);
-        let terms = normalized.split_whitespace().count();
-        if terms == 0 || terms > MAX_QUERY_TERMS {
-            return Err(Failure::invalid(format!(
-                "query must contain 1 to {MAX_QUERY_TERMS} words of a title, artist or album"
-            )));
-        }
+        crate::surface::track_search::query(&self.query)?;
         if !(1..=MAX_SEARCH_RESULTS).contains(&self.limit) {
             return Err(Failure::invalid(format!(
                 "limit must be 1 to {MAX_SEARCH_RESULTS}"
@@ -227,14 +214,12 @@ fn bounded_metadata(page: &BrowsePage) -> Result<(), Failure> {
 }
 
 fn matches(item: &DidlObject, terms: &[&str]) -> bool {
-    let fields = [
-        normalize(&item.title),
-        normalize(item.creator.as_deref().unwrap_or_default()),
-        normalize(item.album.as_deref().unwrap_or_default()),
-    ];
-    terms
-        .iter()
-        .all(|term| fields.iter().any(|field| field.contains(*term)))
+    crate::surface::track_search::matches(
+        terms,
+        &item.title,
+        item.creator.as_deref(),
+        item.album.as_deref(),
+    )
 }
 
 impl Surface {
@@ -340,5 +325,7 @@ impl Surface {
     }
 }
 
+#[cfg(test)]
+use crate::surface::track_search::{MAX_QUERY_BYTES, MAX_QUERY_TERMS};
 #[cfg(test)]
 mod tests;

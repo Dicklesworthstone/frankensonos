@@ -81,7 +81,7 @@ impl SonosPlaylistContentsRequest {
     }
 }
 
-fn segment(value: &str) -> String {
+pub(super) fn segment(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
@@ -145,7 +145,7 @@ pub struct SonosPlaylistContentsDto {
     pub items: Vec<SonosPlaylistItemDto>,
 }
 
-fn one_line(value: &str) -> String {
+pub(super) fn one_line(value: &str) -> String {
     value.chars().flat_map(char::escape_debug).collect()
 }
 
@@ -204,27 +204,36 @@ impl Surface {
         req.validate()?;
         let (households, group) = self.queue_households(client, req.zone.trim())?;
         let selected = req.playlist.trim();
-        let id = if playlists::native_id(selected) {
-            selected.to_owned()
+        let resolved = if playlists::native_id(selected) {
+            None
         } else {
             let catalog = playlists::list(&*self.transport, &households, &group.coordinator)?;
-            find(&catalog, selected)?.id.clone()
+            Some(find(&catalog, selected)?.clone())
         };
+        let id = resolved.as_ref().map_or(selected, |entry| entry.id.as_str());
         let observed = playlists::contents(
             &*self.transport,
             &households,
             &group.coordinator,
-            &id,
+            id,
             req.offset,
             req.limit,
             req.expected_revision.as_deref(),
         )
         .map_err(Failure::from)
         .inspect_err(|failure| self.notice(failure))?;
+        if resolved.is_some_and(|entry| {
+            entry.title != observed.playlist.title || entry.uri != observed.playlist.uri
+        }) {
+            return Err(Failure::new(
+                crate::ErrorCode::QueueChanged,
+                "the saved playlist selected from the catalog changed before its tracks were read",
+            ));
+        }
         let zone = control::locate(&households, &group.coordinator)?
             .room_name
             .clone();
-        let items = (observed.offset + 1..)
+        let items = (observed.offset + 1..=observed.total)
             .zip(observed.items)
             .map(|(position, object)| SonosPlaylistItemDto::from_object(position, object))
             .collect();
