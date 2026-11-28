@@ -1,4 +1,3 @@
-use super::*;
 use crate::{Cli, Command};
 use clap::{CommandFactory, Parser};
 

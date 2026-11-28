@@ -61,9 +61,10 @@ const DashboardSession = (() => {
   function scene(v) {
     if (!object(v) || !text(v.name, 256) || !Number.isSafeInteger(v.saved)
         || !list(v.groups, (g) => object(g) && text(g.coordinator) && list(g.members, text)
-          && object(g.source) && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
+          && object(g.source) && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
           && (['sonos_playlist', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.playlist == null)
           && (['tracks', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.tracks == null)
+          && (g.source.kind === 'line_in' || g.source.line_in == null)
           && g.source.selection == null
           && (['queue', 'queue_backup'].includes(g.source.kind) || g.source.queue == null)
           && (g.source.kind === 'dj' || g.source.direction == null)
@@ -76,6 +77,11 @@ const DashboardSession = (() => {
         || Object.entries(v.mutes).some(([r, m]) => !text(r) || typeof m !== 'boolean')) fail('The saved scene is unreadable.');
     const copy = clone(v);
     for (const group of copy.groups) {
+      if (group.source.kind === 'line_in') {
+        const source = group.source;
+        source.line_in = sceneQueueApi().readLineIn(source.line_in);
+        if (source.name !== source.line_in.player || source.uri != null || source.mood != null) fail('The scene’s physical input does not match its player.');
+      }
       if (group.source.kind === 'tracks') {
         const source = group.source;
         if (source.name != null || source.uri != null || source.mood != null) fail('A track selection cannot also name another source.');
@@ -100,6 +106,7 @@ const DashboardSession = (() => {
   }
   function sceneSource(source) {
     return ['queue', 'queue_backup'].includes(source.kind) ? sceneQueueApi().describe(source.queue)
+      : source.kind === 'line_in' ? sceneQueueApi().describeLineIn(source.line_in)
       : source.kind === 'tracks' ? sceneQueueApi().describeTracks(source.tracks)
       : source.kind === 'sonos_playlist_tracks' ? sceneQueueApi().describeNativeTracks(source.tracks, source.playlist)
       : source.kind === 'sonos_playlist' ? `Saved Sonos playlist “${source.playlist.title}” (${source.playlist.id}, household ${source.playlist.household}; replaces the queue)`

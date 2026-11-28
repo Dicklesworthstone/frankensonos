@@ -45,6 +45,7 @@ use std::time::Duration;
 
 mod execution;
 mod layout;
+mod line_in;
 mod native_tracks;
 pub(crate) mod queue;
 pub(crate) mod queue_backup;
@@ -53,6 +54,7 @@ mod sources;
 mod targets;
 mod tracks;
 
+pub use line_in::LineInReference;
 pub use native_tracks::{NativeTrackSelection, SceneNativeTrack};
 pub use queue::QueueReference;
 pub use queue_backup::{
@@ -121,6 +123,8 @@ pub enum SceneSource {
     SonosPlaylist { playlist: SonosPlaylistReference },
     /// Exact native occurrences captured from one household's saved playlist.
     SonosPlaylistTracks { selection: NativeTrackSelection },
+    /// An exact physical input pinned to its original household and player.
+    LineIn { input: LineInReference },
     /// A URI with its DIDL-Lite metadata, or a Spotify track, album or
     /// playlist (`spotify:<kind>:<id>`), played through the household's own
     /// Spotify account.
@@ -223,6 +227,13 @@ pub enum SceneOp {
         selection: NativeTrackSelection,
         start: bool,
     },
+    /// Select the saved physical input, without changing either queue. A
+    /// false `start` pauses the old source before selecting the input silently.
+    LineIn {
+        coordinator: PlayerId,
+        input: LineInReference,
+        start: bool,
+    },
     /// Play `uri` (this starts playback), or with `start` false load it
     /// paused, ready to resume, without a sound.
     Uri {
@@ -275,6 +286,7 @@ impl SceneOp {
             Self::Favorite { start, .. }
             | Self::SonosPlaylist { start, .. }
             | Self::SonosPlaylistTracks { start, .. }
+            | Self::LineIn { start, .. }
             | Self::Uri { start, .. }
             | Self::Tracks { start, .. }
             | Self::Queue { start, .. }
@@ -481,6 +493,7 @@ pub fn check(scene: &Scene, households: &[HouseholdState]) -> Result<Vec<String>
         let source_valid = match &g.source {
             SceneSource::SonosPlaylist { playlist } => playlist.validate(),
             SceneSource::SonosPlaylistTracks { selection } => selection.validate(),
+            SceneSource::LineIn { input } => input.validate(),
             SceneSource::Tracks { tracks } => validate_track_selection(tracks),
             SceneSource::Queue { queue } => queue.validate(),
             SceneSource::QueueBackup { backup } => backup.validate(),
@@ -499,6 +512,11 @@ pub fn check(scene: &Scene, households: &[HouseholdState]) -> Result<Vec<String>
             && let Some((_, lead)) = named_room(households, &g.coordinator)?
         {
             selection.check_household(households, &lead.primary)?;
+        }
+        if let SceneSource::LineIn { input } = &g.source
+            && let Some((_, lead)) = named_room(households, &g.coordinator)?
+        {
+            input.check_household(households, &lead.primary)?;
         }
         let mut house = None;
         let mut rooms = Vec::new();
@@ -658,6 +676,16 @@ fn plan_sources(
             });
             continue;
         }
+        if let SceneSource::LineIn { input } = &g.source {
+            // Even an already-selected input must still prove its household,
+            // capability and audience before caps or other scene writes.
+            plan.ops.push(SceneOp::LineIn {
+                coordinator,
+                input: input.clone(),
+                start: g.playing.unwrap_or(playing_now),
+            });
+            continue;
+        }
         if let SceneSource::Queue { queue } = &g.source {
             // Even an apparently unchanged bookmark needs a live reboot and
             // revision check. Execution reports a verified no-op separately.
@@ -685,6 +713,7 @@ fn plan_sources(
             | SceneSource::Tracks { .. }
             | SceneSource::SonosPlaylist { .. }
             | SceneSource::SonosPlaylistTracks { .. }
+            | SceneSource::LineIn { .. }
             | SceneSource::Queue { .. }
             | SceneSource::QueueBackup { .. } => None,
             SceneSource::Favorite { name, uri } => (uri.is_none() || on_now != uri.as_deref())
@@ -789,6 +818,11 @@ pub fn fade_players(households: &[HouseholdState], plan: &ScenePlan) -> Vec<Play
                 start: true,
                 ..
             }
+            | SceneOp::LineIn {
+                coordinator,
+                start: true,
+                ..
+            }
             | SceneOp::Uri {
                 coordinator,
                 start: true,
@@ -884,6 +918,11 @@ fn silence_starting<T: Transport + ?Sized>(
                 ..
             }
             | SceneOp::SonosPlaylistTracks {
+                coordinator,
+                start: true,
+                ..
+            }
+            | SceneOp::LineIn {
                 coordinator,
                 start: true,
                 ..
@@ -1204,6 +1243,11 @@ fn run<T: Transport + ?Sized>(
             selection,
             start,
         } => native_tracks::recall(t, households, coordinator, selection, *start, options.hooks),
+        SceneOp::LineIn {
+            coordinator,
+            input,
+            start,
+        } => return line_in::recall(t, households, coordinator, input, *start),
         SceneOp::Tracks {
             coordinator,
             tracks,
@@ -1364,6 +1408,16 @@ fn capture_source<T: Transport + ?Sized>(
                     mood: d.mood.clone(),
                     direction: d.direction.clone(),
                 },
+                (None, SnapshotSource::Uri { uri, .. }) if uri.starts_with("x-rincon-stream:") => {
+                    SceneSource::LineIn {
+                        input: LineInReference::capture(
+                            t,
+                            households,
+                            &group.coordinator,
+                            &PlayerId(uri["x-rincon-stream:".len()..].to_string()),
+                        )?,
+                    }
+                }
                 (None, SnapshotSource::Uri { uri, metadata, .. }) => {
                     match favorites
                         .iter()

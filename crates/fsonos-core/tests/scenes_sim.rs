@@ -90,6 +90,8 @@ fn op_name(op: &SceneOp) -> &'static str {
         SceneOp::Mute { .. } => "mute",
         SceneOp::Favorite { .. } => "favorite",
         SceneOp::SonosPlaylist { .. } => "sonos_playlist",
+        SceneOp::SonosPlaylistTracks { .. } => "sonos_playlist_tracks",
+        SceneOp::LineIn { .. } => "line_in",
         SceneOp::Uri { .. } => "uri",
         SceneOp::Tracks { .. } => "tracks",
         SceneOp::Queue { .. } => "queue",

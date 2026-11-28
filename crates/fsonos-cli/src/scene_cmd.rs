@@ -43,6 +43,7 @@ enum SceneAction {
         /// `members`, `source = { kind = "favorite", name = "…" }` (or `dj`
         /// with a `mood` and full `direction`, `sonos_playlist` with `name = "SQ:7"`,
         /// or `sonos_playlist_tracks` with that id and a revision-bound native selection,
+        /// `line_in` with the discovered exact input player in `name`,
         /// `tracks` with an ordered 1-10 `tracks = [{ source_uri = "spotify:track:…", title = "…" }]`,
         /// a `uri`, or `keep`) and `playing`; `[volumes]` and
         /// `[mutes]` by room.
@@ -220,6 +221,10 @@ fn group_text(g: &SceneGroupDto) -> String {
             || "saved Sonos playlist identity unavailable; save the scene again".into(),
             fsonos_api::surface::scenes::ScenePlaylistDto::text,
         ),
+        "line_in" => source.line_in.as_ref().map_or_else(
+            || "saved line-in identity unavailable; save the scene again".into(),
+            fsonos_api::surface::scenes::SceneLineInDto::text,
+        ),
         "uri" => source.uri.clone().unwrap_or_default(),
         "tracks" | "sonos_playlist_tracks" => source
             .tracks_text()
@@ -247,7 +252,12 @@ fn group_text(g: &SceneGroupDto) -> String {
         Some(false)
             if matches!(
                 source.kind.as_str(),
-                "queue" | "queue_backup" | "sonos_playlist" | "sonos_playlist_tracks" | "tracks"
+                "queue"
+                    | "queue_backup"
+                    | "sonos_playlist"
+                    | "sonos_playlist_tracks"
+                    | "tracks"
+                    | "line_in"
             ) =>
         {
             "ready without playback"
@@ -432,6 +442,7 @@ mod tests {
             mood: None,
             queue: None,
             playlist: None,
+            line_in: None,
             direction: None,
             tracks: None,
             selection: None,
@@ -504,6 +515,7 @@ mod tests {
             mood: None,
             direction: None,
             playlist: None,
+            line_in: None,
             tracks: None,
             selection: None,
             queue: Some(fsonos_api::surface::scenes::SceneQueueDto {

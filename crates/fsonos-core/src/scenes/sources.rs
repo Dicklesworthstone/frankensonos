@@ -43,6 +43,11 @@ pub fn check_sources<T: Transport + ?Sized>(
     let mut catalogs = HashMap::new();
     for op in &plan.ops {
         match op {
+            SceneOp::LineIn {
+                coordinator, input, ..
+            } => {
+                input.resolve(t, households, coordinator)?;
+            }
             SceneOp::Favorite {
                 coordinator, name, ..
             } => {

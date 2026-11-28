@@ -1996,3 +1996,34 @@ test('native selection changes retire phone recall and routine reviews before an
     assert.deepEqual(f.writes, []);
   }
 });
+
+test('both scene surfaces decode and explain exact physical input scenes, including unnamed inputs', () => {
+  for (const name of ['Turntable', '']) {
+    const input = { household: 'S2', player: 'RINCON_SYNTHETIC_JACK', room: 'Stereo room', name };
+    const saved = row({ groups: [{ coordinator: 'Living Room@S2', members: [],
+      source: { kind: 'line_in', name: input.player, line_in: input }, playing: false }] });
+    const decoded = Scenes.sceneOf(saved);
+    assert.deepEqual(decoded.groups[0].source.line_in, input);
+    assert.equal(Object.isFrozen(decoded.groups[0].source.line_in), true);
+    assert.match(Scenes.detail(decoded), /physical input/);
+    assert.match(Schedules.scenesOf([saved])[0].details, /RINCON_SYNTHETIC_JACK/);
+    assert.match(DashboardSession.sceneSource(DashboardSession.scene(saved).groups[0].source), /Stereo room.*S2/);
+    for (const field of ['household', 'player', 'room', 'name']) {
+      const changed = structuredClone(saved); changed.groups[0].source.line_in[field] += '_changed';
+      if (field === 'player') changed.groups[0].source.name = changed.groups[0].source.line_in.player;
+      assert.notEqual(Scenes.signature(decoded), Scenes.signature(Scenes.sceneOf(changed)));
+    }
+    for (const edit of [
+      source => { delete source.line_in; }, source => { delete source.line_in.name; },
+      source => { source.name = 'RINCON_ANOTHER'; }, source => { source.line_in.household = ''; },
+      source => { source.line_in.player = 'invalid player'; }, source => { source.line_in.room = '\nroom'; },
+      source => { source.uri = 'x-rincon-stream:injected'; }, source => { source.kind = 'keep'; },
+      source => { source.line_in.name = 17; }, source => { source.line_in.extra = 'unknown'; },
+    ]) {
+      const invalid = structuredClone(saved); edit(invalid.groups[0].source);
+      assert.throws(() => Scenes.sceneOf(invalid));
+      assert.throws(() => DashboardSession.scene(invalid));
+      assert.throws(() => Schedules.scenesOf([invalid]));
+    }
+  }
+});

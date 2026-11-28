@@ -155,6 +155,72 @@ as `list_line_in(zone)` and `play_line_in(zone, source)`, including structured
 results and the same error contract. Reading uses the existing `list_players`
 permission; playback uses `play`.
 
+## Saved scenes and routines
+
+A scene can retain a discovered physical input and select it after arranging
+its rooms. Author `kind = "line_in"` with the exact player id reported by
+`fsonos line-in <destination>`. Both jacks of a stereo pair remain distinct;
+the input does not have to be the room that leads the listening group.
+
+For example, save this as `vinyl.toml`, replacing the synthetic player id with
+the discovered input:
+
+```toml
+[[groups]]
+coordinator = "Listening Room"
+members = ["Dining Room"]
+source = { kind = "line_in", name = "RINCON_SYNTHETIC01400" }
+playing = true
+
+[volumes]
+"Listening Room" = 25
+"Dining Room" = 18
+```
+
+```sh
+fsonos scene save Vinyl --from vinyl.toml
+fsonos scene show Vinyl
+fsonos scene apply Vinyl
+fsonos schedule add "daily 18:00" scene apply Vinyl
+```
+
+Saving reads the input's advertised capability and binds the exact player to
+its household without changing playback. Scene capture also recognizes a live
+line-in and retains that identity. An HTTP or MCP authored group uses the same
+source, `{"kind":"line_in","name":"RINCON_SYNTHETIC01400"}`. Saved scene
+responses include the read-only binding:
+
+```json
+{
+  "kind": "line_in",
+  "name": "RINCON_SYNTHETIC01400",
+  "line_in": {
+    "household": "SYNTHETIC_HOUSEHOLD",
+    "player": "RINCON_SYNTHETIC01400",
+    "room": "Music Room",
+    "name": "Turntable"
+  }
+}
+```
+
+Author only `kind` and `name`; the daemon learns the binding. The saved room and
+input names describe the selection, while the household and exact player keep
+recall on the same physical jack. A renamed label cannot redirect it to another
+input. Sources and destinations must remain in that household.
+
+Recall checks every permitted line-in source before volume caps, fades or
+regrouping, then prepares it against the confirmed group. The source and
+audience are checked at each playback write. The scene keeps both queues and
+uses the existing caller and scene-writer permissions, volume policy, action
+history and undo. Set `playing = false` to pause or stop the old source and
+select the input silently, ready for resume; no Play is sent. Recalling an
+already-correct input performs no source or playback write.
+
+An unavailable input keeps a scheduled scene eligible for its normal readiness
+retry within the routine's grace period. After dispatch, a partial or uncertain
+result is not automatically replayed. Starting the external source device and
+checking that it produces audio remain the listener's steps.
+
 ## Playback and recovery
 
 Playback selects `x-rincon-stream:<source-player>` on the destination's current

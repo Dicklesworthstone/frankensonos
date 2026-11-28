@@ -281,6 +281,56 @@ fn both_generations_discover_and_play_the_exact_bonded_input_without_touching_qu
 }
 
 #[test]
+fn both_generations_load_the_exact_input_silently_without_replacing_queues() {
+    for generation in [1, 2] {
+        let f = Fixture::new(generation);
+        let prepared = f.prepare();
+        let start = f.sim.soap_log().len();
+        let replies = Replies::new(&f, Fault::None, None);
+        audio_inputs::load_prepared(&replies, &f.houses, &f.destination, &prepared).unwrap();
+        assert_eq!(replies.writes(), ["SetAVTransportURI"]);
+        assert!(
+            f.sim.soap_log()[start..]
+                .iter()
+                .all(|call| call.action != "Play")
+        );
+        assert_eq!(
+            soap::get_media_info(&f.sim.lan(), f.host).unwrap().uri,
+            format!("x-rincon-stream:{}", f.input.0)
+        );
+        assert!(matches!(
+            soap::get_transport_info(&f.sim.lan(), f.host)
+                .unwrap()
+                .state,
+            TransportState::Paused | TransportState::Stopped
+        ));
+        f.assert_queues_and_input_preserved();
+    }
+}
+
+#[test]
+fn silent_input_selection_does_not_replay_an_uncertain_write_or_overwrite_a_new_owner() {
+    for fault in [
+        Fault::Lost,
+        Fault::OwnerAfterAck,
+        Fault::RegroupAfterAck,
+        Fault::RebootInputAfterAck,
+    ] {
+        let f = Fixture::new(2);
+        let prepared = f.prepare();
+        let replies = Replies::new(&f, fault, Some("SetAVTransportURI"));
+        let result = audio_inputs::load_prepared(&replies, &f.houses, &f.destination, &prepared);
+        if matches!(fault, Fault::Lost) {
+            assert!(result.is_ok(), "{result:?}");
+        } else {
+            assert!(matches!(result, Err(CoreError::Uncertain(_))), "{result:?}");
+        }
+        assert_eq!(replies.writes(), ["SetAVTransportURI"]);
+        f.assert_queues_and_input_preserved();
+    }
+}
+
+#[test]
 fn lost_and_malformed_acknowledgements_recover_without_replaying_either_write() {
     for generation in [1, 2] {
         for fault in [Fault::Lost, Fault::Malformed] {

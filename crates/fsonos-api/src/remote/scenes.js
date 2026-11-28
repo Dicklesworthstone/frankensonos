@@ -12,6 +12,7 @@ const ScenesRemote = (() => {
     sceneDelete: ['DELETE', '/scenes/{name}'],
     sceneTargets: ['GET', '/rooms/resolve'],
     sonosPlaylists: ['GET', '/sonos/playlists'],
+    sceneLineIn: ['GET', '/line-in'],
   };
   const text = (v, max = 512) => typeof v === 'string' && v.trim() !== '' && [...v].length <= max;
   const integer = (v, low, high) => Number.isSafeInteger(v) && v >= low && v <= high;
@@ -28,9 +29,10 @@ const ScenesRemote = (() => {
     : 'The request failed.';
 
   function sourceOf(v) {
-    if (!plain(v) || !['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(v.kind)
+    if (!plain(v) || !['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(v.kind)
         || (!['sonos_playlist', 'sonos_playlist_tracks'].includes(v.kind) && v.playlist != null)
         || (!['tracks', 'sonos_playlist_tracks'].includes(v.kind) && v.tracks != null)
+        || (v.kind !== 'line_in' && v.line_in != null)
         || v.selection != null
         || (!['queue', 'queue_backup'].includes(v.kind) && v.queue != null) || (v.kind !== 'dj' && v.direction != null)) {
       throw new Error('A scene source is unreadable.');
@@ -53,6 +55,11 @@ const ScenesRemote = (() => {
           || v.name !== p.id || v.uri != null || v.mood != null) throw new Error('The saved Sonos playlist identity is unreadable.');
       playlist = Object.freeze({ household: p.household, id: p.id, title: p.title });
     }
+    let input;
+    if (v.kind === 'line_in') {
+      input = queueApi().readLineIn(v.line_in);
+      if (v.name !== input.player || v.uri != null || v.mood != null) throw new Error('The scene’s physical input does not match its selected player.');
+    }
     let queue;
     if (['queue', 'queue_backup'].includes(v.kind)) {
       queue = queueApi().read(v.queue);
@@ -60,6 +67,7 @@ const ScenesRemote = (() => {
     }
     return Object.freeze({ kind: v.kind, name: v.name ?? null, uri: v.uri ?? null, mood: v.mood ?? null,
       ...(queue ? { queue } : {}),
+      ...(input ? { line_in: input } : {}),
       ...(playlist ? { playlist } : {}),
       ...(tracks ? { tracks } : {}),
       ...(v.direction != null ? { direction: directionApi().read(v.direction, v.mood) } : {}) });
@@ -134,6 +142,7 @@ const ScenesRemote = (() => {
         g.source.direction == null ? null : directionApi().signature(g.source.direction, g.source.mood),
         ['queue', 'queue_backup'].includes(g.source.kind) ? queueApi().signature(g.source.queue) : null,
         g.source.playlist ? [g.source.playlist.household, g.source.playlist.id, g.source.playlist.title] : null,
+        g.source.line_in ? queueApi().lineInSignature(g.source.line_in) : null,
         g.source.kind === 'tracks' ? queueApi().tracksSignature(g.source.tracks)
           : g.source.kind === 'sonos_playlist_tracks' ? queueApi().nativeTracksSignature(g.source.tracks) : null]),
       Object.entries(scene.volumes).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
@@ -148,6 +157,7 @@ const ScenesRemote = (() => {
       const src = g.source.kind === 'favorite' ? `favorite “${g.source.name}”`
         : g.source.kind === 'sonos_playlist' ? `saved Sonos playlist “${g.source.playlist.title}” (${g.source.playlist.id}, household ${g.source.playlist.household}; replaces the queue)`
         : g.source.kind === 'sonos_playlist_tracks' ? queueApi().describeNativeTracks(g.source.tracks, g.source.playlist)
+        : g.source.kind === 'line_in' ? queueApi().describeLineIn(g.source.line_in)
         : g.source.kind === 'uri' ? g.source.uri
           : g.source.kind === 'tracks' ? queueApi().describeTracks(g.source.tracks)
           : g.source.kind === 'dj' ? (g.source.direction != null ? directionApi().describe(g.source.direction, g.source.mood)
@@ -214,7 +224,14 @@ const ScenesRemote = (() => {
 
   // A scene retains a favorite's title. An ID alone cannot make a duplicate
   // title safe to offer, because the scene engine resolves that title later.
+  const lineInChoice = input => Object.freeze({ id: input.player, title: input.name || 'Line-in',
+    kind: 'line_in', description: `${input.room} · ${input.player}`, input });
+
   function sourceChoicesOf(kind, value) {
+    if (kind === 'line_in') {
+      const catalog = sourceApi().lineInSources(value);
+      return freeze({ items: catalog.sources.map(lineInChoice), ambiguous: 0, unavailable: catalog.unavailable });
+    }
     if (kind === 'sonos_playlist') {
       if (!Array.isArray(value) || value.length > 10000 || !value.every((p) => plain(p)
           && nativeId(p.id) && text(p.title, 1024) && !/[\x00-\x1f\x7f-\x9f]/u.test(p.title)
@@ -327,7 +344,7 @@ const ScenesRemote = (() => {
       if (['queue', 'queue_backup'].includes(kind)) return 'Editing is unavailable for captured queue bookmarks and backups: the public save API cannot preserve their captured contents and identity.';
       if (kind === 'uri') return 'Editing is unavailable for captured URI sources: the public scene view omits playback metadata that a replacement could lose.';
       if (kind === 'favorite') return 'Editing is unavailable for favorite scenes: replacing their definition would resolve the favorite again instead of preserving its saved source identity.';
-      if (!['keep', 'dj', 'tracks', 'sonos_playlist'].includes(kind)) return 'This scene contains a source the editor cannot preserve.';
+      if (!['keep', 'dj', 'tracks', 'sonos_playlist', 'line_in'].includes(kind)) return 'This scene contains a source the editor cannot preserve.';
       if (kind !== 'keep' && group.playing == null) return 'This scene has an implicit source playback setting that the replacement API cannot retain exactly.';
     }
     if (!scene.groups.length && !Object.keys(scene.volumes).length && !Object.keys(scene.mutes).length) {
@@ -371,6 +388,7 @@ const ScenesRemote = (() => {
           + (track.title ? ` | ${track.title.replace(/[\r\n]+/g, ' ')}` : '')).join('\n');
       }
       if (source.kind === 'sonos_playlist') draft.savedPlaylist = source.playlist;
+      if (source.kind === 'line_in') draft.savedLineIn = source.line_in;
       if (source.kind === 'dj') {
         draft.originalDirection = source.direction ?? null;
         draft.directionEdited = [];
@@ -435,7 +453,7 @@ const ScenesRemote = (() => {
         if (room(target).household !== leader.household) throw new Error('Rooms in different households cannot share a group.');
         used.add(target);
       }
-      if (!['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'uri', 'tracks', 'dj'].includes(g.kind)
+      if (!['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj'].includes(g.kind)
           || !['keep', 'play', 'pause'].includes(g.playing)
           || (g.kind !== 'keep' && g.playing === 'keep')) throw new Error('Choose a source and explicit playback setting.');
       const source = { kind: g.kind };
@@ -445,6 +463,13 @@ const ScenesRemote = (() => {
         const selected = sourceApi().nativeSceneSelection(g.nativeSelection);
         if (selected.native.group.household !== leader.household) throw new Error('A native selection must stay in its original household. Choose a scene room there.');
         Object.assign(source, sourceApi().nativeSceneSource(selected));
+      }
+      if (g.kind === 'line_in') {
+        const input = g.choice?.input ?? g.savedLineIn;
+        if (!input || input.player !== g.value || (g.savedLineIn && g.savedLineIn.household !== leader.household)) {
+          throw new Error('Choose a physical line-in from this group’s household.');
+        }
+        source.name = input.player;
       }
       if (g.kind === 'favorite') {
         if (!text(g.value.trim())) throw new Error('Name a favorite by its exact title or ID.');
@@ -523,6 +548,25 @@ const ScenesRemote = (() => {
           description: f.description ?? null, art_uri: f.art_uri ?? null });
         source.name = f.id;
         preview.groups[i].source = { kind: 'favorite', name: f.title };
+      } else if (source.kind === 'line_in') {
+        const catalog = sourceApi().lineInSources(await call('sceneLineIn', { query: { zone: group.coordinator } }));
+        if (!active()) return null;
+        const chosen = catalog.sources.find(input => input.player === source.name);
+        if (!chosen || (draft.groups[i].choice
+            && JSON.stringify(lineInChoice(chosen)) !== JSON.stringify(draft.groups[i].choice))) {
+          throw new Error('The selected physical input changed or became unavailable. Refresh inputs and choose it again.');
+        }
+        const identity = resolvedRoom(await call('sceneTargets', { query: { target: group.coordinator } }), group.coordinator);
+        if (!active()) return null;
+        const room = rooms.find(r => r.target === group.coordinator);
+        if (identity.room !== room.room || identity.household !== room.household) throw new Error('The line-in scene destination changed.');
+        const input = queueApi().readLineIn({ household: identity.household, player: chosen.player, room: chosen.room, name: chosen.name });
+        const saved = draft.groups[i].savedLineIn;
+        if (saved && (saved.household !== input.household || saved.player !== input.player)) {
+          throw new Error('The saved physical input belongs to a different household. Choose its replacement explicitly.');
+        }
+        dependencies.push({ kind: 'line_in', zone: group.coordinator, identity, input, icon: chosen.icon });
+        preview.groups[i].source = { kind: 'line_in', name: input.player, line_in: input };
       } else if (source.kind === 'sonos_playlist') {
         const values = sourceChoicesOf('sonos_playlist', await call('sonosPlaylists', { query: { zone: group.coordinator } }));
         if (!active()) return null;
@@ -598,14 +642,14 @@ const ScenesRemote = (() => {
     const mapped = new Map();
     for (const target of references) {
       let room = prepared.rooms.find((r) => r.target === target);
-      const native = prepared.dependencies.find((d) => ['sonos_playlist', 'sonos_playlist_tracks'].includes(d.kind) && d.zone === target);
+      const native = prepared.dependencies.find((d) => ['sonos_playlist', 'sonos_playlist_tracks', 'line_in'].includes(d.kind) && d.zone === target);
       if (!room || native) {
         const identity = resolvedRoom(await call('sceneTargets', { query: { target } }), target);
         room = prepared.rooms.find((r) => r.room === identity.room && r.household === identity.household);
         if (!room) throw new Error('The saved scene names a different room.');
-        const expected = prepared.dependencies.find((d) => ['sonos_playlist', 'sonos_playlist_tracks'].includes(d.kind) && d.zone === room.target);
+        const expected = prepared.dependencies.find((d) => ['sonos_playlist', 'sonos_playlist_tracks', 'line_in'].includes(d.kind) && d.zone === room.target);
         if (expected && JSON.stringify(identity) !== JSON.stringify(expected.identity)) {
-          throw new Error('The saved playlist scene’s destination changed.');
+          throw new Error('The saved scene’s source destination changed.');
         }
         for (const group of saved.groups.filter((g) => g.coordinator === target && ['sonos_playlist', 'sonos_playlist_tracks'].includes(g.source.kind))) {
           if (target !== `${identity.room}@${group.source.playlist.household}`) {
@@ -846,12 +890,18 @@ const ScenesRemote = (() => {
       if (['coordinator', 'kind', 'value'].includes(key)) delete next.choice;
       if (['coordinator', 'kind', 'value'].includes(key)) delete next.importedTracks;
       if (['coordinator', 'kind', 'value'].includes(key)) delete next.savedPlaylist;
+      if (['kind', 'value'].includes(key)) delete next.savedLineIn;
       if (['coordinator', 'kind'].includes(key)) {
         delete next.originalDirection; delete next.directionEdited;
       }
       if (key === 'coordinator') {
         delete next.roomReferences;
-        next = group.kind === 'sonos_playlist_tracks' ? { ...next, members: [] }
+        const sameInputHouse = group.kind === 'line_in'
+          && state.rooms.find(r => r.target === value)?.household === (group.savedLineIn?.household
+            ?? state.rooms.find(r => r.target === group.coordinator)?.household);
+        if (!sameInputHouse) delete next.savedLineIn;
+        next = group.kind === 'sonos_playlist_tracks' || sameInputHouse ? { ...next, members: [],
+          ...(sameInputHouse && group.choice ? { choice: group.choice } : {}) }
           : { ...next, members: [], kind: 'keep', value: '', playing: 'keep' };
         delete next.direction;
       }
@@ -883,7 +933,7 @@ const ScenesRemote = (() => {
     }
     async function loadSources(group) {
       if (!editable() || state.pending || !state.draft?.groups.includes(group)
-          || !['favorite', 'sonos_playlist', 'dj'].includes(group.kind) || !state.rooms.some((r) => r.target === group.coordinator)) return false;
+          || !['favorite', 'sonos_playlist', 'line_in', 'dj'].includes(group.kind) || !state.rooms.some((r) => r.target === group.coordinator)) return false;
       const previous = choicesFor(group);
       if (previous?.phase === 'loading') return false;
       const request = ++sourceRequest;
@@ -893,7 +943,7 @@ const ScenesRemote = (() => {
         && state.draft?.groups.some((g) => g.id === group.id && g.coordinator === group.coordinator && g.kind === group.kind);
       publish();
       try {
-        const value = await call(group.kind === 'favorite' ? 'favorites' : group.kind === 'sonos_playlist' ? 'sonosPlaylists' : 'moods', { query: { zone: group.coordinator } });
+        const value = await call(group.kind === 'favorite' ? 'favorites' : group.kind === 'sonos_playlist' ? 'sonosPlaylists' : group.kind === 'line_in' ? 'sceneLineIn' : 'moods', { query: { zone: group.coordinator } });
         if (!owns()) return false;
         const choices = sourceChoicesOf(group.kind, value);
         state.sourceChoices[group.id] = { ...state.sourceChoices[group.id], ...choices, phase: 'ready' };
@@ -923,13 +973,13 @@ const ScenesRemote = (() => {
     }
     function chooseSource(group, choice) {
       if (!editable() || state.pending || !state.draft?.groups.includes(group)
-          || !['favorite', 'sonos_playlist', 'dj'].includes(group.kind)) return false;
+          || !['favorite', 'sonos_playlist', 'line_in', 'dj'].includes(group.kind)) return false;
       const choices = choicesFor(group);
       // Automatic DJ needs no catalog. Every named choice must be the exact
       // item displayed for this draft group's currently selected destination.
       if (choice === null ? group.kind !== 'dj' : choices?.phase !== 'ready' || !choices.items.includes(choice)) return false;
       const next = { ...group, value: choice?.id || '', choice };
-      delete next.savedPlaylist;
+      delete next.savedPlaylist; delete next.savedLineIn;
       if (group.kind === 'dj' && Object.hasOwn(group, 'originalDirection') && group.originalDirection == null) {
         delete next.originalDirection; delete next.directionEdited;
       }
@@ -1102,18 +1152,18 @@ const ScenesRemote = (() => {
     const button = (label, key, work, disabled = false) => el('button', {
       type: 'button', text: label, 'data-scene-focus': key, disabled, onclick: work,
     });
-    const sourceKindLabel = (kind) => ({ track: 'Track', stream: 'Radio / stream', container: 'Album / playlist', sonos_playlist: 'Saved Sonos playlist', dj: 'DJ mood' })[kind];
+    const sourceKindLabel = (kind) => ({ track: 'Track', stream: 'Radio / stream', container: 'Album / playlist', sonos_playlist: 'Saved Sonos playlist', line_in: 'Physical line-in', dj: 'DJ mood' })[kind];
     function sourceChooser(g, index, busy) {
-      const favorites = g.kind === 'favorite', playlists = g.kind === 'sonos_playlist', dj = g.kind === 'dj';
-      const noun = favorites ? 'favorites' : playlists ? 'saved playlists' : 'moods';
+      const favorites = g.kind === 'favorite', playlists = g.kind === 'sonos_playlist', inputs = g.kind === 'line_in', dj = g.kind === 'dj';
+      const noun = favorites ? 'favorites' : playlists ? 'saved playlists' : inputs ? 'inputs' : 'moods';
       const choices = control.choicesFor(g);
       const group = `Group ${index + 1}`;
       const section = el('section', { class: 'scene-music-picker', 'aria-label': `${group} music choices` });
       const selected = g.choice || choices?.items.find((item) => item.id === g.value);
-      const selectedName = !dj ? selected?.title || g.savedPlaylist?.title || g.value : g.value || 'Automatic DJ';
+      const selectedName = !dj ? selected?.title || g.savedPlaylist?.title || (g.savedLineIn ? `${g.savedLineIn.name || 'Line-in'} · ${g.savedLineIn.room}` : '') || g.value : g.value || 'Automatic DJ';
       if (selectedName) {
         const summary = el('div', { class: 'scene-source-selected', 'aria-label': `${group} selected source` },
-          el('span', { class: 'scene-source-eyebrow', text: favorites ? 'Selected favorite' : playlists ? 'Selected saved playlist' : 'Selected DJ mood' }),
+          el('span', { class: 'scene-source-eyebrow', text: favorites ? 'Selected favorite' : playlists ? 'Selected saved playlist' : inputs ? 'Selected physical input' : 'Selected DJ mood' }),
           el('strong', { text: selectedName }));
         if (selected?.description) summary.append(el('span', { text: selected.description }));
         if (dj && !g.value) summary.append(el('span', {
@@ -1134,7 +1184,7 @@ const ScenesRemote = (() => {
         automatic.setAttribute('aria-pressed', String(!g.value));
         section.append(automatic);
       }
-      const label = favorites ? 'Sonos favorites' : playlists ? 'Saved Sonos playlists' : 'Named DJ moods';
+      const label = favorites ? 'Sonos favorites' : playlists ? 'Saved Sonos playlists' : inputs ? 'Physical inputs in this household' : 'Named DJ moods';
       section.append(el('div', { class: 'scene-source-heading' },
         el('div', {}, el('strong', { text: label }), el('p', { text: `For ${g.coordinator}` })),
         button(choices?.phase === 'error' ? `Retry ${noun}` : choices ? `Refresh ${noun}` : `Load ${noun}`,
@@ -1147,19 +1197,24 @@ const ScenesRemote = (() => {
         section.append(el('p', { class: 'scene-source-error', role: 'alert', text: choices.error }));
         return section;
       }
+      if (inputs) {
+        section.append(el('p', { text: 'The scene retains the exact input player. Its readiness is checked on recall. Connect and start the external source yourself; cable and signal state are unknown.' }));
+        for (const input of choices.unavailable || []) section.append(el('p', { role: 'status', text: `${input.room}: ${input.detail}` }));
+      }
       if (choices.ambiguous) section.append(el('p', { class: 'scene-source-note',
         text: `${choices.ambiguous} favorite${choices.ambiguous === 1 ? ' has' : 's have'} a duplicate title. Rename ${choices.ambiguous === 1 ? 'it' : 'them'} in Sonos to use ${choices.ambiguous === 1 ? 'it' : 'them'} in a scene.` }));
       if (!choices.items.length) {
         section.append(el('p', { role: 'status', text: favorites
           ? 'No uniquely named playable favorites are available for this group. Add a favorite in its Sonos household, then refresh.'
           : playlists ? 'No saved playlists are available in this household. Save a speaker queue as a playlist, then refresh.'
-            : 'No named moods are available. Automatic DJ is still available.' }));
+            : inputs ? 'No physical line-in is currently available in this household. Refresh to retry unreadable players.'
+              : 'No named moods are available. Automatic DJ is still available.' }));
         return section;
       }
-      section.append(el('label', {}, favorites ? 'Find a favorite' : playlists ? 'Find a saved playlist' : 'Find a mood', el('input', {
+      section.append(el('label', {}, favorites ? 'Find a favorite' : playlists ? 'Find a saved playlist' : inputs ? 'Find an input' : 'Find a mood', el('input', {
         type: 'search', value: choices.query, maxlength: 256, autocomplete: 'off',
-        placeholder: favorites ? 'Title or description' : playlists ? 'Playlist title or SQ: id' : 'Mood name',
-        'aria-label': `${group} find ${favorites ? 'a favorite' : playlists ? 'a saved playlist' : 'a mood'}`,
+        placeholder: favorites ? 'Title or description' : playlists ? 'Playlist title or SQ: id' : inputs ? 'Input name or room' : 'Mood name',
+        'aria-label': `${group} find ${favorites ? 'a favorite' : playlists ? 'a saved playlist' : inputs ? 'an input' : 'a mood'}`,
         'data-scene-focus': `sources-search-${g.id}`, disabled: busy,
         oninput: (e) => control.filterSources(g, e.target.value),
       })));
@@ -1219,9 +1274,9 @@ const ScenesRemote = (() => {
         field.append(members, select(`Group ${i + 1} source`, `source-${g.id}`, g.kind,
           [['keep', 'Keep the current source'], ['favorite', 'Sonos favorite'], ['sonos_playlist', 'Saved Sonos playlist'],
             ...(g.nativeSelection ? [['sonos_playlist_tracks', 'Selected native playlist occurrences']] : []),
-            ['uri', 'Music URI or Spotify link'], ['tracks', 'Ordered tracks or episodes'], ['dj', 'DJ']],
+            ['line_in', 'Physical line-in'], ['uri', 'Music URI or Spotify link'], ['tracks', 'Ordered tracks or episodes'], ['dj', 'DJ']],
           (v) => {
-            if (control.editGroup(g, 'kind', v) && ['favorite', 'sonos_playlist', 'dj'].includes(v)) {
+            if (control.editGroup(g, 'kind', v) && ['favorite', 'sonos_playlist', 'line_in', 'dj'].includes(v)) {
               void control.loadSources(control.state.draft.groups.find((next) => next.id === g.id));
             }
           }, !lead));
@@ -1250,7 +1305,7 @@ const ScenesRemote = (() => {
             text: queueApi().describeNativeTracks(source.tracks, source.playlist) }),
           el('p', { text: `Read from ${selection.native.group.target}. Its exact occurrences are checked again before saving. To change this sequence, cancel and select its tracks in Music again. Scene rooms can change within the same household; saving leaves speakers unchanged.` }));
         }
-        if (lead && ['favorite', 'sonos_playlist', 'dj'].includes(g.kind)) field.append(sourceChooser(g, i, busy));
+        if (lead && ['favorite', 'sonos_playlist', 'line_in', 'dj'].includes(g.kind)) field.append(sourceChooser(g, i, busy));
         if (lead && g.kind === 'dj') {
           const direction = directionApi().editor({
             draft: g.direction, change: (key, value) => control.editDirection(g, key, value),

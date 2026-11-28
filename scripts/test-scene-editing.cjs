@@ -457,3 +457,153 @@ test('actual scene cards explain unsupported captured-source editing and keep it
   assert.deepEqual(f.writes(), []);
   panel.dispose();
 });
+
+const physicalInput = (extra = {}) => ({ player: 'RINCON_SYNTHETIC_JACK', room: 'Stereo pair', name: 'Turntable', icon: '4', ...extra });
+function inputSceneFixture(existing = false) {
+  const input = physicalInput(), household = 'HH_S1';
+  const original = scene({ groups: [{ coordinator: 'Den', members: ['Hall@HH_S1'],
+    source: { kind: 'line_in', name: input.player, line_in: { household, player: input.player, room: input.room, name: input.name } }, playing: false }] });
+  const f = fixture(original);
+  if (!existing) f.rows = [];
+  f.inputs = [input]; f.unavailable = []; f.inputHousehold = household;
+  f.hook = async (operation, options) => {
+    if (operation === 'sceneLineIn') return clone({ sources: f.inputs, unavailable: f.unavailable });
+    if (operation === 'sceneSave') {
+      const body = clone(options.body), previous = f.rows.find(row => row.name === options.params.name);
+      assert.equal(body.expected_revision, previous?.revision ?? 'absent');
+      delete body.expected_revision;
+      for (const group of body.groups) if (group.source.kind === 'line_in') {
+        assert.deepEqual(Object.keys(group.source).sort(), ['kind', 'name']);
+        const input = f.inputs.find(input => input.player === group.source.name);
+        group.source.line_in = { household: f.resolve(group.coordinator).rooms[0].household,
+          player: input.player, room: input.room, name: input.name };
+      }
+      const saved = { name: options.params.name, saved: 1900000001, revision: 'scene-v1:input-saved', ...body };
+      f.rows = [saved]; return clone(saved);
+    }
+  };
+  f.writes = () => f.calls.filter(call => ['sceneSave', 'sceneDelete', 'sceneApplyReviewed'].includes(call.operation));
+  f.create = async () => {
+    assert.equal(await f.control.refresh(), true);
+    assert.equal(await f.control.beginDefinition(), true);
+    f.control.editName('Vinyl evening'); f.control.addGroup();
+    f.control.editGroup(f.control.state.draft.groups[0], 'coordinator', 'Den@HH_S1');
+    f.control.editGroup(f.control.state.draft.groups[0], 'kind', 'line_in');
+    const group = f.control.state.draft.groups[0];
+    assert.equal(await f.control.loadSources(group), true, f.control.state.message);
+    assert.equal(f.control.chooseSource(group, f.control.choicesFor(group).items[0]), true);
+  };
+  return f;
+}
+
+test('physical-input scenes save exact discovered player identity once and expose reusable silent recall', async () => {
+  const f = inputSceneFixture(); await f.create();
+  f.control.editGroup(f.control.state.draft.groups[0], 'members', ['Hall@HH_S1']);
+  f.control.editGroup(f.control.state.draft.groups[0], 'playing', 'pause');
+  assert.deepEqual(f.writes(), []);
+  assert.equal(await f.control.reviewDefinition(), true, f.control.state.message);
+  const pending = f.control.state.pending;
+  const selected = pending.prepared.preview.groups[0].source;
+  assert.equal(selected.line_in.player, physicalInput().player);
+  assert.match(Scenes.detail(pending.prepared.preview), /Turntable.*Stereo pair.*HH_S1/);
+  assert.equal(await f.control.confirm(pending), true, f.control.state.message);
+  assert.equal(await f.control.confirm(pending), false);
+  assert.equal(f.writes().length, 1);
+  assert.deepEqual(f.writes()[0].body.groups[0], { coordinator: 'Den@HH_S1', members: ['Hall@HH_S1'],
+    source: { kind: 'line_in', name: physicalInput().player }, playing: false });
+  assert.equal(f.calls.filter(c => c.operation === 'sceneLineIn').length, 3);
+  assert.equal(f.control.state.saved.groups[0].source.line_in.household, 'HH_S1');
+});
+
+test('editing line-in scenes preserves physical input while changing room levels and groups', async () => {
+  const f = inputSceneFixture(true); await f.open();
+  f.control.editRoom('Den@HH_S1', 'volumes', '34');
+  f.control.editGroup(f.control.state.draft.groups[0], 'members', ['Hall@HH_S1', 'Kitchen@HH_S1']);
+  const write = await f.save();
+  assert.equal(write.body.groups[0].source.name, physicalInput().player);
+  assert.equal(write.body.groups[0].coordinator, 'Den');
+  assert.equal(write.body.volumes.Den, 34);
+  assert.deepEqual(f.control.state.saved.groups[0].source.line_in, {
+    household: 'HH_S1', player: physicalInput().player, room: 'Stereo pair', name: 'Turntable' });
+});
+
+test('changing a line-in scene leader within its household keeps the input; another household clears it', async () => {
+  for (const existing of [false, true]) {
+    const f = inputSceneFixture(existing); if (existing) await f.open(); else await f.create();
+    f.control.editGroup(f.control.state.draft.groups[0], 'coordinator', 'Kitchen@HH_S1');
+    assert.equal(f.control.state.draft.groups[0].kind, 'line_in');
+    assert.equal(await f.control.reviewDefinition(), true, f.control.state.message);
+    f.control.cancel();
+    f.control.editGroup(f.control.state.draft.groups[0], 'coordinator', 'Office@HH_S2');
+    assert.equal(f.control.state.draft.groups[0].kind, 'keep');
+    assert.equal(f.control.state.draft.groups[0].value, '');
+    assert.equal(f.control.state.draft.groups[0].choice, undefined);
+    assert.equal(f.control.state.draft.groups[0].savedLineIn, undefined);
+    assert.deepEqual(f.writes(), []);
+  }
+});
+
+test('unavailable, renamed or swapped physical inputs invalidate reviewed scene writes', async () => {
+  for (const change of ['missing', 'player', 'room', 'name', 'icon']) {
+    const f = inputSceneFixture(); await f.create();
+    assert.equal(await f.control.reviewDefinition(), true);
+    const review = f.control.state.pending;
+    if (change === 'missing') f.inputs = [];
+    else f.inputs[0][change] += '_changed';
+    assert.equal(await f.control.confirm(review), false, change);
+    assert.match(f.control.state.message, /input.*changed|input.*unavailable/i);
+    assert.deepEqual(f.writes(), []);
+  }
+});
+
+test('line-in discovery preserves partial unavailability and refuses a fabricated chooser item', async () => {
+  const f = inputSceneFixture(); await f.create();
+  f.unavailable = [{ player: 'RINCON_SYNTHETIC_OFFLINE', room: 'Office input', detail: 'Offline' }];
+  const group = f.control.state.draft.groups[0];
+  assert.equal(await f.control.loadSources(group), true);
+  assert.equal(f.control.choicesFor(group).unavailable[0].detail, 'Offline');
+  assert.equal(f.control.chooseSource(group, { ...f.control.choicesFor(group).items[0] }), false);
+  f.inputs = []; await f.control.loadSources(group);
+  assert.equal(f.control.choicesFor(group).items.length, 0);
+  assert.equal(await f.control.reviewDefinition(), false);
+  assert.deepEqual(f.writes(), []);
+});
+
+test('late line-in discovery cannot fill a different group or household', async () => {
+  const f = inputSceneFixture(); await f.create();
+  const original = f.hook; let release;
+  f.hook = async (operation, options) => operation === 'sceneLineIn'
+    ? new Promise(resolve => { release = () => resolve({ sources: [physicalInput()], unavailable: [] }); })
+    : original(operation, options);
+  const pending = f.control.loadSources(f.control.state.draft.groups[0]);
+  f.control.editGroup(f.control.state.draft.groups[0], 'coordinator', 'Office@HH_S2');
+  release(); assert.equal(await pending, false);
+  assert.equal(f.control.choicesFor(f.control.state.draft.groups[0]), null);
+  assert.deepEqual(f.writes(), []);
+});
+
+test('actual scene form discovers an input, selects it and saves from the review buttons', async t => {
+  const prior = global.document, dom = sceneDocument(); global.document = dom.document;
+  t.after(() => { if (prior === undefined) delete global.document; else global.document = prior; });
+  const f = inputSceneFixture(), panel = Scenes.panel({ call: f.call, el: dom.el });
+  const control = key => panel.node.querySelector(`[data-scene-focus="${key}"]`);
+  panel.node.open = true; await control('refresh').dispatch('click');
+  await control('new-definition').dispatch('click');
+  control('name').value = 'Vinyl evening'; await control('name').dispatch('input');
+  await control('add-group').dispatch('click');
+  control('leader-1').value = 'Den@HH_S1'; await control('leader-1').dispatch('change');
+  control('source-1').value = 'line_in'; await control('source-1').dispatch('change');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(panel.node.textContent, /Physical inputs in this household/);
+  assert.match(panel.node.textContent, /cable and signal state are unknown/i);
+  await control(`source-1-${physicalInput().player}`).dispatch('click');
+  assert.match(panel.node.textContent, /Selected physical inputTurntable/);
+  control('playing-1').value = 'pause'; await control('playing-1').dispatch('change');
+  await control('review-definition').dispatch('click');
+  assert.match(panel.node.textContent, /Turntable.*Stereo pair.*HH_S1/);
+  assert.deepEqual(f.writes(), []);
+  await control('confirm').dispatch('click');
+  assert.equal(f.writes().length, 1);
+  assert.deepEqual(f.writes()[0].body.groups[0].source, { kind: 'line_in', name: physicalInput().player });
+  panel.dispose();
+});

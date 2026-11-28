@@ -65,6 +65,31 @@ pub fn probe<T: Transport + ?Sized>(
     }))
 }
 
+/// Read one exact input before a scene's regrouping or volume changes. Unlike
+/// playback preparation, the destination may still be a group member.
+pub(crate) fn check_input<T: Transport + ?Sized>(
+    transport: &T,
+    households: &[HouseholdState],
+    destination: &PlayerId,
+    source: &PlayerId,
+) -> Result<Source, CoreError> {
+    let (_, destination, input) = endpoints(households, destination, source)?;
+    if !identified(transport, destination)?.is_renderer() {
+        return Err(changed("the destination no longer advertises a renderer"));
+    }
+    let epoch = input_epoch(transport, destination.ip, source)?;
+    let found = probe(transport, input)?.ok_or_else(|| {
+        CoreError::LineInUnavailable(format!(
+            "{} does not advertise a physical line-in input",
+            input.room_name
+        ))
+    })?;
+    if input_epoch(transport, destination.ip, source)? != epoch {
+        return Err(changed("the input restarted while its capability was read"));
+    }
+    Ok(found)
+}
+
 fn capable<T: Transport + ?Sized>(transport: &T, player: &Player) -> Result<bool, CoreError> {
     audio_in::source_uri(&player.id)?;
     let description = identified(transport, player)?;
@@ -291,6 +316,27 @@ pub fn play_prepared<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     prepared: &PreparedLineIn,
 ) -> Result<(), CoreError> {
+    select_prepared(transport, households, coordinator, prepared, true)
+}
+
+/// Select an input silently, ready for a later resume. Existing sound is
+/// paused or stopped first and confirmed inactive; Play is never sent.
+pub fn load_prepared<T: Transport + ?Sized>(
+    transport: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    prepared: &PreparedLineIn,
+) -> Result<(), CoreError> {
+    select_prepared(transport, households, coordinator, prepared, false)
+}
+
+fn select_prepared<T: Transport + ?Sized>(
+    transport: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    prepared: &PreparedLineIn,
+    start: bool,
+) -> Result<(), CoreError> {
     let checked = PlaybackTransport {
         transport,
         households,
@@ -300,7 +346,12 @@ pub fn play_prepared<T: Transport + ?Sized>(
         rejected: RefCell::new(None),
     };
     let uri = audio_in::source_uri(&prepared.input)?;
-    let result = control::play_uri(&checked, households, coordinator, &uri, "");
+    let result = if start {
+        control::play_uri(&checked, households, coordinator, &uri, "")
+    } else {
+        control::pause_confirmed(&checked, households, coordinator)
+            .and_then(|()| control::load_uri(&checked, households, coordinator, &uri, ""))
+    };
     let result = if let Some(error) = checked.rejected.take() {
         Err(error)
     } else {
@@ -350,6 +401,10 @@ impl<T: Transport + ?Sized> Transport for PlaybackTransport<'_, T> {
                 Some(("SetAVTransportURI", false))
             } else if action == soap::soap_action_header(&AV_TRANSPORT, "Play") {
                 Some(("Play", true))
+            } else if action == soap::soap_action_header(&AV_TRANSPORT, "Pause") {
+                Some(("Pause", false))
+            } else if action == soap::soap_action_header(&AV_TRANSPORT, "Stop") {
+                Some(("Stop", false))
             } else {
                 None
             }

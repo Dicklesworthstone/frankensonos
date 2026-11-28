@@ -44,6 +44,7 @@ use crate::source::{is_catalog_source, normalize_source_uri, validate_play_reque
 mod catalog;
 mod dj_direction;
 mod dj_start;
+mod line_in;
 mod native_tracks;
 mod queue_undo;
 mod sonos_playlist;
@@ -87,7 +88,8 @@ pub struct SceneGroupDto {
 /// `name`), the `dj`
 /// (with a `mood` and reusable `direction`, if supplied), a captured `queue`
 /// reference, a durable `queue_backup`, ordered concrete Spotify `tracks`, or
-/// exact native `sonos_playlist_tracks` captured from reviewed playlist occurrences.
+/// exact native `sonos_playlist_tracks` captured from reviewed playlist occurrences,
+/// or a physical `line_in` selected by its exact input player in `name`.
 /// References require the original unchanged queue. Backups retain its
 /// ordered contents and can reconstruct them on the original player.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -109,6 +111,10 @@ pub struct SceneSourceDto {
     /// `sonos_playlist` source. Author with its native id in `name` instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playlist: Option<ScenePlaylistDto>,
+    /// Read-only physical input identity learned when saving a `line_in`
+    /// source. Author with its discovered exact player id in `name` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_in: Option<SceneLineInDto>,
     /// An authored ordered selection of 1–10 concrete Spotify tracks or episodes.
     /// The supplied order and repeated occurrences are retained on every recall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +199,38 @@ impl From<&scenes::SonosPlaylistReference> for ScenePlaylistDto {
             household: playlist.household.0.clone(),
             id: playlist.id.clone(),
             title: playlist.title.clone(),
+        }
+    }
+}
+
+/// A saved physical input. The exact player also identifies a stereo pair's
+/// secondary jack; display labels never select another same-named input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneLineInDto {
+    pub household: String,
+    pub player: String,
+    pub room: String,
+    pub name: String,
+}
+
+impl SceneLineInDto {
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!(
+            "line-in {} in {} ({}, household {}; preserves queues)",
+            self.name, self.room, self.player, self.household
+        )
+    }
+}
+
+impl From<&scenes::LineInReference> for SceneLineInDto {
+    fn from(input: &scenes::LineInReference) -> Self {
+        Self {
+            household: input.household.0.clone(),
+            player: input.player.0.clone(),
+            room: input.room.clone(),
+            name: input.name.clone(),
         }
     }
 }
@@ -375,6 +413,7 @@ impl SceneDefinition {
     pub fn validate_sources(&self) -> Result<(), Failure> {
         for group in &self.groups {
             if let Some(source) = &group.source
+                && line_in::requested(source)?.is_none()
                 && native_tracks::requested(source)?.is_none()
                 && sonos_playlist::requested(source)?.is_none()
             {
@@ -514,6 +553,11 @@ fn scene_settings<T: Copy>(
 
 /// What a written-out group plays, or why that can't be a scene's source.
 fn source_of(dto: &SceneSourceDto) -> Result<SceneSource, Failure> {
+    if dto.line_in.is_some() || dto.kind == "line_in" {
+        return Err(Failure::invalid(
+            "line-in scene sources must be resolved from their discovered household before saving",
+        ));
+    }
     if dto.selection.is_some() || dto.kind == "sonos_playlist_tracks" {
         return Err(Failure::invalid(
             "native track scene selections must be resolved from their observed household before saving",
@@ -571,7 +615,7 @@ fn source_of(dto: &SceneSourceDto) -> Result<SceneSource, Failure> {
             Ok(SceneSource::Dj { mood, direction })
         }
         other => Err(Failure::invalid(format!(
-            "no resolved scene source {other:?}: use keep, favorite, sonos_playlist, sonos_playlist_tracks, uri, tracks or dj"
+            "no resolved scene source {other:?}: use keep, favorite, sonos_playlist, sonos_playlist_tracks, line_in, uri, tracks or dj"
         ))),
     }
 }
@@ -649,6 +693,7 @@ impl From<&SceneSource> for SceneSourceDto {
             direction: None,
             queue: None,
             playlist: None,
+            line_in: None,
             tracks: None,
             selection: None,
         };
@@ -678,6 +723,11 @@ impl From<&SceneSource> for SceneSourceDto {
                         .collect(),
                 ),
                 ..dto("sonos_playlist_tracks")
+            },
+            SceneSource::LineIn { input } => Self {
+                name: Some(input.player.0.clone()),
+                line_in: Some(SceneLineInDto::from(input)),
+                ..dto("line_in")
             },
             SceneSource::Uri { uri, .. } => Self {
                 uri: Some(uri.clone()),
@@ -823,6 +873,23 @@ fn describe(households: &[HouseholdState], op: &SceneOp) -> String {
             selection.tracks.len(),
             selection.playlist.title,
             selection.playlist.id,
+            if *start {
+                ""
+            } else {
+                " ready without playback"
+            },
+        ),
+        SceneOp::LineIn {
+            coordinator,
+            input,
+            start,
+        } => format!(
+            "{} {} line-in {} in {} ({}){}",
+            room(coordinator),
+            if *start { "plays" } else { "loads" },
+            input.name,
+            input.room,
+            input.player.0,
             if *start {
                 ""
             } else {
@@ -1316,6 +1383,7 @@ impl Surface {
             .map(|(index, playlist)| (index, SceneSource::SonosPlaylist { playlist }))
             .collect();
         sources.extend(native_tracks::resolve(self, def, &households)?);
+        sources.extend(line_in::resolve(self, def, &households)?);
         let mut scene = def.scene(name, &households, &sources)?;
         for group in &mut scene.groups {
             if let SceneSource::Dj {
@@ -1885,7 +1953,10 @@ fn op_tool(op: &SceneOp) -> &'static str {
         SceneOp::Mute { .. } => "mute",
         SceneOp::Favorite { .. } => "play_favorite",
         SceneOp::SonosPlaylist { .. } | SceneOp::SonosPlaylistTracks { .. } => "play_favorite",
-        SceneOp::Uri { .. } | SceneOp::Tracks { .. } | SceneOp::Play { .. } => "play",
+        SceneOp::LineIn { .. }
+        | SceneOp::Uri { .. }
+        | SceneOp::Tracks { .. }
+        | SceneOp::Play { .. } => "play",
         SceneOp::Dj { .. } => "dj_start",
         SceneOp::Pause { .. } => "pause",
         SceneOp::Queue { .. } | SceneOp::QueueBackup { .. } => "play_queue",
@@ -1906,6 +1977,7 @@ fn authorize_op(guard: &Guard<'_>, op: &SceneOp) -> Result<(), Failure> {
     if matches!(
         op,
         SceneOp::Favorite { start: false, .. }
+            | SceneOp::LineIn { start: false, .. }
             | SceneOp::Uri { start: false, .. }
             | SceneOp::SonosPlaylist { start: false, .. }
             | SceneOp::SonosPlaylistTracks { start: false, .. }
@@ -1953,6 +2025,7 @@ fn op_subject(households: &[HouseholdState], op: &SceneOp) -> String {
         SceneOp::Favorite { coordinator, .. }
         | SceneOp::SonosPlaylist { coordinator, .. }
         | SceneOp::SonosPlaylistTracks { coordinator, .. }
+        | SceneOp::LineIn { coordinator, .. }
         | SceneOp::Uri { coordinator, .. }
         | SceneOp::Tracks { coordinator, .. }
         | SceneOp::Queue { coordinator, .. }

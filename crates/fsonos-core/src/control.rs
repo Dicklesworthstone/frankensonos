@@ -9,7 +9,6 @@
 use crate::{CoreError, HouseholdState};
 use fsonos_proto::ProtoError;
 use fsonos_proto::Transport;
-use fsonos_proto::content;
 use fsonos_proto::control::{self as soap, PositionInfo, TransportInfo};
 use fsonos_proto::didl::{
     SpotifyBare, SpotifyContainer, SpotifyRenderParams, spotify_bare_didl, spotify_bare_uri,

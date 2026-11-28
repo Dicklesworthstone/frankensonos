@@ -250,9 +250,10 @@ const SchedulesRemote = (() => {
           || !Object.values(v.mutes).every((b) => typeof b === 'boolean')
           || !v.groups.every((g) => g && text(g.coordinator, 256) && Array.isArray(g.members)
             && g.members.every((r) => text(r, 256)) && object(g.source)
-            && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
+            && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
             && (['sonos_playlist', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.playlist == null)
             && (['tracks', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.tracks == null)
+            && (g.source.kind === 'line_in' || g.source.line_in == null)
             && g.source.selection == null
             && (g.source.kind === 'dj' || g.source.direction == null)
             && (['queue', 'queue_backup'].includes(g.source.kind) || g.source.queue == null)
@@ -260,6 +261,12 @@ const SchedulesRemote = (() => {
         throw new Error('A saved scene is incomplete or ambiguous.');
       }
       for (const group of v.groups) {
+        if (group.source.kind === 'line_in') {
+          const source = group.source, input = queueApi().readLineIn(source.line_in);
+          if (source.name !== input.player || source.uri != null || source.mood != null) {
+            throw new Error('The scene’s physical input does not match its player.');
+          }
+        }
         if (group.source.kind === 'tracks') {
           const source = group.source;
           if (source.name != null || source.uri != null || source.mood != null) throw new Error('A track selection cannot also name another source.');

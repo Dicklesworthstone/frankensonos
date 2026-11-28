@@ -7,6 +7,29 @@ const SceneQueue = (() => {
     && !/[\x00-\x1f\x7f]/.test(value);
   const MAX_TRACKS = 10;
 
+  function readLineIn(value) {
+    const label = (v, max, empty = false) => typeof v === 'string'
+      && (empty || v.trim() !== '') && new TextEncoder().encode(v).length <= max
+      && !/[\p{Cc}]/u.test(v);
+    if (!value || typeof value !== 'object' || Array.isArray(value)
+        || Object.keys(value).some(key => !['household', 'player', 'room', 'name'].includes(key))
+        || !label(value.household, 1024) || !label(value.room, 4096) || !label(value.name, 4096, true)
+        || typeof value.player !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value.player)) {
+      throw new Error('The scene’s physical line-in identity is unreadable.');
+    }
+    return Object.freeze({ household: value.household, player: value.player, room: value.room, name: value.name });
+  }
+
+  const lineInSignature = value => {
+    const input = readLineIn(value);
+    return [input.household, input.player, input.room, input.name];
+  };
+  function describeLineIn(value) {
+    const input = readLineIn(value);
+    return `Line-in “${input.name || 'Line-in'}” on ${input.room} (household ${input.household}; input ${input.player}). `
+      + 'Recall checks this physical input and keeps the group’s queue. Connect and start the external audio source yourself.';
+  }
+
   function readTracks(value) {
     if (!Array.isArray(value) || !value.length || value.length > MAX_TRACKS) {
       throw new Error(`A scene selection needs 1 to ${MAX_TRACKS} Spotify tracks or episodes.`);
@@ -91,6 +114,6 @@ const SceneQueue = (() => {
   }
 
   return { read, signature, describe, MAX_TRACKS, readTracks, tracksSignature, describeTracks,
-    readNativeTracks, nativeTracksSignature, describeNativeTracks };
+    readNativeTracks, nativeTracksSignature, describeNativeTracks, readLineIn, lineInSignature, describeLineIn };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = SceneQueue;
