@@ -300,7 +300,12 @@ fn completeness(movements: &[&ClassicalTrack]) -> Completeness {
     if !unbroken {
         return Completeness::Partial;
     }
-    if movements.len() == 1 && movements[0].movement.is_none() {
+    if let [track] = movements
+        && track.movement.is_none()
+        // A track titled just “Act II” of a named opera is still a part.
+        // Songs and undivided pieces need no album lookup.
+        && (!track.classical || recording_title(&track.track.title).1.is_empty())
+    {
         return Completeness::Complete;
     }
     let album_read = movements

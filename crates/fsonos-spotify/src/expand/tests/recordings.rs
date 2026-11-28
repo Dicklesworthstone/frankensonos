@@ -550,6 +550,30 @@ fn standalone_acts_remain_distinct_parts_of_one_work_after_title_cleanup() {
         .iter()
         .map(|track| track.source_uri.as_str())
         .collect();
+    // A single liked act must reach both album lookups: a sync can fetch
+    // the album, and a restarted daemon can use the already cached list.
+    let mut store = MemStore::default();
+    store.save_album_tracks(ALBUM, &album, NOW).unwrap();
+    for track in &album {
+        let liked = works_of(&[LibraryItem {
+            artists: vec!["Giuseppe Verdi".into(), "Test Ensemble".into()],
+            album_artists: vec!["Giuseppe Verdi".into()],
+            album: Some("Verdi: La traviata".into()),
+            ..item(track)
+        }]);
+        assert_eq!(liked[0].completeness, Completeness::Unknown);
+        assert_eq!(albums_needing_completion(&liked), [ALBUM]);
+        let completed = complete_from_cache(&store, liked).unwrap();
+        assert_eq!(uris(&completed[0]), expected);
+        assert_eq!(completed[0].completeness, Completeness::Complete);
+        assert!(!completed[0].needs_expansion());
+        for act in &completed[0].movements {
+            assert_eq!(
+                act.origin.is_liked(),
+                act.track.source_uri == track.source_uri
+            );
+        }
+    }
     for origin in [Origin::SavedAlbum, Origin::LikedTrack] {
         let tracks: Vec<LibraryItem> = album
             .iter()
