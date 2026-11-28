@@ -13,7 +13,7 @@ use fastapi::{Method, PathParams, Request};
 use super::{Ctx, Op, answer, body_or_default, percent_decode};
 use crate::failure::Failure;
 use crate::surface::scenes::{
-    SceneApplyDto, SceneApplyRequest, SceneDeleteRequest, SceneDeletedDto, SceneDto,
+    SceneApplyDto, SceneDeleteRequest, SceneDeletedDto, SceneDto, SceneRecallRequest,
     SceneSaveRequest,
 };
 
@@ -102,14 +102,14 @@ pub(super) fn routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             ),
             |s, c, req| {
                 // An empty body or `{}` applies at once.
-                let applied = body_or_default(req, SceneApplyRequest::default()).and_then(|r| {
+                let applied = body_or_default(req, SceneRecallRequest::default()).and_then(|r| {
                     let name = path_name(req)?;
-                    s.apply_scene_with(c, &name, &r)
+                    s.apply_scene_reviewed(c, &name, &r)
                 });
                 answer(applied)
             },
         )
-        .request_schema::<SceneApplyRequest>(false)
+        .request_schema::<SceneRecallRequest>(false)
         .response_schema::<SceneApplyDto>(200, "What was done"),
         cx.route(
             &Op::delete("/scenes/{name}", "delete_scene", SCENES, "Forget a scene"),

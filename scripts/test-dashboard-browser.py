@@ -24,7 +24,7 @@ window.fixture = {
   states:['playing','paused'], running:[true,false], modes:['NORMAL','NORMAL'], timers:[null,null], levels:{'Studio@S2':20,'Kitchen@S2':15,'Studio@S1':20}, muted:{}, mood:'focus', track:'fixture:movement',
   work:{composer:'Fixture composer',title:'Three rooms',album:'Fixture recording',performers:['Fixture quartet'],movements:3,movement:2,
     movement_title:'II. Fixture movement',minutes:21,reason:{summary:'Variety and the owner’s preferences.',factors:[{factor:'artist_spacing',weight:1400},{factor:'feedback',weight:800}],relaxed:[]}},
-  scene:{name:'Dinner',saved:1700000000,groups:[{coordinator:'Studio@S2',members:['Kitchen@S2'],source:{kind:'dj',mood:'dinner'},playing:true}],volumes:{'Studio@S2':20,'Kitchen@S2':15},mutes:{}},
+  scene:{name:'Dinner',saved:1700000000,revision:'scene-v1:dinner',groups:[{coordinator:'Studio@S2',members:['Kitchen@S2'],source:{kind:'dj',mood:'dinner'},playing:true}],volumes:{'Studio@S2':20,'Kitchen@S2':15},mutes:{}},
   hit:{title:'A fixture song',subtitle:'Fixture artist',kind:'track',source_uri:'spotify:track:fixture'},
 };
 window.fetch=async(url,init)=>{
@@ -229,11 +229,13 @@ def main():
         assert page.evaluate('fixture.writes.length')==5
         page.locator('#refresh').click()
         page.wait_for_function("!document.querySelector('.scene-card').disabled")
+        page.locator('#scene-fade').select_option('15')
         page.locator('[data-scene="Dinner"]').click();page.wait_for_selector('#review-dialog[open]')
+        assert '15 seconds' in page.locator('#review-details').inner_text()
         page.evaluate('fixture.partial=true');page.locator('#confirm-action').click()
         page.wait_for_function('fixture.writes.length===6')
         page.wait_for_function("document.getElementById('scene-result').textContent.includes('Speaker offline')")
-        assert page.evaluate('fixture.writes[5]')=={'url':'/scenes/Dinner/apply','body':{}}
+        assert page.evaluate('fixture.writes[5]')=={'url':'/scenes/Dinner/apply','body':{'fade_secs':15,'expected_revision':'scene-v1:dinner'}}
         checks.append('scene definition recheck and visible partial outcomes')
         page.locator('#open-library').click()
         page.locator('#search-input').fill('fixture');page.locator('#search-form').evaluate('(form)=>form.requestSubmit()')

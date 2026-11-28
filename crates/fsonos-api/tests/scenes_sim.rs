@@ -12,7 +12,7 @@ use fsonos_api::plan::{
     DjAction, TransportAction, plan_group, plan_mute, plan_play, plan_transport, plan_ungroup,
     plan_volume,
 };
-use fsonos_api::surface::scenes::{SceneApplyRequest, SceneDefinition};
+use fsonos_api::surface::scenes::{SceneApplyRequest, SceneDefinition, SceneRecallRequest};
 use fsonos_api::surface::schedules::FadeVolumeRequest;
 use fsonos_api::surface::{Surface, Survey};
 use fsonos_api::{
@@ -119,7 +119,16 @@ fn a_scene_written_out_is_checked_saved_and_applied() {
     );
     assert_eq!(saved.volumes.get("Office"), Some(&18));
 
-    let applied = s.apply_scene(&cli, "dinner").unwrap();
+    let applied = s
+        .apply_scene_reviewed(
+            &cli,
+            "dinner",
+            &SceneRecallRequest {
+                expected_revision: Some(saved.revision.clone()),
+                ..SceneRecallRequest::default()
+            },
+        )
+        .unwrap();
     assert!(applied.complete, "{applied:?}");
     let (level, together, state, uri) = kitchen(&sim);
     assert_eq!(

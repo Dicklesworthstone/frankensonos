@@ -261,17 +261,25 @@ test('apply rechecks list and exact scene, then sends one reviewed fade', async 
   assert.deepEqual(f.writes, [{
     name: 'sceneApplyReviewed',
     params: { name: 'Evening' },
-    body: { fade_secs: 12 },
+    body: { fade_secs: 12, expected_revision: row().revision },
   }]);
   assert.equal(f.reads(), 2);
   assert.equal(f.control.state.loaded, false);
 });
 
-test('zero fade is represented by an empty apply body', async () => {
+test('immediate recall sends the revision without a fade', async () => {
   const f = fixture();
   await f.control.refresh();
   f.control.editFade('0');
   f.control.review('apply', 'Evening');
+  assert.equal(await f.control.confirm(f.control.state.pending), true);
+  assert.deepEqual(f.writes[0].body, { expected_revision: row().revision });
+});
+
+test('legacy unversioned scenes can still be recalled after both rereads', async () => {
+  const f = fixture([row({ revision: null })]);
+  await f.control.refresh();
+  assert.equal(f.control.review('apply', 'Evening'), true);
   assert.equal(await f.control.confirm(f.control.state.pending), true);
   assert.deepEqual(f.writes[0].body, {});
 });

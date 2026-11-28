@@ -142,6 +142,7 @@ dialog{color:var(--text);background:var(--panel);border:1px solid var(--line-str
 /* Native house capture and explicit saved-scene replacement. */
 .scene-section>.section-heading{flex-wrap:wrap;gap:12px}
 .scene-heading-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.scene-recall-fade{display:flex;align-items:center;gap:6px;font-size:12px}.scene-recall-fade select{min-height:36px;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:0 6px;font:inherit}
 .scene-heading-actions .outline-button{min-height:42px;font-size:11px}
 .scene-capture-dialog{width:min(640px,calc(100vw - 32px))}
 .scene-capture-context{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}

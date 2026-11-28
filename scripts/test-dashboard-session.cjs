@@ -232,6 +232,28 @@ test('scene review reads the complete saved spec and whole-house topology withou
   const f=await fixture().ready();const r=await f.session.reviewScene('Dinner');assert.deepEqual(r.scene.volumes,scene().volumes);assert.equal(f.writes().length,0);
   assert.equal(await f.session.confirm(r),true);assert.deepEqual(f.writes()[0],{url:'/scenes/Dinner/apply',body:{}});
 });
+test('a reviewed scene binds the fade and exact saved revision at dispatch', async () => {
+  const f = fixture(); f.data.scene.revision = 'scene-v1:original';
+  await f.ready();
+  const r = await f.session.reviewScene('Dinner', 30);
+  assert.ok(r); assert.equal(f.writes().length, 0);
+  assert.deepEqual(r.body, { fade_secs: 30, expected_revision: 'scene-v1:original' });
+  assert.equal(await f.session.confirm(r), true);
+  assert.deepEqual(f.writes(), [{ url: '/scenes/Dinner/apply', body: r.body }]);
+  assert.equal(await f.session.confirm(r), false);
+});
+test('malformed scene transitions never reach playback', async () => {
+  const f = await fixture().ready();
+  for (const duration of [61, -1, 1.5, NaN, '15']) {
+    assert.equal(await f.session.reviewScene('Dinner', duration), null);
+    assert.equal(f.session.state.pending, null);
+  }
+  for (const revision of ['absent', '', 12, 'bad\nrevision']) {
+    f.data.scene.revision = revision;
+    assert.equal(await f.session.reviewScene('Dinner'), null);
+  }
+  assert.deepEqual(f.writes(), []);
+});
 test('scene edits and changed grouping invalidate the review before the first scene command',async()=>{
   for(const change of ['scene','groups']){
     const f=await fixture().ready();const r=await f.session.reviewScene('Dinner');

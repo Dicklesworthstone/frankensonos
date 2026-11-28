@@ -107,6 +107,25 @@ fn revisions_bind_exact_private_rows_and_remain_consistent_across_reads() {
 }
 
 #[test]
+fn reviewed_recall_rejects_private_edits_or_removal_before_speaker_io() {
+    let surface = fixture();
+    let saved = surface
+        .save_scene_with(&Client::Cli, "Evening", &authored(21, Some("absent")))
+        .unwrap();
+    let request = SceneRecallRequest {
+        fade_secs: Some(1),
+        expected_revision: Some(saved.revision),
+    };
+    let mut row = stored(&surface, "Evening").unwrap();
+    row.spec.push(' ');
+    put(&surface, &row);
+    let apply = || surface.apply_scene_reviewed(&Client::Cli, "evening", &request);
+    assert_eq!(apply().unwrap_err().code, ErrorCode::ConfigChanged);
+    surface.delete_scene(&Client::Cli, "Evening").unwrap();
+    assert_eq!(apply().unwrap_err().code, ErrorCode::ConfigChanged);
+}
+
+#[test]
 fn reviewed_overwrite_and_delete_preserve_newer_definitions_and_exact_receipts() {
     let surface = fixture();
     let first = surface

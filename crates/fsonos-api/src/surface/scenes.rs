@@ -629,6 +629,17 @@ pub struct SceneApplyRequest {
     pub fade_secs: Option<u32>,
 }
 
+/// Recall options for clients that reviewed a particular saved definition.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneRecallRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_secs: Option<u32>,
+    /// Exact saved revision returned by the scene read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<String>,
+}
+
 /// A step of applying a scene that failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SceneStepFailureDto {
@@ -1528,7 +1539,7 @@ impl Surface {
     /// needs, volumes within the house policy, logged with the before-state
     /// so `undo` restores the house.
     pub fn apply_scene(&self, client: &Client, name: &str) -> Result<SceneApplyDto, Failure> {
-        self.apply_scene_fading(client, name, None)
+        self.apply_scene_reviewed(client, name, &SceneRecallRequest::default())
     }
 
     /// Read-only source prerequisites for a scheduled scene, before its
@@ -1613,8 +1624,14 @@ impl Surface {
         name: &str,
         req: &SceneApplyRequest,
     ) -> Result<SceneApplyDto, Failure> {
-        let fade = req.fade_secs.map(super::schedules::call_fade).transpose()?;
-        self.apply_scene_fading(client, name, fade)
+        self.apply_scene_reviewed(
+            client,
+            name,
+            &SceneRecallRequest {
+                fade_secs: req.fade_secs,
+                expected_revision: None,
+            },
+        )
     }
 
     /// The daemon's fader for applying `plan`, once every fade in flight on
@@ -1644,17 +1661,33 @@ impl Surface {
         self.with_fader(f)
     }
 
-    /// [`Self::apply_scene`], fading its volumes over `fade` with the
-    /// daemon's fader (so a volume change meanwhile ends the fade where it
-    /// is).
-    pub(super) fn apply_scene_fading(
+    /// Check the exact saved row before any speaker reads or writes. The
+    /// admitted definition is retained across subsequent edits to its name.
+    pub fn apply_scene_reviewed(
         &self,
         client: &Client,
         name: &str,
-        fade: Option<Duration>,
+        req: &SceneRecallRequest,
     ) -> Result<SceneApplyDto, Failure> {
+        let fade = req.fade_secs.map(super::schedules::call_fade).transpose()?;
         self.authorize_logged(client, "apply_scene")?;
-        let scene = self.scene_store(|store| scenes::load(store, name))?;
+        let scene = if let Some(expected) = req.expected_revision.as_deref() {
+            if expected == "absent" {
+                return Err(Failure::invalid(
+                    "recall requires an existing scene revision",
+                ));
+            }
+            validate_scene_revision(Some(expected))?;
+            let row = self
+                .scene_store(|store| scenes::observe(store, name))?
+                .ok_or_else(scene_changed)?;
+            if expected != scene_revision(&row) {
+                return Err(scene_changed());
+            }
+            scenes::from_stored(&row).map_err(scene_failure)?
+        } else {
+            self.scene_store(|store| scenes::load(store, name))?
+        };
         self.apply_loaded_scene(client, &scene, fade)
     }
 

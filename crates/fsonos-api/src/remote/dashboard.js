@@ -437,7 +437,7 @@
           if (reviewReading) return;
           reviewReading = true; controls();
           try {
-            const r = await session.reviewScene(s.name);
+            const r = await session.reviewScene(s.name, Number($('scene-fade').value));
             if (!r && active) { $('outcome').hidden = false; $('outcome').textContent = session.state.error || 'The house changed during review. Refresh and choose the scene again.'; }
           } finally { reviewReading = false; controls(); }
         }); $('scenes').append(b);
@@ -491,6 +491,8 @@
       const row = el('details', 'review-spec'); row.append(el('summary', '', 'Exact mood constraints'), el('pre', '', JSON.stringify(r.mood.constraints, null, 2))); $('review-details').append(row);
     }
     if (r.scene) {
+      $('review-details').append(el('p', 'review-duration', r.body.fade_secs
+        ? `Requested volume fade: ${r.body.fade_secs} seconds (subject to house policy).` : 'Volume transition: immediate.'));
       for (const g of r.scene.groups) {
         const row = el('div', 'review-spec'); row.append(el('h3', '', [g.coordinator, ...g.members].join(' + ')),
           el('p', '', `Source: ${S.sceneSource(g.source)}`),

@@ -763,7 +763,7 @@ const ScenesRemote = (() => {
         fadeSecs = value;
       }
       let expectedRevision = null;
-      try { if (action !== 'apply') expectedRevision = revisionOf(row); }
+      try { if (action !== 'apply' || row.revision != null) expectedRevision = revisionOf(row); }
       catch (error) { state.message = errorText(error); publish(); return false; }
       state.pending = Object.freeze({ action, name: asked, row, fadeSecs, expectedRevision,
         ...(action === 'capture' ? { backupQueues: state.backupQueues } : {}) });
@@ -1099,7 +1099,8 @@ const ScenesRemote = (() => {
         if (reviewed.action === 'apply') {
           const result = appliedOf(await call('sceneApplyReviewed', {
             params: { name: reviewed.name },
-            body: reviewed.fadeSecs ? { fade_secs: reviewed.fadeSecs } : {},
+            body: { ...(reviewed.fadeSecs ? { fade_secs: reviewed.fadeSecs } : {}),
+              ...(reviewed.expectedRevision ? { expected_revision: reviewed.expectedRevision } : {}) },
           }), reviewed.name);
           // Once sent, retain its outcome even if the panel closed. Closing
           // cancels unsent work, not an already accepted speaker command.

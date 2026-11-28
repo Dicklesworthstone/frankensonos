@@ -92,11 +92,25 @@ automatically retry with its newer revision, because that would accept an edit
 the caller has not reviewed. An uncertain reply still requires observation
 before another mutation.
 
+## Reviewed recall
+
+Both browser remotes carry the saved scene's revision through confirmation to
+`POST /scenes/{name}/apply`. A changed or removed scene returns
+`CONFIG_CHANGED` before speaker I/O. Once accepted, a recall executes the
+admitted definition even if a later edit reuses the name. Source readiness,
+live topology and house policy still apply to that execution.
+
+On the dashboard, choose **Volume transition** before selecting a scene.
+The review shows the requested duration. Immediate recall omits the fade.
+A timed recall sends `fade_secs` alongside `expected_revision`. For example,
+a client can submit `{"fade_secs":15,"expected_revision":"<revision from GET>"}`.
+Older scene responses without revisions retain the existing definition and
+topology checks. Callers can still submit an empty apply body.
+
 Omitting the option preserves existing caller behavior. Even those calls
 compare the row observed at admission before the final store mutation, but an
 explicit revision also protects the interval between the caller's review and
-the start of the request. Applying a scene retains its existing separate
-playback contract.
+the start of the request.
 
 ## Regression coverage
 

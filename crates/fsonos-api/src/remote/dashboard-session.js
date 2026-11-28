@@ -75,6 +75,7 @@ const DashboardSession = (() => {
         || !object(v.volumes) || !object(v.mutes) || Object.keys(v.volumes).length > 256 || Object.keys(v.mutes).length > 256
         || Object.entries(v.volumes).some(([r, n]) => !text(r) || !Number.isInteger(n) || n < 0 || n > 100)
         || Object.entries(v.mutes).some(([r, m]) => !text(r) || typeof m !== 'boolean')) fail('The saved scene is unreadable.');
+    if (v.revision != null && (!text(v.revision, 4096) || v.revision === 'absent' || /[\u0000-\u001f\u007f]/.test(v.revision))) fail('The scene revision is unreadable.');
     const copy = clone(v);
     for (const group of copy.groups) {
       if (group.source.kind === 'line_in') {
@@ -331,16 +332,18 @@ const DashboardSession = (() => {
         detail: `${operation.detail} Selected entries: ${entries}.`, url: operation.url, body: operation.body });
       emit(); return state.pending;
     }
-    async function reviewScene(name) {
+    async function reviewScene(name, fadeSecs = 0) {
       if (!ready() || !state.scenes.some((s) => s.name === name)) return null;
       cancel(); const v = intent, target = controller.state.selected;
       try {
+        if (!Number.isInteger(fadeSecs) || fadeSecs < 0 || fadeSecs > 60) fail('Choose an immediate recall or a volume fade of 1–60 seconds.');
         const [definition, groups] = await Promise.all([call(`/scenes/${encodeURIComponent(name)}`).then(scene), call('/zones').then(C.zones)]);
         if (!ready() || v !== intent || target !== controller.state.selected) return null;
         if (definition.name !== name) fail('The scene response named a different scene.');
         state.pending = freeze({ kind: 'scene', target, label: 'Whole-house scene', title: `Set the house to ${name}`,
           detail: 'Applies grouping, sources, levels and mutes below, subject to house policy. This is a multi-step operation, not an atomic change.',
-          scene: definition, topology: stable(groups.map(C.shape).sort()), url: `/scenes/${encodeURIComponent(name)}/apply`, body: {} });
+          scene: definition, topology: stable(groups.map(C.shape).sort()), url: `/scenes/${encodeURIComponent(name)}/apply`,
+          body: { ...(fadeSecs ? { fade_secs: fadeSecs } : {}), ...(definition.revision ? { expected_revision: definition.revision } : {}) } });
         state.result = null; emit(); return state.pending;
       } catch (e) { if (v === intent) { state.error = C.problem(e); emit(); } return null; }
     }
