@@ -185,6 +185,22 @@ fn check_queue<T: Transport + ?Sized>(
     Ok(())
 }
 
+/// A queue revision identifies its contents, not the currently selected occurrence.
+fn check_occurrence<T: Transport + ?Sized>(
+    transport: &T,
+    host: IpAddr,
+    before: &ZoneSnapshot,
+) -> Result<(), String> {
+    if let SnapshotSource::Queue { track, .. } = before.source {
+        let position =
+            soap::get_position_info(transport, host).map_err(|error| error.to_string())?;
+        if position.track != track {
+            return Err("the selected queue occurrence changed; leaving playback alone".into());
+        }
+    }
+    Ok(())
+}
+
 /// The measured audio must still belong to the original room group. These
 /// bounded reads run only around finite measurement windows, not continuously.
 /// Accept the same radio/HTTP alias as cleanup, never a different URL or group.
@@ -251,7 +267,16 @@ pub(super) fn verify_start<T: Transport + ?Sized>(
     if state.state != before.transport_state {
         return Err("transport changed while preparing capture; stream was not started".into());
     }
-    check_queue(transport, host, before)
+    check_queue(transport, host, before)?;
+    if matches!(before.source, SnapshotSource::Queue { .. })
+        && let Some(mode) = before.play_mode
+        && fsonos_proto::play_mode::get_play_mode(transport, host)
+            .map_err(|error| error.to_string())?
+            != mode
+    {
+        return Err("queue playback mode changed while preparing capture".into());
+    }
+    check_occurrence(transport, host, before)
 }
 
 /// `started` means Play was acknowledged. A failed dispatch may nevertheless
@@ -326,6 +351,11 @@ pub(super) fn restore<T: Transport + ?Sized>(
                 );
             }
             check_queue(transport, host, &previous)?;
+            // SeekTrack is responsible for selecting the saved occurrence. Its
+            // time seek and resume must still apply to that same occurrence.
+            if matches!(operation, RestoreOp::SeekPosition(_) | RestoreOp::Play) {
+                check_occurrence(transport, host, &previous)?;
+            }
             Ok(operation.clone())
         },
     )?;

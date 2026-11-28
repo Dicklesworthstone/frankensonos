@@ -25,7 +25,9 @@ misconfigured, failed or prematurely exited encoder therefore fails before a
 playback write when detected during preparation. Source, group, transport
 and queue identity are checked again after capture preparation, followed by
 another encoder/cancellation check immediately before dispatch. Newer
-playback is not deliberately displaced by a stale startup snapshot.
+playback is not deliberately displaced by a stale startup snapshot. If the
+listener skips to another queue occurrence or changes shuffle/repeat while the
+encoder warms up, startup leaves that choice in place.
 
 Capture is drained continuously, including while no speaker is connected.
 HTTP clients have independent cursors into a bounded window of 128 complete
@@ -69,7 +71,9 @@ elapsed position and known shuffle/repeat mode before resuming. Selecting that
 queue is a completed restoration step: later mode and position checks retain
 the restored queue as their expected source. Paused or stopped queues stay
 silent, and a later source, queue or group change still prevents dependent
-writes.
+writes. If the listener changes tracks after the saved occurrence has been
+selected, cleanup leaves the new occurrence at its own position and skips the
+pending resume. This also covers two copies of the same recording in a queue.
 
 Cleanup also runs after an attempted Play fails: a failed reply does not prove
 that the stream URI was not installed. It restores only when read-back still

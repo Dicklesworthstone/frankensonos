@@ -272,6 +272,8 @@ fn unconfirmed_queue_selection_never_authorizes_mode_seek_or_resume() {
 #[derive(Clone, Copy)]
 enum Change {
     QueueBeforeSelection,
+    AfterTrackSeek,
+    AfterTimeSeek,
     Source,
     Queue,
     Group,
@@ -293,6 +295,9 @@ impl Changed<'_> {
                 soap::play_from_queue(&self.rig.lan, self.rig.host, &self.rig.before.coordinator)?;
                 soap::seek_track(&self.rig.lan, self.rig.host, 1)?;
                 soap::play(&self.rig.lan, self.rig.host)?;
+            }
+            Change::AfterTrackSeek | Change::AfterTimeSeek => {
+                soap::seek_track(&self.rig.lan, self.rig.host, 1)?;
             }
             Change::Source => {
                 soap::set_av_transport_uri(&self.rig.lan, self.rig.host, NEW, "")?;
@@ -339,7 +344,20 @@ impl Transport for Changed<'_> {
         if action.ends_with("#SetAVTransportURI\"") {
             self.selected.set(true);
             self.media_reads.set(0);
-        } else if media && self.selected.get() && !self.changed.get() {
+        } else if action.ends_with("#Seek\"") && !self.changed.get() {
+            let intervene = match self.change {
+                Change::AfterTrackSeek => body.contains("<Unit>TRACK_NR</Unit>"),
+                Change::AfterTimeSeek => body.contains("<Unit>REL_TIME</Unit>"),
+                _ => false,
+            };
+            if intervene {
+                self.interfere()?;
+            }
+        } else if media
+            && self.selected.get()
+            && !self.changed.get()
+            && matches!(self.change, Change::Source | Change::Queue | Change::Group)
+        {
             self.media_reads.set(self.media_reads.get() + 1);
             if self.media_reads.get() == 2 {
                 // Return the old response from the final source-confirmation
@@ -407,6 +425,56 @@ fn source_queue_and_group_are_rechecked_after_our_queue_selection() {
             }
             rig.readonly_since(transport.after.get());
             assert_eq!(get_play_mode(&rig.lan, rig.host).unwrap(), PlayMode::Normal);
+        }
+    }
+}
+
+#[test]
+fn stream_warmup_preserves_a_new_queue_occurrence_or_play_mode() {
+    for s2 in [false, true] {
+        let rig = queued(s2, TransportState::Playing);
+        let verify = || super::verify_start(&rig.lan, &rig.houses, &rig.before);
+        verify().unwrap();
+        let queue = contents(&rig);
+        // 1 and 3 are two occurrences of the same recording.
+        soap::seek_track(&rig.lan, rig.host, 1).unwrap();
+        let after = rig.sim.soap_log().len();
+        assert!(verify().unwrap_err().contains("occurrence"));
+        rig.readonly_since(after);
+        assert_eq!(contents(&rig), queue);
+
+        soap::seek_track(&rig.lan, rig.host, 3).unwrap();
+        set_play_mode(&rig.lan, rig.host, PlayMode::Normal).unwrap();
+        let after = rig.sim.soap_log().len();
+        assert!(verify().unwrap_err().contains("mode"));
+        rig.readonly_since(after);
+    }
+}
+
+#[test]
+fn cleanup_does_not_apply_a_time_seek_or_resume_to_a_new_queue_occurrence() {
+    for s2 in [false, true] {
+        for change in [Change::AfterTrackSeek, Change::AfterTimeSeek] {
+            let rig = queued(s2, TransportState::Playing);
+            interrupt(&rig);
+            let transport = Changed {
+                rig: &rig,
+                change,
+                selected: Cell::new(false),
+                media_reads: Cell::new(0),
+                changed: Cell::new(false),
+                after: Cell::new(0),
+            };
+            let report = restore(&transport, &rig.houses, &rig.before, STREAM, true).unwrap();
+            assert!(transport.changed.get());
+            assert!(
+                report
+                    .skipped
+                    .iter()
+                    .any(|(aspect, _)| *aspect == Aspect::Transport)
+            );
+            rig.readonly_since(transport.after.get());
+            assert_eq!(soap::get_position_info(&rig.lan, rig.host).unwrap().track, 1);
         }
     }
 }
