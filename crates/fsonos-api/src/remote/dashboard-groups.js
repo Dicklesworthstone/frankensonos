@@ -300,7 +300,7 @@ const DashboardGroups = (() => {
           if (typeof result?.done !== 'string' || !result.done.trim()) fail('The group change was not confirmed.');
           outcome = Object.freeze({ title: pending.title, action: pending.action });
           return result;
-        }, { wholeHouse: true });
+        }, { wholeHouse: true, affectedTargets: pending.affected.map(C.key) });
         if (ok) { state.result = outcome; state.message = controller.state.message + ' Read groups before making another change.'; }
         else state.message = controller.state.message || 'No group change was sent. Refresh playback before trying again.';
         return ok;

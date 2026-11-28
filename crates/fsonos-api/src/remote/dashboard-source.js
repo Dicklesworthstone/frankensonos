@@ -469,7 +469,7 @@ const DashboardSource = (() => {
           if (reviewed.mode === 'play') { detail = P.outcome(value); return value; }
           detail = P.queued(value, reviewed.group);
           return { done: detail, changed: true };
-        }, { wholeHouse: !!reviewed.targets });
+        }, { wholeHouse: !!reviewed.targets, affectedTargets: reviewed.targets?.groups.map(g => g.target) });
         if (!disposed) {
           state.result = Object.freeze({ ...(receipt || {}),
             status: ok ? 'accepted' : receipt?.status || (controller.state.uncertain ? 'uncertain' : 'not_sent'),

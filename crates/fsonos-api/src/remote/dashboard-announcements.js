@@ -161,7 +161,7 @@ const DashboardAnnouncements = (() => {
           receipt = reportOf(value, reviewed);
           return { done: receipt.clean ? 'Announcement finished; the daemon reports playback restored.'
             : 'The announcement did not complete cleanly. Check playback and restoration details.', changed: true };
-        }, { wholeHouse: true });
+        }, { wholeHouse: true, affectedTargets: reviewed.rooms.map(room => room.target) });
         if (!disposed) {
           if (ok && !jobs) state.report = receipt;
           state.message = controller.state.message || 'No announcement was sent. Refresh playback and read rooms again.';

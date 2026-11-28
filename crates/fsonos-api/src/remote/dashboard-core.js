@@ -150,6 +150,20 @@ const DashboardCore = (() => {
       uncertain: false, connected: false, active: true, initialized: false, retryAfter: 0,
       topologyFresh: false, failedTargets: [] };
     let epoch = 0, lifetime = 0, doubt = 0, uncertainStore = null, disposed = false, reading = null;
+    let uncertainRooms = null;
+    const roomIdentity = (zone, room) => JSON.stringify([zone.household, room]);
+    function originalRooms(targets) {
+      if (!targets?.length) return null;
+      const wanted = new Set(targets), matched = new Set(), rooms = new Set();
+      for (const { zone } of state.items) {
+        const group = zone.members.map(room => `${room}@${zone.household}`).filter(room => wanted.has(room));
+        if (group.length) {
+          for (const address of group) matched.add(address);
+          for (const room of zone.members) rooms.add(roomIdentity(zone, room));
+        }
+      }
+      return matched.size === wanted.size ? rooms : null;
+    }
     const revisions = new Map();
     const revision = (target) => revisions.get(target) || 0;
     const emit = () => { if (!disposed) { try { changed(state); } catch (_) { /* Presentation only. */ } } };
@@ -203,6 +217,7 @@ const DashboardCore = (() => {
       if (scope !== null && (typeof scope !== 'object' || Array.isArray(scope)
           || (scope.recovery !== true && (!Array.isArray(scope.targets) || !scope.targets.length
             || scope.targets.length > 256 || !scope.targets.every(text))))) return false;
+      const acknowledge = explicit && scope === null;
       let targets = scope?.targets ? new Set(scope.targets) : null;
       // A partial read cannot establish a missing or changed topology baseline.
       if (!state.topologyFresh || (targets && [...targets].some((t) => !state.items.some((i) => key(i.zone) === t)))) {
@@ -266,8 +281,17 @@ const DashboardCore = (() => {
         state.initialized = true;
         // Scoped/event recovery is never the explicit acknowledgement of a
         // previously uncertain command, even when it observes its effect.
-        if (explicit && scope === null && selected()?.fresh && uncertainStore === null) {
-          state.uncertain = false; state.message = 'Playback refreshed. Review the current state before acting.';
+        if (acknowledge && uncertainStore === null) {
+          // A lost group command follows its original rooms across regrouping.
+          // Selecting another coordinator cannot acknowledge that command.
+          const observed = new Set(items.filter(i => i.fresh).flatMap(({ zone }) =>
+            zone.members.map(room => roomIdentity(zone, room))));
+          const reviewed = uncertainRooms ? [...uncertainRooms].every(room => observed.has(room))
+            : state.uncertain ? items.length > 0 && items.every(i => i.fresh) : selected()?.fresh;
+          if (reviewed) {
+            state.uncertain = false; uncertainRooms = null;
+            state.message = 'Playback refreshed. Review the current state before acting.';
+          }
         }
         return jobs.every((i) => i.fresh);
       } catch (e) {
@@ -287,7 +311,7 @@ const DashboardCore = (() => {
     }
     // One mutation lane for transport, the DJ, search and house scenes. A
     // retained callback cannot dispatch after its operation/lifetime ended.
-    async function mutate(operation, { wholeHouse = true, stored, storeTarget } = {}) {
+    async function mutate(operation, { wholeHouse = true, affectedTargets, stored, storeTarget } = {}) {
       const config = Object.hasOwn(stores, stored) ? stores[stored] : null, storage = !!config;
       const scoped = storage && config.scoped;
       if ((stored !== undefined && !storage) || (scoped ? !qualified(storeTarget) || storeTarget !== state.selected
@@ -303,6 +327,7 @@ const DashboardCore = (() => {
       }
       const item = selected(), version = epoch, life = lifetime;
       const target = scoped ? storeTarget : storage ? null : key(item.zone), stamp = revision(target);
+      const rooms = storage ? null : originalRooms(affectedTargets ?? (wholeHouse ? null : [target]));
       let sent = false, accepted = false, open = true;
       const valid = () => open && !disposed && state.active && life === lifetime
         && ((storage && !scoped) || (version === epoch && stamp === revision(target) && state.selected === target));
@@ -329,10 +354,16 @@ const DashboardCore = (() => {
         state.message = [result.done, ...(result.notes || []).map((n) => n.detail)].join(' ');
         return true;
       } catch (e) {
-        if (sent) { state.uncertain = true; uncertainStore = storage ? storeIdentity(stored, target) : null; ++doubt; }
+        if (sent) {
+          state.uncertain = true;
+          uncertainStore = storage ? storeIdentity(stored, target) : null;
+          uncertainRooms = rooms;
+          ++doubt;
+        }
         if (!storage) item.fresh = false;
         state.message = `${problem(e)} ${sent ? storage
           ? `Outcome uncertain; no retry was sent. Use Refresh ${config.label} and inspect the ${config.observed} before another command.`
+          : !wholeHouse ? `Outcome uncertain; no retry was sent. Use Refresh to inspect the original rooms for ${target} before another command.`
           : 'Outcome uncertain; no retry was sent. Use Refresh before another command.' : 'No command was sent.'}`;
         return false;
       } finally {

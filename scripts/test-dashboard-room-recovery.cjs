@@ -222,6 +222,56 @@ test('partial and recovery observations cannot clear an uncertain command outcom
   assert.equal(f.writes().length, 1);
 });
 
+test('a lost skip follows its original rooms across selection and regrouping', async () => {
+  const original = zone('Alpha', 'S2', ['Alpha', 'Member']);
+  const f = await fixture([original, zone('Beta'), zone('Member', 'S1')]).ready();
+  f.hook((_, body) => { if (body !== undefined) throw new Error('lost skip receipt'); });
+  assert.equal(await f.model.command('next'), false); f.hook(null);
+  assert.equal(f.model.select('Beta@S2'), true);
+  f.data.zones = [zone('Alpha'), zone('Member'), zone('Beta'), zone('Member', 'S1')];
+  for (const z of f.data.zones) f.data.states.set(C.key(z), level(z));
+  f.unavailable.add('Member@S2');
+  await f.model.refresh(true);
+  assert.equal(f.model.state.uncertain, true);
+  assert.equal(await f.model.command('next'), false);
+  f.unavailable.clear(); f.unavailable.add('Beta@S2');
+  await f.model.refresh(true);
+  assert.equal(f.model.state.uncertain, false);
+  assert.equal(f.writes().length, 1);
+});
+
+test('a multi-group command recovers after its reviewed groups respond even with another room offline', async () => {
+  const f = await fixture([zone('Alpha'), zone('Beta'), zone('Other')]).ready();
+  f.hook((_, body) => { if (body !== undefined) throw new Error('lost room-set receipt'); });
+  await f.model.mutate(({ send }) => send('/sources/control', { zone: 'downstairs' }),
+    { wholeHouse: true, affectedTargets: ['Alpha@S2', 'Beta@S2'] });
+  f.hook(null); f.unavailable.add('Beta@S2'); f.unavailable.add('Other@S2');
+  await f.model.refresh(true); assert.equal(f.model.state.uncertain, true);
+  f.unavailable.delete('Beta@S2'); await f.model.refresh(true);
+  assert.equal(f.model.state.uncertain, false); assert.equal(f.writes().length, 1);
+});
+
+test('a recovery read widened to rebuild topology cannot acknowledge a lost command', async () => {
+  const f = await fixture().ready();
+  f.hook((_, body) => { if (body !== undefined) throw new Error('lost pause receipt'); });
+  await f.model.command('pause'); f.hook(null);
+  f.model.invalidate();
+  assert.equal(await f.model.refresh(true, { recovery: true }), true);
+  assert.equal(f.model.state.uncertain, true);
+  await f.model.refresh(true); assert.equal(f.model.state.uncertain, false);
+  assert.equal(f.writes().length, 1);
+});
+
+test('a house-wide write with a lost reply requires all discovered groups to be observed', async () => {
+  const f = await fixture().ready();
+  f.hook((_, body) => { if (body !== undefined) throw new Error('lost house command receipt'); });
+  await f.model.mutate(({ send }) => send('/undo/checked', { expected_id: 'reviewed' }));
+  f.hook(null); f.unavailable.add('Beta@S2');
+  await f.model.refresh(true); assert.equal(f.model.state.uncertain, true);
+  f.unavailable.clear(); await f.model.refresh(true);
+  assert.equal(f.model.state.uncertain, false); assert.equal(f.writes().length, 1);
+});
+
 test('malformed group observations remain failed until a valid recovery read', async () => {
   const f = await fixture().ready(); f.data.states.get('Beta@S2').volume = 101;
   await f.model.refresh(false, { targets: ['Beta@S2'] }); assert.deepEqual(f.model.state.failedTargets, ['Beta@S2']);

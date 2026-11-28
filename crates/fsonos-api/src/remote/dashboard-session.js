@@ -442,7 +442,7 @@ const DashboardSession = (() => {
           return { ...result, done: `${result.done}${incomplete ? ' Partial result: check the failed or skipped steps below. No automatic retry.' : ''}` };
         }
         return result;
-      }, { wholeHouse: r.kind === 'scene' || !!r.targets });
+      }, { wholeHouse: r.kind === 'scene' || !!r.targets, affectedTargets: r.targets?.groups.map(g => g.target) });
       emit(); if (ok && active && !disposed) await load(); return ok;
     }
     return { state, load, catalog, search, review, reviewLibrary, reviewLibraryTracks, reviewQueue, reviewScene, confirm, cancel,
