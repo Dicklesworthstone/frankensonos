@@ -60,7 +60,9 @@ impl DjEngine for Preview {
         _: &dyn Clock,
     ) -> Vec<DjRehearsalResult> {
         assert_eq!(groups.len(), 2, "the two grouped rooms appear only once");
-        assert!(request.steer.as_ref().unwrap().1.strict);
+        assert!(
+            matches!(&request.steer, fsonos_api::surface::dj_rehearse::RehearsalSteering::Fixed(_, c) if c.strict)
+        );
         groups
             .iter()
             .map(|at| {

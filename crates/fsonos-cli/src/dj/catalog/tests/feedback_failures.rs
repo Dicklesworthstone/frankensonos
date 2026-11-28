@@ -5,7 +5,7 @@ use crate::dj::{PLAN_RETRY, SpotifyDj};
 use fsonos_api::dj::{DjEngine, DjSpeakers};
 use fsonos_api::plan::DjAction;
 use fsonos_api::surface::dj_feedback::DjFeedback;
-use fsonos_api::surface::dj_rehearse::{DjRehearsal, RehearsalLength};
+use fsonos_api::surface::dj_rehearse::{DjRehearsal, RehearsalLength, RehearsalSteering};
 use fsonos_core::HouseholdState;
 use fsonos_core::clock::{Clock, FakeClock};
 use fsonos_core::playback::{Playback, PlayerPlayback};
@@ -104,7 +104,7 @@ fn rehearsal(clock: &FakeClock) -> DjRehearsal {
     DjRehearsal {
         start: clock.now(),
         length: RehearsalLength::Works(8),
-        steer: None,
+        steer: RehearsalSteering::Saved,
         seed: 1,
     }
 }

@@ -7,62 +7,9 @@ use fsonos_spotify::dj::PickContext;
 use fsonos_spotify::feed::RehearsalInput;
 use fsonos_spotify::rehearse::{GroupRehearsal, rehearse_groups};
 
-type CheckedSteering<'a> =
-    Box<dyn Fn(DateTime<FixedOffset>) -> Result<Option<Steer>, Failure> + 'a>;
-
 struct Prepared<'a> {
     input: RehearsalInput,
     steering: CheckedSteering<'a>,
-}
-
-fn steering_snapshot<'a>(
-    state: &'a State,
-    store: &dyn Store,
-    coordinator: &str,
-    rehearsal: &DjRehearsal,
-) -> Result<CheckedSteering<'a>, Failure> {
-    if let Some((mood, constraints)) = &rehearsal.steer {
-        let session = DjSession {
-            zone: coordinator.into(),
-            mood: mood.clone(),
-            constraints: dj_view::to_dj(constraints)?,
-            expires_at: None,
-        };
-        let steer = session.steer(&state.moods, None).map_err(|error| {
-            steer_failure(
-                error,
-                "Change the conflicting constraints or choose another mood.",
-            )
-        })?;
-        return Ok(Box::new(move |_| Ok(steer.clone())));
-    }
-    let row = store
-        .dj_session(coordinator)
-        .map_err(crate::dj_view::store_failure)?;
-    let coordinator = coordinator.to_string();
-    Ok(Box::new(move |at| {
-        // Preserve the existing expired-row behavior: an obsolete payload
-        // need not decode after its deadline, and programs take over then.
-        let session = row
-            .as_ref()
-            .filter(|row| row.expires == i64::MAX || at.timestamp() < row.expires)
-            .map(DjSession::from_store)
-            .transpose()
-            .map_err(|error| steer_failure(error, "Repair this group's stored DJ direction."))?
-            .unwrap_or_else(|| DjSession::open(&coordinator));
-        session
-            .steer_at(
-                &state.moods,
-                Some(at.timestamp()),
-                Some((at.weekday(), at.time())),
-            )
-            .map_err(|error| {
-                steer_failure(
-                    error,
-                    "Fix this group's constraints or automatic mood during the preview.",
-                )
-            })
-    }))
 }
 
 pub(crate) fn rehearse_set(

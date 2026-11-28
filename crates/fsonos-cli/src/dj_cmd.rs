@@ -699,6 +699,12 @@ mod tests {
         assert_eq!(args.request().works, Some(8));
         assert!(args.request().constraints.strict);
         assert_eq!(args.request().constraints.include_genres, ["jazz"]);
+        let DjAction::Rehearse(timed) =
+            parse(&["rehearse", "Den", "--mood", "calm", "--for", "10m"])
+        else {
+            panic!("not a rehearsal")
+        };
+        assert_eq!(timed.request().for_secs, Some(600));
         let DjAction::Rehearse(single) = parse(&["rehearse", "Den"]) else {
             panic!("not a rehearsal")
         };

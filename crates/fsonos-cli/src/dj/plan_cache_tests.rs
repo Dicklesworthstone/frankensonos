@@ -4,7 +4,7 @@ use super::{PLAN_CHECK, SpotifyDj, State, sync};
 use fsonos_api::dj::{DjEngine, DjSpeakers, DjSteer, SteerConstraints};
 use fsonos_api::plan::DjAction;
 use fsonos_api::surface::dj_feedback::DjFeedback;
-use fsonos_api::surface::dj_rehearse::{DjRehearsal, RehearsalLength};
+use fsonos_api::surface::dj_rehearse::{DjRehearsal, RehearsalLength, RehearsalSteering};
 use fsonos_core::HouseholdState;
 use fsonos_core::clock::{Clock, FakeClock};
 use fsonos_core::playback::PlayerPlayback;
@@ -220,7 +220,7 @@ fn rehearsal(clock: &dyn Clock) -> DjRehearsal {
     DjRehearsal {
         start: clock.now(),
         length: RehearsalLength::Works(12),
-        steer: None,
+        steer: RehearsalSteering::Saved,
         seed: 1,
     }
 }

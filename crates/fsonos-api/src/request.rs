@@ -725,7 +725,9 @@ mod tests {
             serde_json::from_value(json!({"zone": "Kitchen", "constraints": {"strict": true}}))
                 .unwrap();
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-07T09:00:00+00:00").unwrap();
-        assert!(rehearsal.rehearsal(now).unwrap().steer.unwrap().1.strict);
+        assert!(
+            matches!(rehearsal.rehearsal(now).unwrap().steer, crate::surface::dj_rehearse::RehearsalSteering::Fixed(_, c) if c.strict)
+        );
         assert!(
             steer(json!({"zone": "Kitchen", "clear": true, "constraints": {"strict": true}}))
                 .is_err()

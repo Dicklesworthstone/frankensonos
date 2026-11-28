@@ -30,6 +30,14 @@ pub struct RehearseArgs {
     mood: Option<String>,
     #[command(flatten)]
     constraints: ConstraintArgs,
+    /// Model a new session from the rehearsal start. Filters without a mood
+    /// follow the automatic program. With neither, preview clearing steering.
+    #[arg(long)]
+    as_session: bool,
+    /// Apply the proposed mood or filters for this long, e.g. 90m, then
+    /// return to the house program. Implies --as-session.
+    #[arg(long = "for", value_name = "SPAN", value_parser = super::parse_span)]
+    for_secs: Option<u64>,
     /// The same number rehearses the same set [default: 1]. (`--seed` names
     /// a player address for discovery.)
     #[arg(long = "pick-seed", value_name = "N")]
@@ -46,6 +54,8 @@ impl RehearseArgs {
             at: self.at.clone(),
             mood: self.mood.clone(),
             constraints: self.constraints.constraints(),
+            as_session: self.as_session,
+            for_secs: self.for_secs,
             seed: self.pick_seed,
         }
     }

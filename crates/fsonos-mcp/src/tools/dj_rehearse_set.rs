@@ -30,7 +30,7 @@ impl Backend {
 }
 
 #[tool(
-    description = "Rehearse the independent DJs selected by a room, saved alias, all/everywhere or all@S1/all@S2. Groups are deduplicated and planned on one virtual clock, so projected picks in one group affect anti-repeat in the others. Every group keeps its own history, renderer exclusions and current steering deadlines/programs unless the request supplies one shared mood or constraints. Plays, queues, changes and records nothing. The same works/hours/at/mood/constraint/seed fields as dj_rehearse apply, per group. Returns exact group identities with each preview or failure; an incomplete set keeps all successes and isError is true. Use this before starting DJs across rooms. Single-group dj_rehearse keeps its existing contract.",
+    description = "Rehearse the independent DJs selected by a room, saved alias, all/everywhere or all@S1/all@S2. Groups are deduplicated and planned on one virtual clock, so projected picks in one group affect anti-repeat in the others. Every group keeps its own history, renderer exclusions and current steering deadlines/programs unless the request supplies one shared mood or constraints. Plays, queues, changes and records nothing. The same works/hours/at/mood/constraint/seed fields as dj_rehearse apply, per group. Returns exact group identities with each preview or failure; an incomplete set keeps all successes and isError is true. Use this before starting DJs across rooms. Single-group dj_rehearse keeps its existing contract. Use as_session to preview replacing the saved direction at the simulated start. Filters without a mood follow automatic programs. With no filters or mood this previews clearing steering. for_minutes (1 to 10080) implies as_session and returns to programs after the deadline.",
     annotations(read_only, idempotent)
 )]
 #[allow(clippy::too_many_arguments)] // dj_steer's steering fields, as agents call them
@@ -58,6 +58,8 @@ async fn dj_rehearse_set(
     energy_bias: Option<i8>,
     allow_long: Option<bool>,
     strict: Option<bool>,
+    as_session: Option<bool>,
+    for_minutes: Option<u32>,
     seed: Option<u64>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
     let req = DjRehearseRequest {
@@ -85,6 +87,8 @@ async fn dj_rehearse_set(
             allow_long_works: allow_long.unwrap_or(false),
             strict: strict.unwrap_or(false),
         },
+        as_session: as_session.unwrap_or(false),
+        for_secs: for_minutes.map(|minutes| u64::from(minutes) * 60),
         seed,
     };
     with_backend_off_thread(ctx, move |b| b.dj_rehearse_set(&req)).await

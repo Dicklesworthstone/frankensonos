@@ -7,10 +7,10 @@
 
 use chrono::{DateTime, Datelike, FixedOffset, Timelike};
 use fsonos_api::Failure;
-use fsonos_api::dj::DjSpeakers;
+use fsonos_api::dj::{DjSpeakers, DjSteer};
 use fsonos_api::surface::dj_rehearse::{
     DjRehearsal, DjRehearsalDto, DjRehearsalHourDto, DjRehearsalSummaryDto, DjRehearsedWorkDto,
-    RehearsalLength,
+    RehearsalLength, RehearsalSteering,
 };
 use fsonos_api::surface::dj_rehearse_set::DjRehearsalResult;
 use fsonos_core::clock::Clock;
@@ -18,7 +18,7 @@ use fsonos_core::store::Store;
 use fsonos_spotify::dj::DjConfig;
 use fsonos_spotify::feed::{Planning, QueueFeed};
 use fsonos_spotify::rehearse::{Rehearsed, Span, summarize};
-use fsonos_spotify::steer::{DjSession, Steer, steering};
+use fsonos_spotify::steer::{DjSession, Steer};
 use std::cell::RefCell;
 
 use super::{State, failure, queued_elsewhere, room};
@@ -27,8 +27,97 @@ use crate::dj_view::{self, steer_failure};
 mod groups;
 pub(super) use groups::rehearse_set;
 
-/// The steering at a time of the rehearsal.
-type Steering<'a> = Box<dyn Fn(DateTime<FixedOffset>) -> Option<Steer> + 'a>;
+type CheckedSteering<'a> =
+    Box<dyn Fn(DateTime<FixedOffset>) -> Result<Option<Steer>, Failure> + 'a>;
+
+fn steering_snapshot<'a>(
+    state: &'a State,
+    store: &dyn Store,
+    coordinator: &str,
+    rehearsal: &DjRehearsal,
+) -> Result<CheckedSteering<'a>, Failure> {
+    match &rehearsal.steer {
+        RehearsalSteering::Fixed(mood, constraints) => {
+            let session = super::directed_session(
+                coordinator,
+                mood,
+                constraints,
+                None,
+                rehearsal.start.timestamp(),
+            )?;
+            let steer = session.steer(&state.moods, None).map_err(|error| {
+                steer_failure(
+                    error,
+                    "Change the conflicting constraints or choose another mood.",
+                )
+            })?;
+            return Ok(Box::new(move |_| Ok(steer.clone())));
+        }
+        RehearsalSteering::Session(direction) => {
+            let automatic = DjSession::open(coordinator);
+            let proposed = match direction {
+                DjSteer::Clear => None,
+                DjSteer::Set {
+                    mood,
+                    constraints,
+                    for_secs,
+                } => Some(super::directed_session(
+                    coordinator,
+                    mood,
+                    constraints,
+                    *for_secs,
+                    rehearsal.start.timestamp(),
+                )?),
+            };
+            return Ok(Box::new(move |at| {
+                let session = proposed
+                    .as_ref()
+                    .filter(|s| !s.expired(at.timestamp()))
+                    .unwrap_or(&automatic);
+                session
+                    .steer_at(
+                        &state.moods,
+                        Some(at.timestamp()),
+                        Some((at.weekday(), at.time())),
+                    )
+                    .map_err(|error| {
+                        steer_failure(
+                            error,
+                            "Check the proposed direction and the automatic mood at this time.",
+                        )
+                    })
+            }));
+        }
+        RehearsalSteering::Saved => {}
+    }
+    let row = store
+        .dj_session(coordinator)
+        .map_err(crate::dj_view::store_failure)?;
+    let coordinator = coordinator.to_string();
+    Ok(Box::new(move |at| {
+        // Preserve the existing expired-row behavior: an obsolete payload
+        // need not decode after its deadline, and programs take over then.
+        let session = row
+            .as_ref()
+            .filter(|row| row.expires == i64::MAX || at.timestamp() < row.expires)
+            .map(DjSession::from_store)
+            .transpose()
+            .map_err(|error| steer_failure(error, "Repair this group's stored DJ direction."))?
+            .unwrap_or_else(|| DjSession::open(&coordinator));
+        session
+            .steer_at(
+                &state.moods,
+                Some(at.timestamp()),
+                Some((at.weekday(), at.time())),
+            )
+            .map_err(|error| {
+                steer_failure(
+                    error,
+                    "Fix this group's constraints or automatic mood during the preview.",
+                )
+            })
+    }))
+}
 
 /// The set `state`'s DJ would play in the group `at` names (see the module
 /// docs).
@@ -40,62 +129,24 @@ pub(super) fn rehearse(
     clock: &dyn Clock,
 ) -> Result<DjRehearsalDto, Failure> {
     let now = clock.now();
-    let key = at.coordinator.0.clone();
+    let steering = steering_snapshot(state, store, &at.coordinator.0, rehearsal)?;
+    if matches!(rehearsal.steer, RehearsalSteering::Saved) {
+        steering(now)?;
+    }
+    // The single-group feed takes an infallible callback. Report a failed
+    // lookup before returning any picks made without the requested direction.
     let steering_error = RefCell::new(None);
-    let steering_at: Steering<'_> = if let Some((mood, constraints)) = &rehearsal.steer {
-        let session = DjSession {
-            zone: key,
-            mood: mood.clone(),
-            constraints: dj_view::to_dj(constraints)?,
-            expires_at: None,
-        };
-        let steer = session.steer(&state.moods, None).map_err(|e| {
-            steer_failure(
-                e,
-                "These constraints clash with the mood's own: change one, or pick another mood.",
-            )
-        })?;
-        Box::new(move |_| steer.clone())
-    } else {
-        // The steering now: a session whose bounds clash says so here.
-        steering(
-            store,
-            &state.moods,
-            &key,
-            now.timestamp(),
-            Some((now.weekday(), now.time())),
-        )
-        .map_err(|e| {
-            steer_failure(
-                e,
-                "Fix the zone's DJ steering: its bounds clash with the mood's.",
-            )
-        })?;
-        // The feed's callback is infallible. Retain any future failure and
-        // reject the whole preview before publishing hypothetical picks;
-        // no unavailable steering can become an advertised unsteered set.
-        let failed = &steering_error;
-        Box::new(move |t: DateTime<FixedOffset>| {
-            if failed.borrow().is_some() {
-                return None;
+    let steering_at = |time| {
+        if steering_error.borrow().is_some() {
+            return None;
+        }
+        match steering(time) {
+            Ok(steer) => steer,
+            Err(error) => {
+                *steering_error.borrow_mut() = Some(error);
+                None
             }
-            match steering(
-                store,
-                &state.moods,
-                &key,
-                t.timestamp(),
-                Some((t.weekday(), t.time())),
-            ) {
-                Ok(steer) => steer,
-                Err(error) => {
-                    *failed.borrow_mut() = Some(steer_failure(
-                        error,
-                        "Fix the zone's DJ steering: its bounds clash with a mood during this rehearsal.",
-                    ));
-                    None
-                }
-            }
-        })
+        }
     };
     let elsewhere = queued_elsewhere(&state.feeds, at.coordinator, now.timestamp());
     let plan = Planning {
@@ -123,7 +174,7 @@ pub(super) fn rehearse(
         plan,
         rehearsal.start,
         span,
-        &*steering_at,
+        &steering_at,
         rehearsal.seed,
     );
     if let Some(error) = steering_error.borrow_mut().take() {

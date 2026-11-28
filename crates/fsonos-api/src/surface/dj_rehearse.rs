@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 use super::{Surface, no_dj_store, room_view};
-use crate::dj::{DjSpeakers, DjWorkDto, SteerConstraints};
+use crate::dj::{DjSpeakers, DjSteer, DjWorkDto, SteerConstraints};
 use crate::failure::Failure;
 use crate::plan::resolve;
+use crate::request::DjStartRequest;
 
 /// How many works a rehearsal plans when not told.
 pub const DEFAULT_WORKS: u32 = 12;
@@ -45,6 +46,14 @@ pub struct DjRehearseRequest {
     /// Constraints laid over it, likewise only for the rehearsal.
     #[serde(default, skip_serializing_if = "SteerConstraints::is_empty")]
     pub constraints: SteerConstraints,
+    /// Model a replacement session at the rehearsal start. With no mood or
+    /// filters this previews returning to automatic programs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub as_session: bool,
+    /// Lifetime of a proposed session from the rehearsal start. Implies
+    /// as_session and follows the same limits as a live DJ start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_secs: Option<u64>,
     /// The same seed rehearses the same set [default: 1].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
@@ -58,15 +67,21 @@ pub enum RehearsalLength {
     Hours(u32),
 }
 
+/// Saved and proposed sessions follow the house program at each pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RehearsalSteering {
+    Saved,
+    /// Fixed hypothetical filters retain the original rehearsal semantics.
+    Fixed(Option<String>, SteerConstraints),
+    Session(DjSteer),
+}
+
 /// A rehearsal the surface checked, for [`crate::dj::DjEngine::rehearse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DjRehearsal {
     pub start: DateTime<FixedOffset>,
     pub length: RehearsalLength,
-    /// A mood (lowercase) and constraints to rehearse under in place of the
-    /// group's steering; `None`: the group's own, as it changes through the
-    /// set.
-    pub steer: Option<(Option<String>, SteerConstraints)>,
+    pub steer: RehearsalSteering,
     pub seed: u64,
 }
 
@@ -97,12 +112,22 @@ impl DjRehearseRequest {
             None | Some("") => now,
             Some(at) => start_at(at, now)?,
         };
-        let steer = (self.mood.is_some() || !self.constraints.is_empty()).then(|| {
-            (
+        let steer = if self.as_session || self.for_secs.is_some() {
+            let start = DjStartRequest {
+                mood: self.mood.clone(),
+                constraints: self.constraints.clone(),
+                for_secs: self.for_secs,
+                ..Default::default()
+            };
+            RehearsalSteering::Session(start.steer()?.unwrap_or(DjSteer::Clear))
+        } else if self.mood.is_some() || !self.constraints.is_empty() {
+            RehearsalSteering::Fixed(
                 self.mood.as_deref().map(str::to_lowercase),
                 self.constraints.clone(),
             )
-        });
+        } else {
+            RehearsalSteering::Saved
+        };
         Ok(DjRehearsal {
             start,
             length,
@@ -313,7 +338,7 @@ mod tests {
         let r = ask(DjRehearseRequest::default()).unwrap();
         assert_eq!(r.start, now());
         assert_eq!(r.length, RehearsalLength::Works(DEFAULT_WORKS));
-        assert_eq!((r.steer, r.seed), (None, 1));
+        assert_eq!((r.steer, r.seed), (RehearsalSteering::Saved, 1));
     }
 
     #[test]
@@ -339,6 +364,27 @@ mod tests {
         let wrong = at("tonight").unwrap_err();
         assert_eq!(wrong.code, ErrorCode::InvalidArgument);
         assert!(wrong.detail.contains("tonight"), "{wrong:?}");
+    }
+
+    #[test]
+    fn proposed_sessions_use_live_direction_limits_and_can_preview_clearing() {
+        let request = |secs, mood: Option<&str>| DjRehearseRequest {
+            mood: mood.map(str::to_owned),
+            as_session: true,
+            for_secs: secs,
+            ..Default::default()
+        };
+        assert_eq!(
+            ask(request(None, None)).unwrap().steer,
+            RehearsalSteering::Session(DjSteer::Clear)
+        );
+        for (duration, mood) in [(60, None), (59, Some("calm")), (604801, Some("calm"))] {
+            assert!(ask(request(Some(duration), mood)).is_err());
+        }
+        assert!(
+            matches!(ask(DjRehearseRequest { as_session: false, ..request(Some(60), Some("Calm")) }).unwrap().steer,
+            RehearsalSteering::Session(DjSteer::Set { mood: Some(mood), for_secs: Some(60), .. }) if mood == "calm")
+        );
     }
 
     #[test]
@@ -373,7 +419,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             calm.steer,
-            Some((Some("calm".into()), SteerConstraints::default()))
+            RehearsalSteering::Fixed(Some("calm".into()), SteerConstraints::default())
         );
         assert_eq!(calm.seed, 9);
     }

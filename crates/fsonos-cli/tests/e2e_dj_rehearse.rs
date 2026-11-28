@@ -282,6 +282,40 @@ fn a_rehearsal_plans_the_djs_set_alike_on_every_surface_and_writes_nothing() {
 
     check_spans(&mut s, &api);
     check_constraints(&mut s, &mcp);
+    // Every fixture work lasts ten minutes. Expiry on the minute a work
+    // starts has to select that work under the house program.
+    let timed =
+        json!({"zone": "Living Room", "at": AT, "works": 3, "mood": "calm", "for_secs": 600});
+    for path in ["/dj/rehearse", "/dj/rehearse-set"] {
+        let (code, response) = call(&api, "POST", path, Some(&timed));
+        let set = if path == "/dj/rehearse-set" {
+            &response["groups"][0]["rehearsal"]
+        } else {
+            &response
+        };
+        let moods: Vec<_> = picks(set).into_iter().map(|pick| pick.2).collect();
+        s.check(
+            "rehearse-timed",
+            "http",
+            path,
+            code == 200 && moods == ["calm", "bright", "bright"],
+            &response,
+        );
+    }
+    let program = json!({"zone":"Living Room", "at":AT, "works":2, "as_session":true,
+        "include_composers":["Brahms"]});
+    let result = mcp_call(&mcp, "dj_rehearse", &program);
+    let works = picks(&result["structuredContent"]);
+    s.check(
+        "rehearse-program",
+        "mcp-http",
+        "filters follow the house program in a proposed session",
+        works.len() == 2
+            && works
+                .iter()
+                .all(|(_, title, mood)| title.contains("Brahms") && mood == "bright"),
+        &result,
+    );
     s.check(
         "wrote-nothing",
         "http",
