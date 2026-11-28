@@ -36,7 +36,7 @@ need no Spotify Web API sign-in or learned Spotify favorite template. The
 speakers still need access to whatever music services or local files the saved
 playlist contains.
 
-## Find a saved track from the CLI or HTTP API
+## Find a saved track from the CLI, HTTP API or MCP
 
 ```sh
 fsonos --json playlist-search 'Kitchen@S2' 'Evening Mix' 'Bach cello' --limit 10
@@ -60,6 +60,10 @@ ID and revision with the same query. For example, if the result gives
 fsonos --json playlist-search 'Kitchen@S2' SQ:7 'Bach cello' \
   --offset 250 --expected-revision '<returned revision>'
 ```
+
+The full MCP profile exposes `search_sonos_playlist` with the same request fields
+and result. Pass its returned playlist ID, positions and revision to
+`sonos_playlist_track` or `sonos_playlist_tracks` when playback is wanted.
 
 A change to the playlist or its owning group invalidates the continuation.
 Start a fresh search to see the new contents. The active queue and playback

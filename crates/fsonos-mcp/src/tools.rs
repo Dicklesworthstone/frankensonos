@@ -75,8 +75,8 @@ pub use favorite_management::{
 pub use sonos_playlists::{
     AddTracksToSonosPlaylist, AppendSonosPlaylistTracks, ListSonosPlaylists,
     MoveSonosPlaylistTracks, PlaySonosPlaylist, RemoveSonosPlaylist, RemoveSonosPlaylistTracks,
-    RenameSonosPlaylist, SaveSonosPlaylist, SonosPlaylistContents, SonosPlaylistTrack,
-    SonosPlaylistTracks,
+    RenameSonosPlaylist, SaveSonosPlaylist, SearchSonosPlaylist, SonosPlaylistContents,
+    SonosPlaylistTrack, SonosPlaylistTracks,
 };
 
 mod spotify_search;

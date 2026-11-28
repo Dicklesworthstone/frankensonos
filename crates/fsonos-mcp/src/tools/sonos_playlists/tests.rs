@@ -468,6 +468,127 @@ fn selected_track_tool_registers_with_its_mandatory_selection_fields() {
     assert_ne!(value["annotations"]["idempotentHint"], true);
 }
 
+fn search_request() -> SonosPlaylistSearchRequest {
+    SonosPlaylistSearchRequest {
+        zone: "Den & Study@S2".into(),
+        playlist: "SQ:7".into(),
+        query: "Björk & strings".into(),
+        offset: 2,
+        limit: 2,
+        expected_revision: Some("native:a&b=2".into()),
+    }
+}
+
+#[test]
+fn search_preserves_selected_household_duplicate_occurrences_and_continuation() {
+    let page = json!({
+        "zone":"Den & Study", "playlist":{"id":"SQ:7","title":"Evening"},
+        "query":"Björk & strings", "revision":"native:a&b=2",
+        "total":20, "offset":2, "scanned":7, "complete":false, "next_offset":9,
+        "items":[
+            {"position":4,"title":"Repeat","uri":"same-recording"},
+            {"position":9,"title":"Repeat","uri":"same-recording"}
+        ]
+    });
+    let reply = Arc::new(Reply {
+        calls: Mutex::default(),
+        answer: Some(Ok(page.clone())),
+    });
+    let result = backend(&reply)
+        .search_sonos_playlist(&search_request())
+        .unwrap();
+    assert!(!result.is_error);
+    assert_eq!(result.structured_content, Some(page));
+    assert_eq!(
+        *reply.calls.lock().unwrap(),
+        [json!([
+            "GET",
+            "/sonos/playlists/search?zone=Den%20%26%20Study%40S2&playlist=SQ%3A7&query=Bj%C3%B6rk%20%26%20strings&offset=2&limit=2&expected_revision=native%3Aa%26b%3D2",
+            null
+        ])]
+    );
+}
+
+#[test]
+fn search_rejects_unbound_continuations_and_invalid_queries_before_dispatch() {
+    let reply = Arc::new(Reply {
+        calls: Mutex::default(),
+        answer: None,
+    });
+    for request in [
+        SonosPlaylistSearchRequest {
+            expected_revision: None,
+            ..search_request()
+        },
+        SonosPlaylistSearchRequest {
+            playlist: "Evening".into(),
+            ..search_request()
+        },
+        SonosPlaylistSearchRequest {
+            query: " ".into(),
+            ..search_request()
+        },
+        SonosPlaylistSearchRequest {
+            limit: 101,
+            ..search_request()
+        },
+    ] {
+        assert!(backend(&reply).search_sonos_playlist(&request).is_err());
+    }
+    assert!(reply.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn search_keeps_daemon_failures_on_the_selected_household() {
+    for answer in [
+        Err(Failure::new(
+            ErrorCode::QueueChanged,
+            "saved playlist changed",
+        )),
+        Err(Failure::new(ErrorCode::PolicyDenied, "read denied")),
+        Ok(json!({"items":[]})),
+    ] {
+        let reply = Arc::new(Reply {
+            calls: Mutex::default(),
+            answer: Some(answer),
+        });
+        assert!(
+            backend(&reply)
+                .search_sonos_playlist(&search_request())
+                .is_err()
+        );
+        assert_eq!(reply.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn search_schema_is_read_only_and_available_in_the_full_profile() {
+    use crate::{Profile, server_with};
+    let tools = server_with(Vec::new(), Profile::Full).tools();
+    let search = tools
+        .iter()
+        .find(|t| t.name == "search_sonos_playlist")
+        .unwrap();
+    let value = serde_json::to_value(search).unwrap();
+    assert_eq!(value["annotations"]["readOnlyHint"], true);
+    assert_eq!(value["annotations"]["idempotentHint"], true);
+    let schema = &value["inputSchema"];
+    let required = schema["required"].as_array().unwrap();
+    assert_eq!(required.len(), 3);
+    for field in ["zone", "playlist", "query"] {
+        assert!(required.contains(&json!(field)));
+    }
+    for field in ["offset", "limit", "expected_revision"] {
+        assert!(schema["properties"].get(field).is_some());
+    }
+    assert!(
+        !server_with(Vec::new(), Profile::Essentials)
+            .tools()
+            .iter()
+            .any(|t| t.name == "search_sonos_playlist")
+    );
+}
+
 #[test]
 fn native_contents_forward_exact_daemon_household_page_and_revision() {
     let page = json!({

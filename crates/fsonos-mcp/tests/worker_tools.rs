@@ -12,7 +12,7 @@ use fsonos_mcp::tools::dj_rehearse::DjRehearse;
 use fsonos_mcp::tools::dj_sync::DjSyncStatus;
 use fsonos_mcp::tools::{
     AddToQueue, AddTracksToQueue, AddTracksToSonosPlaylist, Backend, Daemon, DjStart, DjSteer,
-    SearchQueue, install,
+    SearchQueue, SearchSonosPlaylist, install,
 };
 use fsonos_proto::{ProtoError, Transport};
 use serde_json::{Value, json};
@@ -161,6 +161,12 @@ fn cases() -> Vec<Case> {
             arguments: json!({"zone": "Kitchen@S2", "query": "Bach strings"}),
             method: "GET",
             path: "/zones/Kitchen%40S2/queue/search?q=Bach%20strings&offset=0&limit=50",
+        },
+        Case {
+            handler: Box::new(SearchSonosPlaylist),
+            arguments: json!({"zone":"Kitchen@S2","playlist":"SQ:7","query":"Bach strings"}),
+            method: "GET",
+            path: "/sonos/playlists/search?zone=Kitchen%40S2&playlist=SQ%3A7&query=Bach%20strings&offset=0&limit=50",
         },
         Case {
             handler: Box::new(AddToQueue),

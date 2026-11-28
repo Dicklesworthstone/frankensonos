@@ -16,8 +16,9 @@ use fastmcp::prelude::*;
 use fastmcp::{CompleteResult, FinalCallToolResult};
 use fsonos_api::surface::sonos_playlists::{
     self, PlaySonosPlaylistRequest, SaveSonosPlaylistRequest, SavedSonosPlaylistDto,
-    SonosPlaylistContentsRequest, SonosPlaylistDto, SonosPlaylistTrackDto,
-    SonosPlaylistTrackRequest, SonosPlaylistTracksDto, SonosPlaylistTracksRequest,
+    SonosPlaylistContentsRequest, SonosPlaylistDto, SonosPlaylistSearchRequest,
+    SonosPlaylistTrackDto, SonosPlaylistTrackRequest, SonosPlaylistTracksDto,
+    SonosPlaylistTracksRequest,
 };
 use fsonos_api::{ErrorCode, Failure};
 use serde::Serialize;
@@ -108,6 +109,19 @@ impl Backend {
         })
     }
 
+    pub fn search_sonos_playlist(
+        &self,
+        req: &SonosPlaylistSearchRequest,
+    ) -> McpResult<FinalCallToolResult> {
+        respond(|| {
+            let path = req.path()?;
+            let matches = self.read(&path, || {
+                self.surface.sonos_playlist_search(&self.client, req)
+            })?;
+            Ok((matches.text(), matches))
+        })
+    }
+
     /// Read the selected daemon's household, never a second local catalog.
     pub fn list_sonos_playlists(&self, zone: &str) -> McpResult<FinalCallToolResult> {
         respond(|| {
@@ -192,6 +206,32 @@ async fn sonos_playlist_contents(
             playlist,
             offset: offset.unwrap_or(0),
             limit: limit.unwrap_or(100),
+            expected_revision,
+        })
+    })
+    .await
+}
+
+#[tool(
+    description = "Find track occurrences in a saved Sonos playlist by title, artist or album. Give the source room (Room@S1 or Room@S2 if needed), the playlist from list_sonos_playlists, and your query. The default limit is 50 matches (1-100). Each match keeps its one-based playlist position, including duplicates. Each call scans a bounded part of the playlist. If complete is false, continue even after an empty page using next_offset, the exact returned playlist.id and revision as expected_revision, with the same zone and query. Restart the search if the playlist changes. Pass the id, revision and positions to sonos_playlist_track or sonos_playlist_tracks to play or queue a selection. Uses list_favorites read permission and needs no Spotify sign-in.",
+    annotations(read_only, idempotent)
+)]
+async fn search_sonos_playlist(
+    ctx: &McpContext,
+    zone: String,
+    playlist: String,
+    query: String,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    expected_revision: Option<String>,
+) -> McpResult<CompleteResult<FinalCallToolResult>> {
+    with_backend_off_thread(ctx, move |backend| {
+        backend.search_sonos_playlist(&SonosPlaylistSearchRequest {
+            zone,
+            playlist,
+            query,
+            offset: offset.unwrap_or(0),
+            limit: limit.unwrap_or(50),
             expected_revision,
         })
     })

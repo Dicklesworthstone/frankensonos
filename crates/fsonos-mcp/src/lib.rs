@@ -240,6 +240,7 @@ fn configured_server(
             .tool(tools::GetZone)
             .tool(tools::ListSonosPlaylists)
             .tool(tools::SonosPlaylistContents)
+            .tool(tools::SearchSonosPlaylist)
             .tool(tools::SonosPlaylistTrack)
             .tool(tools::SonosPlaylistTracks)
             .tool(tools::QueueSelection)
