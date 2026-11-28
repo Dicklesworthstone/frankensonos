@@ -1203,11 +1203,52 @@ fn search_and_history_validate_and_answer_empty_without_a_store() {
     assert_eq!((status, plays), (200, json!([])));
     let (status, _) = api.get("/history?limit=501");
     assert_eq!(status, 422);
+    let (status, page) = api.get("/history/page?limit=500");
+    assert_eq!((status, page), (200, json!({"items": [], "next_before": null})));
+    for query in ["before=0", "before=-1", "before=lost", "limit=501"] {
+        assert_eq!(api.get(&format!("/history/page?{query}")).0, 422);
+    }
     let (status, err) = api.get("/history?limit=0");
     assert_eq!(
         (status, err["code"].as_str()),
         (422, Some("INVALID_ARGUMENT"))
     );
+}
+
+#[test]
+fn history_pages_keep_duplicates_and_apply_the_same_coordinator_filter() {
+    use fsonos_core::store::{MemStore, Store};
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut store = MemStore::default();
+    for (zone, uri, at) in [
+        ("RINCON_LIV", "same", 10),
+        ("another-group", "other", 15),
+        ("RINCON_LIV", "same", 10),
+    ] {
+        store.record_play(zone, uri, at).unwrap();
+    }
+    let surface = Surface::new(
+        Box::new(Canned { out_args: "", sent: Arc::clone(&sent) }),
+        Box::new(|_| Ok(house())),
+        Policy::default(),
+        Box::new(SystemClock),
+    )
+    .with_action_log(Box::new(store), "history-test");
+    let web = WebPolicy::for_listener("127.0.0.1:0".parse().unwrap(), &[]);
+    let app = fsonos_api::app(&Arc::new(surface), &fsonos_api::Identity::fixed(Client::LoopbackHttp), &web);
+    let api = Api::serve(app, sent, &web);
+    let path = "/history/page?zone=Kitchen&limit=1";
+    let (status, first) = api.get(path);
+    assert_eq!(status, 200);
+    assert_eq!(first["items"][0]["source_uri"], "same");
+    assert_eq!(first["items"][0]["room"], "Living Room");
+    let cursor = first["next_before"].as_str().unwrap();
+    let (status, second) = api.get(&format!("{path}&before={cursor}"));
+    assert_eq!(status, 200);
+    assert_eq!(second["items"], first["items"]);
+    assert!(second["next_before"].is_null());
+    assert!(api.sent.lock().unwrap().is_empty());
 }
 
 #[test]

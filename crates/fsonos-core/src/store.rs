@@ -595,6 +595,18 @@ pub trait Store {
     fn recent_plays(&self, zone: Option<&str>, limit: usize)
     -> Result<Vec<PlayRecord>, StoreError>;
 
+    /// One page in descending insertion order. The cursor is an exclusive
+    /// store row id, independent of its wall-clock timestamp. Kept optional
+    /// for third-party stores implementing only the recent window.
+    fn play_history_page(
+        &self,
+        _zone: Option<&str>,
+        _before: Option<i64>,
+        _limit: usize,
+    ) -> Result<Vec<(i64, PlayRecord)>, StoreError> {
+        Err(StoreError::Backend("this store does not support paged listening history".into()))
+    }
+
     /// How many times `source_uri` is among the last `window` plays in any zone.
     fn recent_play_count(&self, source_uri: &str, window: usize) -> Result<usize, StoreError> {
         Ok(self
@@ -1756,16 +1768,31 @@ impl Store for MemStore {
         zone: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PlayRecord>, StoreError> {
-        let mut plays: Vec<PlayRecord> = self
-            .history
-            .iter()
+        Ok(self
+            .play_history_page(zone, None, limit)?
+            .into_iter()
             .rev()
-            .filter(|p| zone.is_none_or(|z| p.zone == z))
+            .map(|(_, play)| play)
+            .collect())
+    }
+
+    fn play_history_page(
+        &self,
+        zone: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, PlayRecord)>, StoreError> {
+        let end = before.map_or(self.history.len(), |id| {
+            usize::try_from(id.saturating_sub(1).max(0)).unwrap_or(usize::MAX).min(self.history.len())
+        });
+        Ok(self.history[..end]
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, play)| zone.is_none_or(|room| room == play.zone))
             .take(limit)
-            .cloned()
-            .collect();
-        plays.reverse();
-        Ok(plays)
+            .map(|(index, play)| (i64::try_from(index + 1).expect("Vec index fits i64"), play.clone()))
+            .collect())
     }
 
     fn name_play(&mut self, name: &PlayName, _at: i64) -> Result<(), StoreError> {

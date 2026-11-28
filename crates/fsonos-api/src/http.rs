@@ -39,6 +39,7 @@
 //! | `GET /library/browse` | | the synced library's tracks, albums or playlists, with no Spotify or speaker request |
 //! | `GET /library/playlist?playlist_uri=<uri>` | | a synced playlist's tracks in order, and how much of it is cached, with no Spotify or speaker request |
 //! | `GET /history?zone=<room>&limit=<n>` | | `[PlayDto]`: what played, newest first |
+//! | `GET /history/page?limit=<n>&before=<cursor>` | | a page of recorded plays with its next cursor |
 //! | `GET /doctor` | | the doctor report (`schema`, `exit_code`, `counts`, `checks`) |
 //! | `GET /diagnostics/warnings` | | the daemon's own warnings: storming kinds and every kind this day with per-hour counts ([`crate::WarningsHealth`]) |
 //! | `GET /actions?client=&since=&limit=` | | `[ActionDto]`, newest first |
@@ -543,6 +544,16 @@ fn house(cx: &Ctx<'_>) -> Vec<RouteEntry> {
         .query_schema::<HistoryQuery>(false)
         .response_schema::<Vec<PlayDto>>(200, "The recorded plays"),
         cx.route(
+            &Op::get("/history/page", "listening_history_page", LOG, "Browse older recorded plays"),
+            |s, c, req| {
+                answer(history_page_query(req).and_then(|q| {
+                    s.history_page(c, q.zone.as_deref(), q.before, q.limit.unwrap_or(20))
+                }))
+            },
+        )
+        .query_schema::<HistoryPageQuery>(false)
+        .response_schema::<crate::reads::PlayPageDto>(200, "Recorded plays and an exclusive continuation"),
+        cx.route(
             &Op::get(
                 "/favorites",
                 "list_favorites",
@@ -1029,6 +1040,23 @@ fn history_query(req: &Request) -> Result<HistoryQuery, Failure> {
         zone: query_param(req, "zone")?,
         limit,
     })
+}
+
+#[derive(JsonSchema)]
+struct HistoryPageQuery {
+    zone: Option<String>,
+    limit: Option<usize>,
+    /// Exclusive recording id from the preceding page.
+    before: Option<i64>,
+}
+
+fn history_page_query(req: &Request) -> Result<HistoryPageQuery, Failure> {
+    let window = history_query(req)?;
+    let before = query_param(req, "before")?
+        .map(|value| value.parse::<i64>().ok().filter(|id| *id > 0)
+            .ok_or_else(|| Failure::invalid("before must be a positive history cursor")))
+        .transpose()?;
+    Ok(HistoryPageQuery { zone: window.zone, limit: window.limit, before })
 }
 
 /// `GET /zones/{room}/queue?offset=<n>&limit=<n>`.

@@ -1473,6 +1473,47 @@ impl Surface {
         zone: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PlayDto>, Failure> {
+        let (households, key) = self.history_scope(client, zone)?;
+        let mut plays = self
+            .with_store(|s| s.recent_plays(key.as_deref(), limit))?
+            .unwrap_or_default();
+        plays.reverse();
+        self.describe_plays(&households, plays)
+    }
+
+    /// A newest-first page of recorded listens, continuing before a previous row id.
+    pub fn history_page(
+        &self,
+        client: &Client,
+        zone: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<crate::reads::PlayPageDto, Failure> {
+        let (households, key) = self.history_scope(client, zone)?;
+        if !(1..=500).contains(&limit) || before.is_some_and(|id| id <= 0) {
+            return Err(Failure::invalid("history needs a positive cursor and a limit of 1 to 500"));
+        }
+        let mut rows = self
+            .with_store(|s| s.play_history_page(key.as_deref(), before, limit + 1))?
+            .unwrap_or_default();
+        let next_before = if rows.len() > limit {
+            rows.truncate(limit);
+            rows.last().map(|(id, _)| id.to_string())
+        } else {
+            None
+        };
+        let plays = rows.into_iter().map(|(_, play)| play).collect();
+        Ok(crate::reads::PlayPageDto {
+            items: self.describe_plays(&households, plays)?,
+            next_before,
+        })
+    }
+
+    fn history_scope(
+        &self,
+        client: &Client,
+        zone: Option<&str>,
+    ) -> Result<(Vec<HouseholdState>, Option<String>), Failure> {
         self.guard(client).authorize("recent_plays", true)?;
         let households = match zone {
             Some(_) => self.households()?,
@@ -1487,22 +1528,26 @@ impl Surface {
             })
             .transpose()
             .map_err(|f| self.explain(f))?;
-        let plays = self
-            .with_store(|s| s.recent_plays(key.as_deref(), limit))?
-            .unwrap_or_default();
+        Ok((households, key))
+    }
+
+    fn describe_plays(
+        &self,
+        households: &[HouseholdState],
+        plays: Vec<fsonos_core::store::PlayRecord>,
+    ) -> Result<Vec<PlayDto>, Failure> {
         let names = self
             .with_store(|s| crate::reads::play_names(&*s, &plays))?
             .unwrap_or_default();
         Ok(plays
-            .iter()
-            .rev()
+            .into_iter()
             .map(|p| {
                 let (title, artist) = names.get(&p.source_uri).cloned().unwrap_or_default();
                 PlayDto {
-                    room: control::locate(&households, &PlayerId(p.zone.clone()))
+                    room: control::locate(households, &PlayerId(p.zone))
                         .ok()
                         .map(|player| player.room_name.clone()),
-                    source_uri: p.source_uri.clone(),
+                    source_uri: p.source_uri,
                     title,
                     artist,
                     played_at: p.played_at,

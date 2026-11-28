@@ -101,6 +101,33 @@ fn play_history(s: &mut dyn Store) {
     assert_eq!(s.recent_play_count("spotify:track:2", 3).unwrap(), 0);
 }
 
+#[test]
+fn history_pages_keep_insert_order_and_duplicate_occurrences_across_new_writes() {
+    let mut stores: Vec<Box<dyn Store>> = vec![
+        Box::new(MemStore::default()),
+        Box::new(SqliteStore::open_in_memory().unwrap()),
+    ];
+    for store in &mut stores {
+        for (zone, at) in [("Den", 9), ("Hall", 11), ("Den", 7), ("Den", 7)] {
+            store.record_play(zone, "duplicate", at).unwrap();
+        }
+        let first = store.play_history_page(Some("Den"), None, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].1, first[1].1);
+        assert!(first[0].0 > first[1].0);
+        store.record_play("Den", "newer", 1).unwrap();
+        let before = Some(first[1].0);
+        let older = store.play_history_page(None, before, 2).unwrap();
+        assert_eq!(older.len(), 2);
+        assert_eq!((older[0].1.played_at, older[1].1.played_at), (11, 9));
+        assert_eq!(
+            store.play_history_page(Some("Den"), before, 2).unwrap(),
+            [older[1].clone()]
+        );
+        assert!(store.play_history_page(None, Some(older[1].0), 2).unwrap().is_empty());
+    }
+}
+
 fn inventory_cache(s: &mut dyn Store) {
     let a = player(
         "RINCON_A",
@@ -918,7 +945,7 @@ fn sqlite_in_memory_conforms() {
         s.schema_versions().unwrap(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25
+            25, 26
         ]
     );
     s.close().unwrap();
@@ -1051,7 +1078,7 @@ fn sqlite_file_survives_close_and_reopen() {
         s.schema_versions().unwrap(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25
+            25, 26
         ]
     );
     assert_eq!(

@@ -209,6 +209,14 @@ impl From<&Hit> for HitDto {
     }
 }
 
+/// A bounded newest-first history page. The exclusive continuation is text so
+/// browsers preserve database ids above the JavaScript safe integer limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlayPageDto {
+    pub items: Vec<PlayDto>,
+    pub next_before: Option<String>,
+}
+
 /// One recorded play: `recent_plays` and `GET /history`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlayDto {

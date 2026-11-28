@@ -285,6 +285,15 @@ const MIGRATIONS: &[Migration] = &[
         CREATE TABLE spotify_unavailable_tracks (source_uri TEXT PRIMARY KEY);
     ",
     },
+    Migration {
+        version: 26,
+        name: "listening history cursors survive pruning and restarts",
+        sql: "
+        CREATE TABLE play_history_clock (singleton INTEGER PRIMARY KEY, last_id INTEGER NOT NULL);
+        INSERT INTO play_history_clock (singleton, last_id)
+            SELECT 1, COALESCE(MAX(id), 0) FROM play_history;
+    ",
+    },
 ];
 
 /// How `spotify_library.genres` and `artist_genres.genres` join tags.
@@ -594,7 +603,7 @@ impl SqliteStore {
         .inspect(|_| self.wrote())
     }
 
-    /// Serialize a folded scene-name comparison with its dependent write.
+    /// Serialize a read and its dependent write across connections.
     fn in_immediate_transaction<T>(
         &self,
         mut f: impl FnMut(&AsyncConnection) -> Result<T, FrankenError>,
@@ -1358,10 +1367,30 @@ impl Store for SqliteStore {
         source_uri: &str,
         played_at: i64,
     ) -> Result<(), StoreError> {
-        self.execute(
-            "INSERT INTO play_history (zone, source_uri, played_at) VALUES (?1, ?2, ?3)",
-            &[zone.into(), source_uri.into(), played_at.into()],
-        )?;
+        // Retention can remove the largest row id after a clock change. Keep
+        // spent ids across prune/reopen and serialize writers across handles.
+        self.in_immediate_transaction(|c| {
+            // Include the live maximum if an older writer has also used the database.
+            let rows = c.query_sync(
+                "SELECT MAX(last_id, COALESCE((SELECT MAX(id) FROM play_history), 0)) \
+                 FROM play_history_clock WHERE singleton = 1",
+            )?;
+            let id = rows
+                .first()
+                .and_then(|row| row.get(0))
+                .and_then(SqliteValue::as_integer)
+                .and_then(|last| last.checked_add(1))
+                .ok_or_else(|| FrankenError::Internal("history cursor missing or exhausted".into()))?;
+            c.execute_with_params_sync(
+                "INSERT INTO play_history (id, zone, source_uri, played_at) VALUES (?1, ?2, ?3, ?4)",
+                &[id.into(), zone.into(), source_uri.into(), played_at.into()],
+            )?;
+            c.execute_with_params_sync(
+                "UPDATE play_history_clock SET last_id = ?1 WHERE singleton = 1",
+                &[id.into()],
+            )?;
+            Ok(())
+        })?;
         self.plays = self.plays.wrapping_add(1);
         if self.plays.is_multiple_of(PRUNE_EVERY)
             && let Err(e) = self.prune_listening()
@@ -1376,30 +1405,42 @@ impl Store for SqliteStore {
         zone: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PlayRecord>, StoreError> {
-        let rows = match zone {
-            Some(z) => self.query(
-                "SELECT zone, source_uri, played_at FROM play_history \
-                 WHERE zone = ?1 ORDER BY id DESC LIMIT ?2",
-                &[z.into(), limit_value(limit)],
-            )?,
-            None => self.query(
-                "SELECT zone, source_uri, played_at FROM play_history \
-                 ORDER BY id DESC LIMIT ?1",
-                &[limit_value(limit)],
-            )?,
-        };
-        let mut plays = rows
+        Ok(self
+            .play_history_page(zone, None, limit)?
+            .into_iter()
+            .rev()
+            .map(|(_, play)| play)
+            .collect())
+    }
+
+    fn play_history_page(
+        &self,
+        zone: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, PlayRecord)>, StoreError> {
+        // All predicates apply before LIMIT. The primary key and zone/id index
+        // can seek directly to the next page regardless of the archive depth.
+        let mut sql = String::from("SELECT id, zone, source_uri, played_at FROM play_history");
+        let mut args = Vec::new();
+        if let Some(zone) = zone {
+            sql.push_str(" WHERE zone = ?");
+            args.push(zone.into());
+        }
+        if let Some(before) = before {
+            sql.push_str(if zone.is_some() { " AND id < ?" } else { " WHERE id < ?" });
+            args.push(before.into());
+        }
+        sql.push_str(" ORDER BY id DESC LIMIT ?");
+        args.push(limit_value(limit));
+        self.query(&sql, &args)?
             .iter()
-            .map(|r| {
-                Ok(PlayRecord {
-                    zone: text(r, 0)?,
-                    source_uri: text(r, 1)?,
-                    played_at: int(r, 2)?,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        plays.reverse();
-        Ok(plays)
+            .map(|r| Ok((int(r, 0)?, PlayRecord {
+                zone: text(r, 1)?,
+                source_uri: text(r, 2)?,
+                played_at: int(r, 3)?,
+            })))
+            .collect()
     }
 
     fn name_play(&mut self, name: &PlayName, at: i64) -> Result<(), StoreError> {
@@ -3151,6 +3192,47 @@ mod tests {
     }
 
     #[test]
+    fn history_ids_survive_schema_upgrade_retention_and_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("history-cursor.db");
+        let old = SqliteStore::open_migrated(&file.to_string_lossy(), &MIGRATIONS[..25]).unwrap();
+        let legacy_id = 9_007_199_254_740_997_i64;
+        old.execute(
+            "INSERT INTO play_history (id, zone, source_uri, played_at) VALUES (?1, 'Den', 'kept', 10)",
+            &[legacy_id.into()],
+        )
+        .unwrap();
+        old.close().unwrap();
+
+        let mut store = SqliteStore::open(&file).unwrap();
+        let kept = store.play_history_page(Some("Den"), None, 1).unwrap();
+        assert_eq!(kept[0].0, legacy_id);
+        assert_eq!(kept[0].1.source_uri, "kept");
+        for _ in 0..2 {
+            store.record_play("Den", "expired", -LISTENING_RETENTION_SECS).unwrap();
+        }
+        let cursor = store.play_history_page(None, None, 1).unwrap()[0].0;
+        assert!(cursor > legacy_id);
+        store.close().unwrap();
+
+        // Opening prunes both expired tail rows. Their ids must remain spent
+        // so a later write cannot enter an archive page already in progress.
+        let mut store = SqliteStore::open(&file).unwrap();
+        assert_eq!(store.play_history_page(None, None, 3).unwrap(), kept);
+        store.record_play("Den", "new", 10).unwrap();
+        let latest = store.play_history_page(None, None, 1).unwrap();
+        assert!(latest[0].0 > cursor);
+        assert_eq!(store.play_history_page(Some("Den"), Some(cursor), 2).unwrap(), kept);
+
+        store.execute(
+            "UPDATE play_history_clock SET last_id = ?1 WHERE singleton = 1",
+            &[i64::MAX.into()],
+        ).unwrap();
+        assert!(store.record_play("Den", "overflow", 10).is_err());
+        assert_eq!(store.play_history_page(None, None, 1).unwrap(), latest);
+    }
+
+    #[test]
     fn availability_migration_preserves_the_adopted_library_and_completed_proof() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("availability-upgrade.db");
@@ -3182,7 +3264,7 @@ mod tests {
         old.close().unwrap();
 
         let store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&25));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&26));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(store.library_catalog_revision().unwrap(), clock);
@@ -3230,7 +3312,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&25));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&26));
         assert_eq!(store.library_catalog_revision().unwrap(), Some(0));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(store.playlists().unwrap(), names);
@@ -3458,7 +3540,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&25));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&26));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(
             store.spotify_followed_directory(&owner).unwrap().as_deref(),
@@ -3549,7 +3631,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&25));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&26));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(
@@ -3782,7 +3864,7 @@ mod tests {
         legacy.close().unwrap();
 
         let mut store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&25));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&26));
         let mut entry = store.library().unwrap().pop().unwrap();
         assert_eq!(entry.artist_id, None, "a name does not prove an artist ID");
         assert_eq!(entry.origin, LibraryOrigin::Both);
@@ -3823,7 +3905,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25
+                24, 25, 26
             ]
         );
         let lib = store.library().unwrap();
@@ -3867,7 +3949,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25
+                24, 25, 26
             ]
         );
         let lib = store.library().unwrap();
@@ -3927,7 +4009,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25
+                24, 25, 26
             ]
         );
         let lib = store.library().unwrap();

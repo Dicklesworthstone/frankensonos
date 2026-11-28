@@ -94,6 +94,15 @@ impl Store for SharedStore<'_> {
         self.lock().recent_plays(zone, limit)
     }
 
+    fn play_history_page(
+        &self,
+        zone: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(i64, PlayRecord)>, StoreError> {
+        self.lock().play_history_page(zone, before, limit)
+    }
+
     fn recent_play_count(&self, source_uri: &str, window: usize) -> Result<usize, StoreError> {
         self.lock().recent_play_count(source_uri, window)
     }
