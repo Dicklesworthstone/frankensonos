@@ -58,7 +58,7 @@ struct SonosPlaylistAudience: Decodable, Equatable, Sendable {
                   }),
                   Set(group.members.map(\.room)) == Set(zone.members),
                   group.members.count == zone.members.count else {
-                throw ContractError.invalid("Choose destination groups within the saved playlist's original household.")
+                throw ContractError.invalid("Choose destination groups within the original source household.")
             }
             for room in group.members {
                 let id = RoomID(household: room.household, room: room.room)
@@ -114,13 +114,18 @@ struct SonosPlaylistTargetObservation: Sendable {
         guard let target = selection.target else {
             throw ContractError.invalid("Choose the destination before reviewing selected tracks.")
         }
+        return try await read(client, source: selection.zone, target: target, expected: selection.audience, zones: zones)
+    }
+
+    static func read(_ client: DaemonClient, source: Zone, target: String,
+                     expected: SonosPlaylistAudience?, zones: [Zone]) async throws -> Self {
         try Task.checkCancellation()
         let audience = try await client.get(SonosPlaylistAudience.self, ["rooms", "resolve"], query: [
             URLQueryItem(name: "target", value: target)
         ])
         try Task.checkCancellation()
-        let targets = try audience.zones(for: selection.zone, target: target, in: zones)
-        if let expected = selection.audience, !expected.matches(audience) {
+        let targets = try audience.zones(for: source, target: target, in: zones)
+        if let expected, !expected.matches(audience) {
             throw ContractError.invalid("The reviewed destination audience changed. Choose its current groups again.")
         }
         var destinations: [Destination] = []
@@ -136,6 +141,10 @@ struct SonosPlaylistTargetObservation: Sendable {
     }
 
     func validate(_ current: Self, selection: SonosPlaylistTracksSelection) throws {
+        try validate(current, command: .sonosPlaylistTracks(selection), action: selection.action)
+    }
+
+    func validate(_ current: Self, command: NativeCommand, action: SonosPlaylistAction) throws {
         guard audience.matches(current.audience), destinations.count == current.destinations.count else {
             throw ContractError.invalid("The reviewed destination audience changed. Nothing was sent.")
         }
@@ -143,8 +152,8 @@ struct SonosPlaylistTargetObservation: Sendable {
             guard let after = current.destinations.first(where: { before.zone.sameGroup(as: $0.zone) }) else {
                 throw ContractError.invalid("A destination group changed. Review all destinations again.")
             }
-            try before.queue.validate(after.queue, command: .sonosPlaylistTracks(selection))
-            if selection.action != .append, !before.state.samePlayback(as: after.state) {
+            try before.queue.validate(after.queue, command: command)
+            if action != .append, !before.state.samePlayback(as: after.state) {
                 throw ContractError.invalid("Playback changed in \(before.zone.id.address). Review the selected tracks again.")
             }
         }
@@ -157,5 +166,13 @@ struct SonosPlaylistTargetObservation: Sendable {
         try Task.checkCancellation()
         let current = try await Self.read(client, selection: selection, zones: zones)
         try validate(current, selection: selection)
+    }
+
+    func confirm(_ client: DaemonClient, selection: QueueCopySelection) async throws {
+        let zones = try await client.zones()
+        try Task.checkCancellation()
+        let current = try await Self.read(client, source: selection.zone, target: selection.target,
+                                         expected: selection.audience, zones: zones)
+        try validate(current, command: .queueSelection(selection), action: selection.action)
     }
 }

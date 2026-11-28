@@ -51,7 +51,9 @@ private enum MusicLibraryMode: String, CaseIterable {
                     else if catalogVisible { bridge.catalog.refresh() }
                     else if model.panel == .sonosPlaylists { model.refreshSonosPlaylists() }
                     else {
-                        if model.panel == .queue { bridge.queueSearch.invalidate(); queueSelectionRefreshID = UUID() }
+                        if model.panel == .queue {
+                            bridge.queueSearch.invalidate(); queueSelectionRefreshID = UUID(); model.closeQueueCopy()
+                        }
                         model.refreshPanel()
                     }
                 } label: {
@@ -88,6 +90,7 @@ private enum MusicLibraryMode: String, CaseIterable {
     @ViewBuilder private var queuePanel: some View {
         QueueSearchPanel(bridge: bridge).disabled(selectingQueueBlock)
         QueueBlocksPanel(bridge: bridge, selecting: $selectingQueueBlock, refreshID: queueSelectionRefreshID)
+        QueueCopyPanel(bridge: bridge).disabled(selectingQueueBlock)
         if let page = model.queue {
             Button("Save queue as playlist", systemImage: "text.badge.plus") { model.openPlaylistSave() }
                 .buttonStyle(.bordered).disabled(!ready || page.total == 0 || selectingQueueBlock)
@@ -131,6 +134,7 @@ private enum MusicLibraryMode: String, CaseIterable {
     private func queueRow(_ item: QueueItem, page: QueuePage) -> some View {
         let current = page.playing == item.position
         let editable = ready && item.playable && page.revision?.isEmpty == false
+        let sourceZone = model.selectedZone
         return HStack(spacing: 12) {
             Group {
                 if current {
@@ -153,6 +157,10 @@ private enum MusicLibraryMode: String, CaseIterable {
                 Button("Play now", systemImage: "play") {
                     if let revision = page.revision { model.prepare(.queuePlay(item, revision: revision)) }
                 }
+                Button("Copy to rooms…", systemImage: "doc.on.doc") {
+                    guard let sourceZone else { return }
+                    model.addQueueCopy(item, from: page, in: sourceZone)
+                }.disabled(!QueueCopyDraft.canSelect(item) || model.queueCopy.choices.count >= QueueCopyDraft.maximumCount)
                 queueMoveMenu(item, page: page)
                 Button("Remove from queue", systemImage: "minus.circle", role: .destructive) {
                     if let revision = page.revision { model.prepare(.queueRemove(item, revision: revision)) }
@@ -667,6 +675,91 @@ private enum MusicLibraryMode: String, CaseIterable {
 }
 
 /// Selection shares the visible queue's reads; it owns no transport or timer.
+@MainActor private struct QueueCopyPanel: View {
+    @ObservedObject var bridge: RemoteBridge
+    private var remote: RemoteModel { bridge.model }
+    private var ready: Bool {
+        remote.canPrepare && remote.panel == .queue && !remote.panelLoading && remote.house?.isConnected == true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let zone = remote.queueCopy.zone, !remote.queueCopy.isEmpty {
+                draft(remote.queueCopy, in: zone)
+            } else {
+                Label("Copy queue tracks to rooms", systemImage: "doc.on.doc").font(.headline)
+                Text("Choose Copy to rooms… in a queue entry’s menu or a search result. Build an ordered selection of up to ten entries across pages, including repeats.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.remoteCard()
+            .onDisappear { remote.closeQueueCopy() }
+    }
+
+    private func draft(_ selection: QueueCopyDraft, in zone: Zone) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Copy selection · \(selection.choices.count)/\(QueueCopyDraft.maximumCount)").font(.headline)
+                Spacer()
+                Button("Clear") { remote.closeQueueCopy() }.disabled(!ready)
+            }
+            Text("Source queue: \(zone.title) · \(zone.household)").font(.subheadline)
+            ForEach(Array(selection.choices.enumerated()), id: \.element.id) { index, choice in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(index + 1). \(choice.item.title.isEmpty ? "Untitled entry" : choice.item.title)")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Source position \(choice.item.position)").font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        Button {
+                            remote.changeQueueCopy(choice.id, selection: selection.id, move: -1)
+                        } label: { Image(systemName: "arrow.up").frame(width: 32, height: 32) }
+                            .disabled(index == 0 || !ready).accessibilityLabel("Move copied entry \(index + 1) earlier")
+                        Button {
+                            remote.changeQueueCopy(choice.id, selection: selection.id, move: 1)
+                        } label: { Image(systemName: "arrow.down").frame(width: 32, height: 32) }
+                            .disabled(index + 1 == selection.choices.count || !ready).accessibilityLabel("Move copied entry \(index + 1) later")
+                        Button("Repeat", systemImage: "plus.circle") {
+                            remote.changeQueueCopy(choice.id, selection: selection.id, repeatEntry: true)
+                        }.disabled(!ready || selection.choices.count >= QueueCopyDraft.maximumCount)
+                        Spacer()
+                        Button("Remove", systemImage: "minus.circle") {
+                            remote.changeQueueCopy(choice.id, selection: selection.id)
+                        }.disabled(!ready)
+                    }.buttonStyle(.bordered)
+                }
+            }
+            TextField("Source group, room, or saved alias", text: Binding(
+                get: { remote.queueCopy.target },
+                set: { remote.changeQueueCopyDestination($0, selection: selection.id) }
+            )).textFieldStyle(.roundedBorder).disabled(!ready)
+                .accessibilityLabel("Copy destination room or room set")
+            Menu {
+                Button("Source group · \(zone.title)") {
+                    remote.changeQueueCopyDestination("", selection: selection.id)
+                }
+                Button("Every group in \(zone.household)") {
+                    remote.changeQueueCopyDestination("all@\(zone.household)", selection: selection.id)
+                }
+                ForEach((remote.house?.snapshot?.zones ?? []).filter { $0.household == zone.household }) { destination in
+                    Button("\(destination.title) · \(destination.household)") {
+                        remote.changeQueueCopyDestination(destination.id.address, selection: selection.id)
+                    }
+                }
+            } label: { Label("Choose destination groups", systemImage: "speaker.wave.2") }
+                .buttonStyle(.bordered).disabled(!ready)
+            Text("Choose groups in this household, or type a saved alias. Copying leaves the source queue and its playback alone unless its group is included.")
+                .font(.caption).foregroundStyle(.secondary)
+            Menu {
+                ForEach(SonosPlaylistAction.allCases, id: \.self) { action in
+                    Button(action.title) { remote.prepareQueueCopy(action, selection: selection.id, in: zone) }
+                }
+            } label: { Label("Review queue copy", systemImage: "doc.on.doc").frame(minHeight: 32) }
+                .buttonStyle(.borderedProminent).disabled(!ready || remote.panelProblem != nil)
+            Text("Play now replaces each destination queue in this order. Queue next and Add to end do not start or resume playback. Review shows every destination before one copy command is sent.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 @MainActor private struct QueueBlocksPanel: View {
     @ObservedObject var bridge: RemoteBridge
     @Binding var selecting: Bool
@@ -926,6 +1019,21 @@ private enum MusicLibraryMode: String, CaseIterable {
                 }.buttonStyle(.bordered)
                     .disabled(!visible || !search.isCurrent || search.loading || !remote.canPrepare)
                     .accessibilityHint("Reviews this exact queue position and revision before playback. It does not add a duplicate track.")
+                Button("Copy to rooms…", systemImage: "doc.on.doc") {
+                    guard visible, remote.canPrepare else { return }
+                    do {
+                        let selected = try search.selection(item, from: observation.id)
+                        guard remote.selectedZone?.sameGroup(as: selected.zone) == true else {
+                            throw ContractError.invalid("The selected group changed. Search its queue again.")
+                        }
+                        selectionProblem = nil
+                        remote.addQueueCopy(selected)
+                    } catch { selectionProblem = error.localizedDescription }
+                }.buttonStyle(.bordered)
+                    .disabled(!visible || !search.isCurrent || search.loading || !remote.canPrepare
+                        || remote.panelLoading || !QueueCopyDraft.canSelect(item)
+                        || remote.queueCopy.choices.count >= QueueCopyDraft.maximumCount)
+                    .accessibilityHint("Adds this exact occurrence to the ordered copy selection without changing playback.")
             } else {
                 Text("No usable renderer identity; this occurrence is informational only.")
                     .font(.caption).foregroundStyle(.secondary)

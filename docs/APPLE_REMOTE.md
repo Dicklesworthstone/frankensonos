@@ -204,6 +204,24 @@ playback policy, volume caps and undo behavior. Changed inputs or groups need a
 new review; cancelled reads, household changes and uncertain replies cannot
 revive or replay a command. See [Native line-in](LINE_IN.md).
 
+The custom scene composer also offers **Physical line-in** for a declared group.
+Choose its leading room, read that household's inputs, and select the exact jack.
+**Play** starts it when the scene is recalled; **Prepare silently** selects it
+without starting playback. The saved scene retains the physical player and
+household, so later room or input label changes cannot redirect it. The input
+and destination are rechecked during review and before the single scene save.
+The same saved definition can be used in routines; recall probes input readiness
+before regrouping or changing sound. Saving the definition leaves playback alone.
+
+**Up next → Copy to rooms…** builds an ordered selection from live queue pages or
+search results. Keep up to ten occurrences, including deliberate repeats, then
+choose a destination room, saved alias or every group in the source household.
+The review shows each destination's current playback and queue before **Play now**,
+**Queue next** or **Add to end of queue**. The source is checked independently,
+including when excluded from the destinations. Partial and uncertain outcomes
+remain attached to the original groups. See [Copy queue selections](QUEUE_SELECTION.md)
+for source revisions, destination checks and queue behavior.
+
 Source insertions also retain a bounded destination queue observation during
 review and compare it again before confirmation: revision, entry count and the
 first entry's exact URI. Queue-next and artist/show queue replacement additionally

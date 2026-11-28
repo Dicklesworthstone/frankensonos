@@ -21,6 +21,7 @@ public enum SceneName {
 public enum SceneSourceKind: String, CaseIterable, Hashable, Sendable {
     case keep, favorite, uri, dj
     case nativeTracks = "sonos_playlist_tracks"
+    case lineIn = "line_in"
 }
 public enum ScenePlayback: String, CaseIterable, Sendable { case unchanged, playing, paused }
 
@@ -33,6 +34,7 @@ public struct SceneGroupDraft: Equatable, Sendable, Identifiable {
     public var playback: ScenePlayback = .unchanged
     /// Retained browse evidence, never metadata supplied to a renderer.
     public var nativeSelection: SonosPlaylistTracksSelection?
+    public var lineInSelection: Scene.LineInReference?
     public init() {}
 }
 
@@ -63,6 +65,11 @@ public struct SceneDraft: Equatable, Sendable {
                 }
                 source = try selection.sceneSource()
                 selections[index] = selection
+            } else if group.source == .lineIn {
+                guard let input = group.lineInSelection, input.player == value else {
+                    throw ContractError.invalid("Choose a physical input from the leading room’s household.")
+                }
+                source = .init(kind: "line_in", name: input.player, uri: nil, mood: nil, lineIn: input)
             } else {
                 source = Scene.Source(kind: group.source.rawValue,
                     name: group.source == .favorite ? value : nil,
@@ -140,6 +147,9 @@ public struct SceneDefinition: Codable, Equatable, Sendable {
             guard group.source.kind == "dj" || group.source.direction == nil else {
                 throw ContractError.invalid("A saved DJ direction belongs only to a DJ source.")
             }
+            guard group.source.kind == "line_in" || group.source.lineIn == nil else {
+                throw ContractError.invalid("A physical input belongs only to a line-in source.")
+            }
             let coordinator = try room(group.coordinator)
             for address in [group.coordinator] + group.members {
                 let member = try room(address)
@@ -158,6 +168,12 @@ public struct SceneDefinition: Codable, Equatable, Sendable {
                       zones.contains(where: { selection.zone.sameGroup(as: $0) }),
                       try selection.sceneSource() == group.source else {
                     throw ContractError.invalid("Choose the native selection again from its original household. Its saved display cannot be copied into an authored scene.")
+                }
+                source = group.source
+            case "line_in":
+                try group.source.validateLineIn()
+                guard let input = group.source.lineIn, input.household.utf8.elementsEqual(coordinator.household.utf8) else {
+                    throw ContractError.invalid("A line-in scene must retain the input’s original household. Choose an input there.")
                 }
                 source = group.source
             case "keep": source = .init(kind: "keep", name: nil, uri: nil, mood: nil)
@@ -305,6 +321,13 @@ public struct SceneSourceChoices: Sendable {
     public let source: SceneSourceKind
     public let favorites: [Favorite]
     public let moods: [MoodCatalog.Mood]
+    public let lineIn: LineInCatalog?
+
+    public init(groupID: UUID, coordinator: RoomID, source: SceneSourceKind, favorites: [Favorite],
+                moods: [MoodCatalog.Mood], lineIn: LineInCatalog? = nil) {
+        self.groupID = groupID; self.coordinator = coordinator; self.source = source
+        self.favorites = favorites; self.moods = moods; self.lineIn = lineIn
+    }
 
     public var usableFavorites: [Favorite] {
         let counts = Dictionary(favorites.map { (SceneName.key($0.title), 1) }, uniquingKeysWith: +)
@@ -375,6 +398,14 @@ struct SceneMutationObservation: Sendable {
                 }
                 favorites[group.coordinator] = favorite
                 preview = .init(kind: "favorite", name: favorite.title, uri: nil, mood: nil)
+            } else if group.source.kind == "line_in" {
+                guard let input = group.source.lineIn else { throw ClientError.unreadable }
+                let catalog = try await client.sceneLineInSources(coordinator: group.coordinator)
+                let matches = catalog.sources.filter { $0.player.utf8.elementsEqual(input.player.utf8) }
+                guard matches.count == 1, let selected = matches.first,
+                      try Scene.LineInReference(source: selected, household: input.household) == input else {
+                    throw ContractError.invalid("The physical input changed or became unavailable. Refresh inputs and select it again.")
+                }
             } else if group.source.kind == "dj", let name = group.source.mood {
                 let values = try await client.sceneMoods(coordinator: group.coordinator)
                 let matches = values.filter { SceneName.key($0.name) == SceneName.key(name) }

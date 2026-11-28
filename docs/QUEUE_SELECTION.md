@@ -135,3 +135,40 @@ Run `node --test scripts/test-native-queue-copy.cjs scripts/test-queue-copy-pane
 for production-model, loopback HTTP and modeled-DOM coverage. The panel tests
 drive both actual queue handoff buttons, ordered draft controls, destination
 review, the dashboard mutation lane and navigation during reads or writes.
+
+## Native iPhone and Mac app
+
+In **Up next**, choose **Copy to rooms…** from an entry's menu or a queue search
+result. The **Copy selection** keeps up to ten exact occurrences across queue
+pages and search results. Move entries earlier or later, repeat them, or remove
+them from the copy order. These draft controls do not rearrange the source queue.
+The consecutive block-move editor remains a separate action.
+
+Choose a destination group, type a saved room alias, or select every group in
+the source household. An empty destination uses the source group. **Review
+queue copy** offers **Play now**, **Queue next**, and **Add to end of queue**.
+The shared native review shows each destination's playback and queue before
+confirmation. Playback elsewhere preserves the original queue and source
+playback; including the source lets the daemon process that group last.
+
+The native command reads every unique selected position at the original queue
+revision and total, compares the exact resource and displayed metadata, and
+retains the source's physical audience separately from the destination audience.
+Both audiences and all destination observations are checked again before one
+POST /queue/selection. Only positions and revision proofs are submitted;
+native playback metadata is resolved by the daemon. A single destination also
+carries its queue revision.
+
+Changing rooms, leaving the queue, suspending, refreshing explicitly, or a
+connection/queue invalidation retires the unsent selection. An already sent
+operation retains its result under the original source and destinations.
+Partial replies, failed HTTP playback batches, missing acknowledgements, and
+malformed receipts are not retried; per-group results remain available for
+inspection.
+
+QueueCopyTests covers cross-page and search selections, repeats, both
+households, all three actions, independent source and destination changes,
+slow reads, cancellation, single-use confirmation, attributed partial/error
+responses, and native model navigation during reads or writes:
+
+    swift test --package-path apps/apple --filter QueueCopy

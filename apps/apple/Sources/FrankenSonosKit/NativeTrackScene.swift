@@ -60,6 +60,12 @@ extension SceneDefinition {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         var fields = try JSONDecoder().decode([JSONValue].self, from: encoder.encode(groups))
+        for (index, saved) in groups.enumerated() where saved.source.kind == "line_in" {
+            try saved.source.validateLineIn()
+            guard case .object(var group) = fields[index], let player = saved.source.name else { throw ClientError.unreadable }
+            group["source"] = .object(["kind": .string("line_in"), "name": .string(player)])
+            fields[index] = .object(group)
+        }
         for (index, selection) in nativeSelections {
             guard fields.indices.contains(index), case .object(var group) = fields[index],
                   try selection.sceneSource() == groups[index].source else {

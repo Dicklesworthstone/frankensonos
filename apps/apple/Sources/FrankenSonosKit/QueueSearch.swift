@@ -96,6 +96,7 @@ public struct QueueSearchSelection: Sendable {
     public let zone: Zone
     public let item: QueueItem
     public let revision: String
+    public let total: UInt32
     public var command: NativeCommand { .queuePlay(item, revision: revision) }
 }
 
@@ -200,7 +201,8 @@ public struct QueueSearchSelection: Sendable {
               !uri.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             throw ContractError.invalid("This search result is stale or has no usable queue identity. Search again.")
         }
-        return QueueSearchSelection(zone: observed.request.zone, item: item, revision: observed.page.revision)
+        return QueueSearchSelection(zone: observed.request.zone, item: item, revision: observed.page.revision,
+                                    total: observed.page.total)
     }
 
     deinit { task?.cancel() }

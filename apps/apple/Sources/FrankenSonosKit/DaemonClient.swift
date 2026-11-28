@@ -248,9 +248,14 @@ public struct DaemonClient: Sendable {
         try Task.checkCancellation()
         do {
             let reply = try await transport.send(request)
-            if !(200..<300).contains(reply.status), case .sonosPlaylistTracks(let selection) = command,
-               let failure = try selection.failure(reply.data) {
-                throw failure
+            if !(200..<300).contains(reply.status) {
+                switch command {
+                case .sonosPlaylistTracks(let selection):
+                    if let failure = try selection.failure(reply.data) { throw failure }
+                case .queueSelection(let selection):
+                    if let failure = try selection.failure(reply.data) { throw failure }
+                default: break
+                }
             }
             try Self.check(reply)
             return try command.receipt(reply.data, in: zone)

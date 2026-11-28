@@ -91,7 +91,7 @@ actor SettingsIntegrationTransport: DaemonTransport {
             let scene = Scene(name: name, saved: 1,
                 groups: [.init(coordinator: "Studio@TEST-A", members: ["Kitchen@TEST-A"],
                                source: .init(kind: "keep", name: nil, uri: nil, mood: nil), playing: nil)],
-                volumes: ["Studio@TEST-A": 20], mutes: [:])
+                volumes: ["Studio@TEST-A": 20], mutes: [:], revision: "scene-v1:settings-capture")
             scenes.append(scene); applied += 1
             response = try json(scene)
         } else { throw ContractError.invalid("Unexpected settings request method") }

@@ -35,6 +35,7 @@ public struct RemoteResult: Identifiable, Sendable {
     public private(set) var panel: Panel = .queue { willSet { onChange?() } }
     public private(set) var queue: QueuePage? { willSet { onChange?() } }
     public private(set) var queueOffset: UInt32 = 0 { willSet { onChange?() } }
+    public private(set) var queueCopy = QueueCopyDraft() { willSet { onChange?() } }
     public private(set) var favorites: [Favorite] = [] { willSet { onChange?() } }
     public private(set) var sonosPlaylists: [SonosPlaylist] = [] { willSet { onChange?() } }
     public private(set) var sonosPlaylistContents: SonosPlaylistContents? { willSet { onChange?() } }
@@ -235,6 +236,7 @@ public struct RemoteResult: Identifiable, Sendable {
 
     public func show(_ panel: Panel) {
         guard self.panel != panel else { return }
+        if self.panel == .queue { closeQueueCopy() }
         playlistManagement.close()
         favoriteManagement.close()
         if self.panel == .schedules || self.panel == .scenes { cancelReview() }
@@ -262,7 +264,53 @@ public struct RemoteResult: Identifiable, Sendable {
     public func queuePage(offset: UInt32) {
         guard active else { return }
         panel = .queue; queueOffset = offset
-        invalidatePanel(); refreshPanel()
+        invalidatePanel(preservingQueueCopy: true); refreshPanel()
+    }
+
+    public func addQueueCopy(_ item: QueueItem, from page: QueuePage, in expectedZone: Zone) {
+        guard canPrepare && panel == .queue && !panelLoading && house?.isConnected == true,
+              queue == page, let zone = selectedZone, expectedZone.sameGroup(as: zone) else { return }
+        do {
+            try queueCopy.append(item, from: page, in: zone, offset: queueOffset)
+            panelProblem = nil
+        } catch { panelProblem = error.localizedDescription }
+    }
+
+    public func addQueueCopy(_ selected: QueueSearchSelection) {
+        guard canPrepare && panel == .queue && !panelLoading && house?.isConnected == true,
+              selectedZone?.sameGroup(as: selected.zone) == true else { return }
+        do { try queueCopy.append(selected); panelProblem = nil }
+        catch { panelProblem = error.localizedDescription }
+    }
+
+    public func changeQueueCopy(_ choice: UUID, selection: UUID, move: Int? = nil, repeatEntry: Bool = false) {
+        guard canPrepare && panel == .queue && !panelLoading, queueCopy.id == selection else { return }
+        do {
+            if let move { try queueCopy.move(choice, by: move) }
+            else if repeatEntry { try queueCopy.repeatChoice(choice) }
+            else { try queueCopy.remove(choice) }
+            panelProblem = nil
+        } catch { panelProblem = error.localizedDescription }
+    }
+
+    public func changeQueueCopyDestination(_ value: String, selection: UUID) {
+        guard canPrepare && panel == .queue && !panelLoading, queueCopy.id == selection else { return }
+        queueCopy.setDestination(value); panelProblem = nil
+    }
+
+    public func closeQueueCopy() {
+        queueCopy.clear()
+        if actionPhase != .confirming, let command = review?.command ?? preparingCommand,
+           case .queueSelection = command { cancelReview() }
+    }
+
+    public func prepareQueueCopy(_ action: SonosPlaylistAction, selection: UUID, in expectedZone: Zone) {
+        guard canPrepare && panel == .queue && !panelLoading && panelProblem == nil,
+              house?.isConnected == true, queueCopy.id == selection,
+              let zone = selectedZone, expectedZone.sameGroup(as: zone),
+              queueCopy.zone?.sameGroup(as: zone) == true else { return }
+        do { prepare(.queueSelection(try QueueCopySelection(queueCopy, action: action)), in: zone) }
+        catch { panelProblem = error.localizedDescription }
     }
 
     /// Browse a native saved queue without selecting it for playback. Navigation
@@ -454,6 +502,7 @@ public struct RemoteResult: Identifiable, Sendable {
         guard active, actionPhase == .idle, let reviewed = review, reviewed.id == id else { return }
         review = nil; actionPhase = .confirming
         if case .sonosPlaylistTracks = reviewed.command { sonosPlaylistTracks.clear() }
+        if case .queueSelection = reviewed.command { queueCopy.clear() }
         let target = RoomID(household: reviewed.zone.household, room: reviewed.command.room ?? reviewed.zone.coordinatorRoom)
         let commands = commands
         actionTask = Task { [weak self] in
@@ -498,6 +547,9 @@ public struct RemoteResult: Identifiable, Sendable {
         let oldZone = selectedZone
         let previous = house
         house = value
+        if value.isConnected != previous?.isConnected || value.panelRevision != (previous?.panelRevision ?? 0) {
+            closeQueueCopy()
+        }
         if !choseInitialRoom, let first = value.snapshot?.zones.first {
             choseInitialRoom = true; selectedRoom = first.id
         }
@@ -566,8 +618,9 @@ public struct RemoteResult: Identifiable, Sendable {
         }
     }
 
-    private func invalidatePanel(preservingSonosTracks: Bool = false) {
+    private func invalidatePanel(preservingSonosTracks: Bool = false, preservingQueueCopy: Bool = false) {
         if !preservingSonosTracks { sonosPlaylistTracks.clear() }
+        if !preservingQueueCopy { queueCopy.clear() }
         panelEpoch &+= 1
         panelTask?.cancel(); panelPending = false; catalogPanelPending = false
         queue = nil; favorites = []; dj = nil; moods = []; hits = []; scenes = []; scenesObservedAt = nil; sleepTimer = nil; sleepObservedAt = nil
@@ -638,7 +691,19 @@ public struct RemoteResult: Identifiable, Sendable {
                     case .schedules(let values, let scenes, let problem):
                         self.schedules = values; self.schedulesObservedAt = Date()
                         self.scheduleScenes = scenes; self.scheduleScenesProblem = problem
-                    case .queue(let value): self.queue = value
+                    case .queue(let value):
+                        self.queue = value
+                        if !self.queueCopy.isEmpty, let zone {
+                            do {
+                                try self.queueCopy.observe(value, in: zone, offset: offset)
+                                if self.queueCopy.isEmpty {
+                                    self.closeQueueCopy()
+                                    self.panelProblem = "The source queue changed. Choose the tracks to copy again."
+                                }
+                            } catch {
+                                self.closeQueueCopy(); self.panelProblem = error.localizedDescription
+                            }
+                        }
                     case .favorites(let value): self.favorites = value
                     case .sonosPlaylists(let value): self.sonosPlaylists = value
                     case .sonosContents(let value):
@@ -656,6 +721,7 @@ public struct RemoteResult: Identifiable, Sendable {
                 if let self, self.active && self.panelEpoch == token && !Task.isCancelled {
                     self.queue = nil; self.favorites = []; self.dj = nil; self.moods = []; self.hits = []; self.scenes = []; self.scenesObservedAt = nil; self.sleepTimer = nil; self.sleepObservedAt = nil
                     self.sonosPlaylists = []; self.sonosPlaylistContents = nil; self.sonosPlaylistTracks.clear()
+                    self.closeQueueCopy()
                     self.lineInCatalog = nil
                     self.schedules = []; self.schedulesObservedAt = nil
                     self.scheduleScenes = []; self.scheduleScenesProblem = nil
@@ -862,7 +928,7 @@ public struct RemoteResult: Identifiable, Sendable {
     public func loadSceneChoices(for id: UUID) {
         guard active && !stopped && panel == .scenes,
               let group = sceneDraft.groups.first(where: { $0.id == id }), group.coordinator != nil,
-              group.source == .favorite || group.source == .dj else {
+              group.source == .favorite || group.source == .dj || group.source == .lineIn else {
             invalidateSceneChoices(); return
         }
         invalidateSceneChoices()
@@ -886,11 +952,12 @@ public struct RemoteResult: Identifiable, Sendable {
             do {
                 let favorites = group.source == .favorite ? try await client.sceneFavorites(coordinator: coordinator.address) : []
                 let moods = group.source == .dj ? try await client.sceneMoods(coordinator: coordinator.address) : []
+                let inputs = group.source == .lineIn ? try await client.sceneLineInSources(coordinator: coordinator.address) : nil
                 try Task.checkCancellation()
                 if let self, self.active && self.sceneChoicesEpoch == token,
                    self.sceneDraft.groups.contains(where: { $0.id == id && $0.coordinator == coordinator && $0.source == group.source }) {
                     self.sceneSourceChoices = SceneSourceChoices(groupID: id, coordinator: coordinator, source: group.source,
-                                                                favorites: favorites, moods: moods)
+                                                                favorites: favorites, moods: moods, lineIn: inputs)
                 }
             } catch {
                 if let self, self.active && self.sceneChoicesEpoch == token && !Task.isCancelled {

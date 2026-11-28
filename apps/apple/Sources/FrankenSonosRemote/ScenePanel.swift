@@ -128,6 +128,11 @@ import FrankenSonosKit
                         } else {
                             Text("Saved playlist identity unavailable. Read the scene again.")
                         }
+                    case "line_in":
+                        if let input = group.source.lineIn {
+                            Text(input.summary).textSelection(.enabled)
+                            Text(input.recallNote).font(.caption).foregroundStyle(.secondary)
+                        }
                     case "uri": Text("Source URI: \(group.source.uri ?? "")").textSelection(.enabled)
                     case "tracks", "sonos_playlist_tracks":
                         if let summary = group.source.tracksSummary {
@@ -149,7 +154,7 @@ import FrankenSonosKit
                     default: Text("Unsupported source: \(group.source.kind)")
                     }
                     Text(group.playing.map { $0 ? "Start / continue playback" :
-                        (["queue", "queue_backup", "sonos_playlist", "sonos_playlist_tracks", "tracks"].contains(group.source.kind) ? "Ready without playback" : "Pause playback")
+                        (["queue", "queue_backup", "sonos_playlist", "sonos_playlist_tracks", "tracks", "line_in"].contains(group.source.kind) ? "Ready without playback" : "Pause playback")
                     } ?? "Leave play/pause state unchanged")
                         .font(.caption).foregroundStyle(.secondary)
                 }

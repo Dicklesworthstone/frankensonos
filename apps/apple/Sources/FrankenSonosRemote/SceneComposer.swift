@@ -95,6 +95,7 @@ import FrankenSonosKit
         case .uri: "Music link"
         case .dj: "DJ"
         case .nativeTracks: "Exact native tracks"
+        case .lineIn: "Physical line-in"
         }
     }
 
@@ -161,7 +162,9 @@ import FrankenSonosKit
                     update { value in
                         value.coordinator = coordinator
                         value.members = value.members.filter { $0.household == coordinator?.household && $0 != coordinator }
-                        value.value = ""
+                        if value.source != .lineIn || value.lineInSelection?.household != coordinator?.household {
+                            value.value = ""; value.lineInSelection = nil
+                        }
                     }
                 })) {
                     Text("Choose room and household").tag(Optional<RoomID>.none)
@@ -190,12 +193,13 @@ import FrankenSonosKit
                 Picker("Music", selection: Binding(get: { self.group?.source ?? .keep }, set: { source in
                     filter = ""
                     update { value in
-                        value.source = source; value.value = ""
+                        value.source = source; value.value = ""; value.lineInSelection = nil
                         if source != .keep && value.playback == .unchanged { value.playback = .playing }
                     }
                 })) {
                     Text("Keep current source").tag(SceneSourceKind.keep)
                     Text("Sonos favorite").tag(SceneSourceKind.favorite)
+                    Text("Physical line-in").tag(SceneSourceKind.lineIn)
                     Text("Music URI or Spotify link").tag(SceneSourceKind.uri)
                     Text("Your DJ").tag(SceneSourceKind.dj)
                     if group.nativeSelection != nil { Text("Selected native playlist tracks").tag(SceneSourceKind.nativeTracks) }
@@ -204,7 +208,7 @@ import FrankenSonosKit
                 Picker("Playback", selection: Binding(get: { self.group?.playback ?? .unchanged }, set: { playback in update { $0.playback = playback } })) {
                     if group.source == .keep { Text("Leave unchanged").tag(ScenePlayback.unchanged) }
                     Text("Play").tag(ScenePlayback.playing)
-                    Text(group.source == .nativeTracks ? "Prepare silently" : "Pause").tag(ScenePlayback.paused)
+                    Text([SceneSourceKind.nativeTracks, .lineIn].contains(group.source) ? "Prepare silently" : "Pause").tag(ScenePlayback.paused)
                 }.pickerStyle(.menu)
                 Button("Remove this group", systemImage: "minus.circle", role: .destructive) {
                     var draft = model.sceneDraft; draft.groups.removeAll { $0.id == id }; model.updateSceneDraft(draft)
@@ -244,7 +248,7 @@ import FrankenSonosKit
                 #endif
             Text("Paste a complete source address. The daemon resolves music; the app does not open the link.")
                 .font(.caption).foregroundStyle(.secondary)
-        case .favorite, .dj:
+        case .favorite, .dj, .lineIn:
             if group.coordinator == nil {
                 Text("Choose a leading room to see its household’s music choices.").font(.callout).foregroundStyle(.secondary)
             } else {
@@ -254,8 +258,55 @@ import FrankenSonosKit
                     Button("Try source choices again") { model.loadSceneChoices(for: id) }.buttonStyle(.bordered)
                 }
                 if group.source == .dj { moodChoices(group) }
+                if group.source == .lineIn { lineInChoices(group) }
                 if group.source == .favorite, let choices = model.sceneSourceChoices, choices.matches(group) { favoriteChoices(group, choices: choices) }
             }
+        }
+    }
+
+    private func lineInChoices(_ group: SceneGroupDraft) -> some View {
+        let choices = model.sceneSourceChoices.flatMap { $0.matches(group) ? $0.lineIn : nil }
+        return VStack(alignment: .leading, spacing: 10) {
+            if let selected = group.lineInSelection {
+                Label(selected.summary, systemImage: "cable.connector").font(.callout)
+                if let choices, !choices.sources.contains(where: {
+                    $0.player == selected.player && $0.room == selected.room && $0.name == selected.name
+                }) {
+                    Text("This physical input changed or became unavailable. Choose it again before saving.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if let choices {
+                if choices.sources.isEmpty {
+                    Text("No physical line-in is currently available in this household.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(choices.sources) { input in
+                    Button {
+                        guard model.sceneSourceChoices?.matches(group) == true,
+                              self.group?.coordinator == group.coordinator, self.group?.source == .lineIn,
+                              let household = group.coordinator?.household,
+                              let selected = try? Scene.LineInReference(source: input, household: household) else { return }
+                        update { $0.value = selected.player; $0.lineInSelection = selected }
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: group.value == input.player ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(RemoteStyle.accent)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(input.displayName).foregroundStyle(.primary)
+                                Text("\(input.room) · \(input.player)").font(.caption).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.vertical, 10).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("Choose input: \(input.displayName) on \(input.room)")
+                }
+                ForEach(choices.unavailable) { input in
+                    Text("\(input.room): \(input.detail)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("The scene retains this exact input within its household. Recall checks its availability and keeps the queue. Connect and start the external audio source yourself; cable and signal state are unknown.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Refresh inputs", systemImage: "arrow.clockwise") { model.loadSceneChoices(for: id) }
+                .buttonStyle(.bordered).disabled(model.sceneChoicesLoading)
         }
     }
 

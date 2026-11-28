@@ -55,6 +55,7 @@ extension NativeCommand {
         case .queueFavorite(let favorite): favorite.next
         case .sonosPlaylist(let selection): selection.action != .append
         case .sonosPlaylistTracks(let selection): selection.action != .append
+        case .queueSelection(let selection): selection.action != .append
         case .playlistTrack(let selection): !selection.allowsTrackProgress
         case .playSource: true
         default: false

@@ -168,8 +168,15 @@ fileprivate struct CommandObservation: Sendable {
     let sleepTimer: SleepTimer?
     let sourceQueue: SourceQueueReview?
     let playlistTargets: SonosPlaylistTargetObservation?
+    let queueCopySource: SonosPlaylistAudience?
 
     func bindQueueRevision(_ command: NativeCommand) throws -> NativeCommand {
+        if case .queueSelection(let selection) = command {
+            guard let playlistTargets, let queueCopySource else {
+                throw ContractError.invalid("Read the source and every destination before reviewing a queue copy.")
+            }
+            return .queueSelection(try selection.bound(to: playlistTargets, source: queueCopySource))
+        }
         guard case .sonosPlaylistTracks(let selection) = command else { return command }
         if selection.target != nil {
             guard let playlistTargets else {
@@ -205,9 +212,15 @@ fileprivate struct CommandObservation: Sendable {
         }
         try command.validateTopology(reviewed: zone, current: zones)
         let playlistTargets: SonosPlaylistTargetObservation?
+        let queueCopySource: SonosPlaylistAudience?
         if case .sonosPlaylistTracks(let selection) = command, selection.target != nil {
             playlistTargets = try await SonosPlaylistTargetObservation.read(client, selection: selection, zones: zones)
-        } else { playlistTargets = nil }
+            queueCopySource = nil
+        } else if case .queueSelection(let selection) = command {
+            queueCopySource = try await selection.readSourceAudience(client, zones: zones)
+            playlistTargets = try await SonosPlaylistTargetObservation.read(client, source: selection.zone,
+                target: selection.target, expected: selection.audience, zones: zones)
+        } else { playlistTargets = nil; queueCopySource = nil }
         let relevant = affectedZones(command, zone: zone, zones: zones)
         let rooms: Set<RoomID>
         if command.requiresFreshTopology || command.savedScene != nil {
@@ -268,6 +281,14 @@ fileprivate struct CommandObservation: Sendable {
             }
         case .queueMove(let move):
             try await move.validate { try await client.queue(zone, offset: $0) }
+        case .queueSelection(let selection):
+            try await selection.validate { try await client.queueCopyPage(selection.zone, position: $0) }
+            let currentZones = try await client.zones()
+            let currentSource = try await selection.readSourceAudience(client, zones: currentZones)
+            guard queueCopySource?.matches(currentSource) == true else {
+                throw ContractError.invalid("The original queue group changed while its tracks were read. Nothing was sent.")
+            }
+            try await playlistTargets?.confirm(client, selection: selection)
         case .playlistTrack(let selection):
             try selection.validate(await client.playlistContents(selection.request))
         case .sonosPlaylist(let selection):
@@ -283,7 +304,7 @@ fileprivate struct CommandObservation: Sendable {
         let sourceQueue = command.needsSourceQueueReview ? try await SourceQueueReview.read(client, in: zone) : nil
         try Task.checkCancellation()
         let result = Self(house: house, dj: dj, favorite: favorite, scene: scene, sleepTimer: sleepTimer,
-                          sourceQueue: sourceQueue, playlistTargets: playlistTargets)
+                          sourceQueue: sourceQueue, playlistTargets: playlistTargets, queueCopySource: queueCopySource)
         let state = try result.state(for: command, in: zone)
         try command.validate(before: state, current: state)
         return result
@@ -296,6 +317,13 @@ fileprivate struct CommandObservation: Sendable {
                 throw ContractError.invalid("The destination groups are unavailable. Review the selected tracks again.")
             }
             try playlistTargets.validate(after, selection: selection)
+        }
+        if case .queueSelection(let selection) = command {
+            guard let queueCopySource, let sourceAfter = current.queueCopySource,
+                  queueCopySource.matches(sourceAfter), let playlistTargets, let after = current.playlistTargets else {
+                throw ContractError.invalid("The source or destination groups changed. Review the queue copy again.")
+            }
+            try playlistTargets.validate(after, command: command, action: selection.action)
         }
         if command.needsSourceQueueReview {
             guard let sourceQueue, let after = current.sourceQueue else {

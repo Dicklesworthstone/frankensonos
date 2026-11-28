@@ -31,12 +31,17 @@ extension Scene {
             guard ["tracks", "sonos_playlist_tracks"].contains(source.kind) || source.tracks == nil else {
                 throw ContractError.invalid("An ordered track selection is attached to another scene music source.")
             }
+            guard source.kind == "line_in" || source.lineIn == nil else {
+                throw ContractError.invalid("A physical input is attached to another scene music source.")
+            }
             switch source.kind {
             case "keep": break
             case "dj":
                 _ = try source.direction?.validated(mood: source.mood)
             case "favorite":
                 guard source.name.map(named) == true else { throw ContractError.invalid("The scene favorite has no name.") }
+            case "line_in":
+                try source.validateLineIn()
             case "uri":
                 guard source.uri.map(named) == true else { throw ContractError.invalid("The scene source has no URI.") }
             case "tracks":

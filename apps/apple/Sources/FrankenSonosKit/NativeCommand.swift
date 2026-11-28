@@ -23,6 +23,7 @@ public enum NativeCommand: Equatable, Sendable {
     case queuePlay(QueueItem, revision: String)
     case queueRemove(QueueItem, revision: String)
     case queueMove(QueueMove)
+    case queueSelection(QueueCopySelection)
     case djStart(mood: String?), djStop, djSkip, djFeedback(like: Bool)
     case djSteer(mood: String, seconds: UInt32), djClear
     case djFilters(DJSteeringChange)
@@ -53,6 +54,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .queuePlay(let item, _): "Play \(item.title)"
         case .queueRemove: "Remove queue entry"
         case .queueMove(let move): move.destination.title
+        case .queueSelection(let selection): selection.title
         case .djStart: "Start your DJ"
         case .djStop: "Stop the DJ"
         case .djSkip: "Skip this whole work"
@@ -71,7 +73,11 @@ public enum NativeCommand: Equatable, Sendable {
         }
     }
     public var destinationSummary: String? {
-        if case .sonosPlaylistTracks(let selection) = self { selection.destinationSummary } else { nil }
+        switch self {
+        case .sonosPlaylistTracks(let selection): selection.destinationSummary
+        case .queueSelection(let selection): selection.destinationSummary
+        default: nil
+        }
     }
     public var explanation: String {
         switch self {
@@ -83,6 +89,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .playlistTrack(let selection): selection.explanation
         case .queueRemove: "Removes this exact revision-bound entry. Removing the current entry can advance or stop playback. Undo requires a complete backup saved by the daemon; check the result."
         case .queueMove(let move): move.explanation
+        case .queueSelection(let selection): selection.explanation
         case .listeningSettings(let change): change.explanation
         case .announce(let announcement): announcement.explanation
         case .groupVolume: "Changes every member of this group. The daemon's per-room caps and quiet hours remain authoritative."
@@ -139,6 +146,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .queueAdd, .queueFavorite: true
         case .sonosPlaylist(let selection): selection.action != .play
         case .sonosPlaylistTracks(let selection): selection.action != .play
+        case .queueSelection(let selection): selection.action != .play
         case .playlistTrack(let selection): selection.isQueueAdd
         default: false
         }
@@ -166,7 +174,7 @@ public enum NativeCommand: Equatable, Sendable {
     func payload(in zone: Zone) throws -> Payload {
         _ = try zone.validated()
         var path: [String] = [], body: [String: JSONValue] = ["zone": .string(zone.id.address)]
-        let nativePlaylist: Bool = switch self { case .sonosPlaylist, .sonosPlaylistTracks: true; default: false }
+        let nativePlaylist: Bool = switch self { case .sonosPlaylist, .sonosPlaylistTracks, .queueSelection: true; default: false }
         let timeout: TimeInterval = isAnnouncement ? Announcement.timeout
             : requiresDJ || savedScene != nil || isQueueAdd || requiresFreshTopology || nativePlaylist ? 600 : 120
         func require(_ flag: Bool, _ message: String) throws { if !flag { throw ContractError.invalid(message) } }
@@ -211,6 +219,8 @@ public enum NativeCommand: Equatable, Sendable {
             else { path = ["queue", "remove"]; body["expected_uris"] = .array([.string(item.uri!)]) }
         case .queueMove(let move):
             path = ["queue", "move"]; body = move.fields(in: zone)
+        case .queueSelection(let selection):
+            path = ["queue", "selection"]; body = try selection.fields(in: zone)
         case .djStart(let mood): path = ["dj", "start"]; if let mood { body["mood"] = .string(try source(mood)) }
         case .djStop: path = ["dj", "stop"]
         case .djSkip: path = ["dj", "skip"]
@@ -281,6 +291,10 @@ public enum NativeCommand: Equatable, Sendable {
         case .sonosPlaylistTracks(let selection):
             // Explicit destinations have their own playback and queue observations.
             matches = selection.target != nil || selection.action == .append || before.samePlayback(as: current)
+        case .queueSelection:
+            // Source playback can advance while its retained queue is copied.
+            // Every destination has a separate playback and queue observation.
+            matches = true
         case .playlistTrack(let selection): matches = selection.allowsTrackProgress || before.samePlayback(as: current)
         default: matches = before.samePlayback(as: current)
         }
@@ -387,6 +401,7 @@ public enum NativeCommand: Equatable, Sendable {
                 : "This removal cannot be undone."
             return CommandReceipt(title: r.done, detail: "\(r.remaining) queue entries remain. " + undo)
         case .queueMove(let move): return try move.receipt(data, in: zone)
+        case .queueSelection(let selection): return try selection.receipt(data, in: zone)
         default:
             let report = try DaemonClient.decode(Outcome.self, from: data)
             guard !report.done.isEmpty else { throw ClientError.unreadable }

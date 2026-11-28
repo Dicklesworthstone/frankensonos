@@ -277,11 +277,13 @@ public struct Scene: Codable, Equatable, Sendable, Identifiable {
         public let direction: DJDirection?
         public let playlist: PlaylistReference?
         public let tracks: [Track]?
+        public let lineIn: LineInReference?
 
         public init(kind: String, name: String?, uri: String?, mood: String?, queue: QueueReference? = nil,
-                    direction: DJDirection? = nil, playlist: PlaylistReference? = nil, tracks: [Track]? = nil) {
+                    direction: DJDirection? = nil, playlist: PlaylistReference? = nil, tracks: [Track]? = nil,
+                    lineIn: LineInReference? = nil) {
             self.kind = kind; self.name = name; self.uri = uri; self.mood = mood; self.queue = queue
-            self.direction = direction; self.playlist = playlist; self.tracks = tracks
+            self.direction = direction; self.playlist = playlist; self.tracks = tracks; self.lineIn = lineIn
         }
     }
     /// Read-only identity pinned when the daemon saves a native Sonos playlist
