@@ -71,6 +71,16 @@ against another controller or make all pages an atomic snapshot. Browsing does
 not select a track or send a playback command. Whole-playlist play/next/append
 still uses the speaker's current saved contents when that separate action runs.
 
+In the desktop dashboard, open **Spotify, links & playlists**, choose a saved
+Sonos playlist and select **Read tracks**. Enter a title, artist or album under
+**Find a saved track**. **Find next** opens the matching numbered occurrence
+on its original page. Additional words can match across fields. Use the row’s
+ordinary play, queue or selection controls. A search click reads at most four
+pages. **Continue search** checks the next section of a long playlist. Existing
+track selections survive the search, and changing the query starts from the
+beginning. If the speaker reports a changed playlist revision, read tracks
+again before choosing an occurrence.
+
 ## Play or queue one saved track
 
 An inspected occurrence can be selected without loading its entire playlist:

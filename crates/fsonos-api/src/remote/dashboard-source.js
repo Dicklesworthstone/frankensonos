@@ -70,7 +70,7 @@ const DashboardSource = (() => {
     let version = 0, active = true, disposed = false, reading = null;
     const state = { open: false, target: '', scope: '', group: null, sourceType: 'link', input: '', title: '', mode: 'play',
       destinationMode: 'selected', destinationInput: '', nativeQuery: '', suggestions: [], selectionTarget: '',
-      playlists: [], playlist: '', playlistTarget: '', playlistStatus: 'idle', contents: null, contentsHistory: [], contentsSelection: Object.freeze([]), contentsBasket: null,
+      playlists: [], playlist: '', playlistTarget: '', playlistStatus: 'idle', contents: null, contentsHistory: [], findText: '', contentsFind: null, finding: false, contentsSelection: Object.freeze([]), contentsBasket: null,
       lineInSources: [], lineInUnavailable: [], lineIn: '', lineInTarget: '', lineInStatus: 'idle',
       loading: false, writing: false, pending: null, result: null, message: '' };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* Presentation only. */ } } };
@@ -100,7 +100,7 @@ const DashboardSource = (() => {
     const ready = () => !!(editable() && !state.loading && state.group && matching()
       && controller.state.topologyFresh && controller.canControl());
     function retire(message, manage = true, keepCatalog = false) {
-      ++version; reading?.abort(); reading = null; state.loading = false; state.pending = null;
+      ++version; reading?.abort(); reading = null; state.loading = false; state.finding = false; state.pending = null;
       if (manage) manager.invalidate();
       if (!keepCatalog) catalog.retire(false);
       if (state.playlistStatus === 'loading') state.playlistStatus = 'idle';
@@ -108,7 +108,7 @@ const DashboardSource = (() => {
       if (message) state.message = message;
     }
     const setBasket = basket => { state.contentsBasket = basket; state.contentsSelection = P.playlistBasketPositions(basket); };
-    const clearContents = () => { state.contents = null; state.contentsHistory = []; setBasket(null); state.selectionTarget = ''; };
+    const clearContents = () => { state.contents = null; state.contentsHistory = []; state.contentsFind = null; state.findText = ''; setBasket(null); state.selectionTarget = ''; };
     const clearPlaylists = () => { state.playlists = []; state.playlist = ''; state.playlistTarget = ''; state.playlistStatus = 'idle'; clearContents(); };
     const clearLineIn = () => { state.lineInSources = []; state.lineInUnavailable = []; state.lineIn = ''; state.lineInTarget = ''; state.lineInStatus = 'idle'; };
     const manager = P.playlistManager({ call: targetCall, live,
@@ -152,7 +152,7 @@ const DashboardSource = (() => {
     }
     function edit(field, value) {
       if (manager.state.cached && field !== 'playlist') return false;
-      if (!editable() || typeof value !== 'string' || !['sourceType', 'playlist', 'lineIn', 'input', 'title', 'mode', 'destinationMode', 'destinationInput', 'nativeQuery', 'selectionTarget'].includes(field)
+      if (!editable() || typeof value !== 'string' || !['sourceType', 'playlist', 'lineIn', 'input', 'title', 'mode', 'destinationMode', 'destinationInput', 'nativeQuery', 'selectionTarget', 'findText'].includes(field)
           || (field === 'mode' && (!Object.hasOwn(P.modes, value) || state.sourceType === 'line_in' && value !== 'play'))) return false;
       if (field === 'destinationMode' && !['selected', 'set'].includes(value)) return false;
       if (field === 'sourceType' && !['link', 'playlist', 'catalog', 'line_in', 'favorite'].includes(value)) return false;
@@ -161,6 +161,8 @@ const DashboardSource = (() => {
           || !state.playlists.some(item => item.id === value))) return false;
       if (field === 'lineIn' && (state.lineInStatus !== 'ready' || state.lineInTarget !== lineInTarget()
           || !state.lineInSources.some(item => item.player === value))) return false;
+      if (field === 'findText' && (!state.contents || value.length > 200)) return false;
+      if (field === 'findText') state.contentsFind = null;
       if (field === 'sourceType') catalog.retire();
       retire(); if (field === 'sourceType' || field === 'destinationMode' || field === 'destinationInput') { clearPlaylists(); clearLineIn(); }
       if (field === 'sourceType' && value === 'line_in') state.mode = 'play';
@@ -241,7 +243,7 @@ const DashboardSource = (() => {
       if (!item) return false;
       const request = P.contentsRequest(state.contents, state.contentsHistory, direction, item.id);
       if (!request) return false;
-      retire(); if (direction === 'refresh') setBasket(null);
+      retire(); state.contentsFind = null; if (direction === 'refresh') setBasket(null);
       const v = version, selected = state.target, abort = new AbortController();
       let received = false;
       reading = abort; state.loading = true; state.message = 'Reading saved tracks…'; publish();
@@ -262,6 +264,62 @@ const DashboardSource = (() => {
         return false;
       } finally {
         if (reading === abort) { reading = null; state.loading = false; publish(); }
+      }
+    }
+
+    async function findContents() {
+      const start = state.contents, term = state.findText.trim().toLowerCase(), prior = state.contentsFind;
+      const terms = term.split(/\s+/u);
+      if (!ready() || state.pending || manager.state.cached || !start || !term || prior?.done
+          || targetSet() || state.sourceType !== 'playlist' || start.playlist.id !== state.playlist) return false;
+      retire();
+      const v = version, abort = new AbortController(), group = state.group;
+      const current = () => live() && v === version && !abort.signal.aborted && matching();
+      let offset = prior?.offset ?? 0, after = prior?.after ?? 0, history = [...(prior?.history || [])];
+      let received = false;
+      reading = abort; state.finding = true; state.loading = true; state.message = 'Searching saved tracks…'; publish();
+      try {
+        // Speakers may return short pages. Always follow the actual next offset.
+        for (let pages = 0; pages < 4; pages++) {
+          const query = { zone: group.target, playlist: start.playlist.id, offset, limit: 100, expected_revision: start.revision };
+          received = false;
+          const value = await call('/sonos/playlists/contents?' + new URLSearchParams(query), undefined, { signal: abort.signal });
+          if (!current()) return false;
+          received = true;
+          const page = P.playlistContents(value, query, start.playlist, group);
+          if (page.total !== start.total) throw new Error('The saved playlist length changed. Read tracks again.');
+          P.verifyPlaylistBasket(state.contentsBasket, page, group);
+          const hit = page.items.find(row => {
+            if (row.position <= after) return false;
+            const metadata = [row.title, row.creator, row.album].filter(Boolean).join(' ').toLowerCase();
+            return terms.every(word => metadata.includes(word));
+          });
+          if (hit) {
+            state.contents = page; state.contentsHistory = history;
+            const end = hit.position === page.offset + page.items.length;
+            state.contentsFind = { position: hit.position, offset: end ? page.next_offset : offset,
+              history: end ? [...history, offset] : history, after: hit.position, done: hit.position === page.total };
+            state.message = `Track #${hit.position}: ${hit.title || 'Untitled track'}.`;
+            return true;
+          }
+          if (page.next_offset === null) {
+            state.contentsFind = { position: null, done: true };
+            state.message = after ? 'End of playlist. No further matches.' : 'No matching tracks in this playlist.';
+            return false;
+          }
+          history.push(offset); offset = page.next_offset;
+        }
+        state.contentsFind = { position: null, offset, history, after, done: false };
+        state.message = `Searched through track #${offset}. Continue to search the rest of the playlist.`;
+        return false;
+      } catch (error) {
+        if (current()) {
+          if (received || error?.code === 'QUEUE_CHANGED') clearContents();
+          state.message = C.problem(error);
+        }
+        return false;
+      } finally {
+        if (reading === abort) { reading = null; state.finding = false; state.loading = false; publish(); }
       }
     }
 
@@ -500,7 +558,7 @@ const DashboardSource = (() => {
       }
       publish(); return true;
     }
-    return { state, manager, catalog, chooseCatalog, observe, editable, edit, loadTargets, loadPlaylists, loadLineInSources, loadContents,
+    return { state, manager, catalog, chooseCatalog, observe, editable, edit, loadTargets, loadPlaylists, loadLineInSources, loadContents, findContents,
       canReview, review, reviewTrack, selectTrack, changeTrackSelection, reviewTracks, sceneSelection, clearTrackSelection, canReviewCatalog, reviewCatalog, canApply, apply, open,
       catalogChanged(change = null) {
         manager.catalogChanged(change);
@@ -573,6 +631,7 @@ const DashboardSource = (() => {
     $('source-online').append(catalogSelectionPanel.node);
     const managerPanel = P.playlistManagerPanel(control.manager, doc);
     $('source-playlist-manage').append(managerPanel.node);
+    let shownFind = null;
     function render(s) {
       trigger.disabled = !controller.state.active || (controller.state.busy && !s.writing);
       trigger.setAttribute('aria-expanded', String(s.open));
@@ -674,7 +733,13 @@ const DashboardSource = (() => {
       $('source-contents-previous').hidden = !s.contentsHistory.length;
       $('source-contents-next').hidden = s.contents?.next_offset == null;
       for (const id of ['source-contents-previous', 'source-contents-next']) $(id).disabled = !control.canReview();
-      $('source-contents-help').textContent = P.contentsSummary(s.contents);
+      const search = $('source-contents-query'), find = $('source-contents-find');
+      if (search.value !== s.findText) search.value = s.findText;
+      search.disabled = !s.contents || !control.editable() || !!s.pending || (s.loading && !s.finding);
+      find.disabled = !control.canReview() || !!s.pending || !s.contents || !s.findText.trim() || !!s.contentsFind?.done;
+      find.textContent = s.contentsFind && !s.contentsFind.position && !s.contentsFind.done ? 'Continue search' : 'Find next';
+      $('source-contents-help').textContent = s.finding || s.contentsFind && s.message
+        ? P.contentsSummary(s.contents) + ' ' + s.message : P.contentsSummary(s.contents);
       selectionPanel.render(s.contents, s.contentsSelection, !control.canReview(), {
         target: s.selectionTarget, group: s.group, choices: s.suggestions, basket: s.contentsBasket,
       });
@@ -684,6 +749,14 @@ const DashboardSource = (() => {
           edit: (position, page) => { if (page === s.contents) control.manager.chooseTrack(position, page); },
           selected: s.contentsSelection, disabled: !shownContentsReady });
       }
+      const list = $('source-contents-items');
+      const match = s.contentsFind?.position;
+      for (const row of list.children) {
+        const found = match != null && row.value === match;
+        row.setAttribute('data-playlist-match', String(found));
+        if (found && shownFind !== s.contentsFind) row.scrollIntoView?.({ block: 'nearest' });
+      }
+      shownFind = s.contentsFind;
       $('source-context').textContent = set ? 'Resolve a room, alias, here, all@S1, all@S2, or everywhere before sending one request.' : s.group ? 'Destination: ' + s.group.label
         : 'Search Spotify or prepare a source now. Select a listening group before reviewing playback.';
       $('source-review').textContent = s.contentsSelection.length ? s.mode === 'play' ? 'Review selected playback' : 'Review selected queue addition'
@@ -776,6 +849,11 @@ const DashboardSource = (() => {
     $('source-playlist-refresh').addEventListener('click', () => { void control.loadPlaylists(); });
     $('source-line-in').addEventListener('change', event => control.edit('lineIn', event.target.value));
     $('source-line-in-refresh').addEventListener('click', () => { void control.loadLineInSources(); });
+    $('source-contents-query').addEventListener('input', event => control.edit('findText', event.target.value));
+    $('source-contents-query').addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void control.findContents(); }
+    });
+    $('source-contents-find').addEventListener('click', () => { void control.findContents(); });
     $('source-contents-read').addEventListener('click', () => { void control.loadContents(); });
     $('source-contents-previous').addEventListener('click', () => { void control.loadContents('previous'); });
     $('source-contents-next').addEventListener('click', () => { void control.loadContents('next'); });

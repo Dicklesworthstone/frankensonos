@@ -379,3 +379,80 @@ test('dashboard DOM retains off-page selections and binds reorder controls to th
   assert.equal(f.source.state.result.status, 'accepted'); assert.deepEqual(f.writes()[0].body.positions, [102, 2]);
   assert.equal(f.writes().length, 1);
 });
+
+for (const household of ['S1', 'S2']) {
+  test(`saved playlist search opens matching occurrences in order on ${household}`, async () => {
+    const f = await fixture({ household, dom: true }), get = id => f.doc.getElementById(id);
+    f.entries[101].creator = 'Summer QUARTET';
+    f.entries[203].album = 'Quartet archive';
+    const search = get('source-contents-query'), find = get('source-contents-find');
+    f.source.selectTrack(2);
+    search.value = ' qUaRtEt track '; search.fire('input');
+    const start = f.calls.length;
+    find.fire('click'); await until(() => !f.source.state.loading);
+    assert.equal(f.source.state.contentsFind.position, 102);
+    assert.deepEqual(f.source.state.contentsHistory, [0]);
+    assert.equal(get('source-contents-items').children.find(n => n.getAttribute('data-playlist-match') === 'true').value, 102);
+    assert.equal(f.source.selectTrack(102), true);
+    search.fire('keydown', { key: 'Enter' }); await until(() => !f.source.state.loading);
+    assert.equal(f.source.state.contentsFind.position, 204);
+    assert.deepEqual(f.source.state.contentsHistory, [0, 100]);
+    assert.deepEqual(f.source.state.contentsSelection, [2, 102]);
+    assert.ok(f.calls.slice(start).every(c => !c.body && c.url.includes('expected_revision=native%3A1')));
+    assert.equal(await f.source.findContents(), false);
+    assert.equal(f.source.state.contentsFind.done, true);
+    assert.match(f.source.state.message, /no further matches/i);
+    assert.equal(find.disabled, true);
+    search.value = 'saved track 204'; search.fire('input');
+    assert.equal(await f.source.findContents(), true);
+    const reviewed = await f.source.reviewTrack(204, 'next');
+    assert.equal(reviewed.item.position, 204);
+    assert.equal(reviewed.item.revision, 'native:1');
+    assert.equal(f.writes().length, 0);
+  });
+}
+
+test('search follows short native pages in bounded batches and preserves navigation', async () => {
+  const f = await fixture();
+  f.entries[6].title = 'A rare find';
+  f.read((url, read) => {
+    if (!url.startsWith('/sonos/playlists/contents?')) return read(url);
+    const parsed = new URL(url, 'http://localhost');
+    parsed.searchParams.set('limit', '1');
+    return read(parsed.pathname + parsed.search);
+  });
+  f.source.edit('findText', 'rare');
+  const start = f.calls.length;
+  assert.equal(await f.source.findContents(), false);
+  assert.equal(f.calls.length - start, 4);
+  assert.equal(f.source.state.contentsFind.offset, 4);
+  assert.equal(f.source.state.contentsFind.done, false);
+  assert.equal(await f.source.findContents(), true);
+  assert.equal(f.source.state.contentsFind.position, 7);
+  assert.deepEqual(f.source.state.contentsHistory, [0, 1, 2, 3, 4, 5]);
+  assert.equal(await f.source.loadContents('previous'), true);
+  assert.equal(f.source.state.contents.offset, 5);
+  assert.equal(f.writes().length, 0);
+});
+
+test('a stale playlist and a late cancelled search cannot replace the current page', async () => {
+  const f = await fixture();
+  f.source.selectTrack(2);
+  f.source.edit('findText', 'song');
+  f.revision('native:2');
+  assert.equal(await f.source.findContents(), false);
+  assert.equal(f.source.state.contents, null);
+  assert.deepEqual(f.source.state.contentsSelection, []);
+  assert.equal(await f.source.loadContents(), true);
+  const start = f.source.state.contents, wait = deferred();
+  let waiting = false;
+  f.read(async (url, read) => { const value = read(url); waiting = true; await wait.promise; return value; });
+  f.source.edit('findText', 'track 2');
+  const task = f.source.findContents(); await until(() => waiting);
+  f.source.edit('findText', 'replacement'); wait.resolve();
+  assert.equal(await task, false);
+  assert.equal(f.source.state.contents, start);
+  assert.equal(f.source.state.contentsFind, null);
+  assert.equal(f.source.state.findText, 'replacement');
+  assert.equal(f.writes().length, 0);
+});
