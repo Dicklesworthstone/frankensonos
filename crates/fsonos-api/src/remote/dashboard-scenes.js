@@ -108,15 +108,18 @@ const DashboardScenes = (() => {
   }
 
   function model({ call, controller, changed = () => {}, saved = () => {}, now = () => performance.now() }) {
-    let version = 0, active = true, disposed = false, reading = null, readAt = 0;
+    let version = 0, active = true, disposed = false, reading = null, recovering = false, readAt = 0;
     const state = { open: false, target: '', scope: '', groups: null, scenes: [], stale: true,
       loading: false, writing: false, name: '', backupQueues: false, selection: null, selectionRoom: null, playing: true,
-      pending: null, result: null, message: '' };
+      pending: null, result: null, observation: null, message: '' };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* Presentation only. */ } } };
     const live = () => !disposed && active && state.open;
     const scope = () => signature(controller.state.items.map(item => item.zone));
     const matching = () => state.target === controller.state.selected && state.scope === scope();
-    const canRead = () => !!(live() && controller.selected()?.fresh && controller.state.active && controller.state.topologyFresh
+    const recoveryName = () => controller.uncertainStoredTarget('scenes');
+    const canRecover = () => !!(live() && recoveryName() && controller.state.active && !controller.state.busy
+      && !state.writing && !state.loading);
+    const canRead = () => !!(live() && !recoveryName() && controller.selected()?.fresh && controller.state.active && controller.state.topologyFresh
       && !controller.state.busy && !controller.state.loading && !state.loading && !state.writing);
     const editable = () => !!(live() && matching() && state.groups && !state.stale && controller.state.topologyFresh
       && !state.loading && !state.writing && now() - readAt < MAX_AGE && controller.canControl());
@@ -133,13 +136,15 @@ const DashboardScenes = (() => {
       return identity;
     }
     function retire(message, discard = false) {
-      ++version; reading?.abort(); reading = null; state.loading = false;
+      ++version; reading?.abort(); reading = null; recovering = false; state.loading = false;
       state.pending = null; state.stale = true;
       if (discard) { state.groups = null; state.scenes = []; readAt = 0; }
       if (message) state.message = message;
     }
     function observe() {
       if (disposed) return;
+      // A stored scene can be inspected while every speaker is offline.
+      if (recoveryName() || recovering) { publish(); return; }
       if (!matching()) {
         retire('The selected group or house grouping changed. Read the house again.', true);
         state.target = controller.state.selected; state.scope = scope();
@@ -150,11 +155,36 @@ const DashboardScenes = (() => {
       }
       publish();
     }
+    async function recover() {
+      if (!canRecover()) return false;
+      const name = recoveryName();
+      retire(undefined, true);
+      const v = version, abort = new AbortController();
+      reading = abort; recovering = true; state.loading = true; state.result = null; state.observation = null;
+      state.message = `Reading the stored definition of “${name}”…`; publish();
+      try {
+        const observation = await controller.refreshStored('scenes', value => {
+          if (!live() || v !== version || recoveryName() !== name) fail('Scene inspection expired. Refresh the saved scene again.');
+          const scene = catalogOf(value).find(entry => nameKey(entry.name) === nameKey(name));
+          return { name, scene: scene || null };
+        }, { explicit: true, signal: abort.signal, storeTarget: name });
+        if (!observation || !live() || v !== version || controller.state.uncertain) return false;
+        state.observation = observation;
+        state.message = observation.scene ? `The catalog currently contains “${observation.scene.name}”. Review its stored definition below.`
+          : `The catalog currently contains no scene named “${name}”.`;
+        return true;
+      } catch (error) {
+        if (live() && v === version) state.message = C.problem(error);
+        return false;
+      } finally {
+        if (reading === abort) { reading = null; recovering = false; state.loading = false; publish(); }
+      }
+    }
     async function read() {
       if (!canRead()) return false;
       retire(); state.target = controller.state.selected; state.scope = scope();
       const v = version, expected = state.scope, abort = new AbortController(), started = now();
-      reading = abort; state.loading = true; state.result = null; state.message = 'Reading house groups and saved scenes…'; publish();
+      reading = abort; state.loading = true; state.result = null; state.observation = null; state.message = 'Reading house groups and saved scenes…'; publish();
       const valid = () => {
         if (!live() || v !== version || !matching() || !controller.selected()?.fresh || !controller.state.active
             || controller.state.busy || !controller.state.topologyFresh || now() - started >= MAX_AGE) {
@@ -180,10 +210,10 @@ const DashboardScenes = (() => {
       }
     }
     function edit(field, value) {
-      if (!live() || state.loading || state.writing || (field === 'name' ? typeof value !== 'string'
+      if (!live() || recoveryName() || state.loading || state.writing || (field === 'name' ? typeof value !== 'string'
         : !['backupQueues', 'playing'].includes(field) || typeof value !== 'boolean')
         || field === 'backupQueues' && state.selection || field === 'playing' && !state.selection) return false;
-      ++version; state.pending = null; state.result = null; state[field] = value;
+      ++version; state.pending = null; state.result = null; state.observation = null; state[field] = value;
       state.message = field === 'name' && value.trim() && !nameOf(value) ? 'Use a scene name of 1 to 64 characters.' : '';
       publish(); return true;
     }
@@ -249,7 +279,7 @@ const DashboardScenes = (() => {
             { ...reviewed.body, expected_revision: reviewed.expectedRevision }, { method: 'PUT' }), reviewed);
           if (reviewed.selection) await confirmSelection(captured, reviewed, call);
           return { done: `Saved scene “${captured.name}”. Playback was not changed. Review the saved scene separately to recall it.`, changed: true };
-        }, { wholeHouse: true });
+        }, { stored: 'scenes', storeTarget: reviewed.name });
         if (ok) { state.result = captured; state.message = controller.state.message; }
         else state.message = controller.state.message || 'No scene was saved. Refresh playback and read the house again.';
       } finally {
@@ -262,12 +292,18 @@ const DashboardScenes = (() => {
       }
       return ok;
     }
-    return { state, read, canRead, editable, edit, canReview, review, canApply, apply, observe,
+    return { state, read, canRead, recover, canRecover, recoveryName, editable, edit, canReview, review, canApply, apply, observe,
       cancelReview() { if (state.writing) return false; ++version; state.pending = null; publish(); return true; },
       open() {
         if (disposed || !active) return Promise.resolve(false);
         state.selection = null;
-        retire(undefined, true); state.open = true; state.target = controller.state.selected; state.scope = scope(); publish(); return read();
+        retire(undefined, true); state.open = true; state.target = controller.state.selected; state.scope = scope();
+        state.observation = null; state.result = null;
+        const name = recoveryName();
+        if (name) {
+          state.name = name; state.message = `Refresh the saved scene to inspect the current definition of “${name}”.`; publish(); return Promise.resolve(true);
+        }
+        publish(); return read();
       },
       openSelection(value) {
         if (disposed || !active || state.open || state.loading || state.writing || !controller.canControl()) return Promise.resolve(false);
@@ -303,24 +339,29 @@ const DashboardScenes = (() => {
       return fragment;
     }
     function render(s) {
-      trigger.disabled = !controller.selected() || !controller.state.active || controller.state.busy;
+      const recovery = control.recoveryName();
+      trigger.disabled = (!recovery && !controller.selected()) || !controller.state.active || controller.state.busy;
+      trigger.textContent = recovery ? 'Inspect saved scene' : 'Save current house';
       trigger.setAttribute('aria-expanded', String(s.open));
       if (s.open && !dialog.open) dialog.showModal();
       else if (!s.open && dialog.open) { dialog.close(); if (opener && !opener.disabled) opener.focus(); }
-      $('capture-scene-read').disabled = !control.canRead();
-      $('capture-scene-title').textContent = s.selection ? 'Save selected tracks.' : 'Save this moment.';
-      $('capture-scene-description').textContent = s.selection
+      $('capture-scene-read').disabled = recovery ? !control.canRecover() : !control.canRead();
+      $('capture-scene-read').textContent = recovery ? 'Refresh saved scene' : 'Read current house';
+      $('capture-scene-title').textContent = recovery ? 'Inspect saved scene.' : s.selection ? 'Save selected tracks.' : 'Save this moment.';
+      $('capture-scene-description').textContent = recovery
+        ? `The save of “${recovery}” has an uncertain outcome. Read the scene catalog to see what is stored.`
+        : s.selection
         ? 'Keep this exact ordered selection for the displayed listening group. Choose whether recall plays it or loads it silently. Saving leaves music, queues, volume and mute unchanged.'
         : 'Capture every listening group, its source and playback state, and each room’s volume and mute. Saving reads the current house and stores a scene without changing playback.';
       $('capture-scene-backup-option').hidden = !!s.selection;
       $('capture-scene-playback-option').hidden = !s.selection;
-      $('capture-scene-playback').disabled = s.loading || s.writing || !!s.pending;
+      $('capture-scene-playback').disabled = !!recovery || s.loading || s.writing || !!s.pending;
       $('capture-scene-playback').value = s.playing ? 'play' : 'pause';
       $('capture-scene-tracks').hidden = !s.selection;
       $('capture-scene-tracks').textContent = !s.selection ? '' : s.selection.kind === 'sonos_playlist_tracks'
         ? Q.describeNativeTracks(s.selection.tracks, player().nativeSceneSource(s.selection, true).playlist) : Q.describeTracks(s.selection.tracks);
       $('capture-scene-review').textContent = s.selection ? 'Review selected scene' : 'Review capture';
-      $('capture-scene-name').disabled = $('capture-scene-backup').disabled = s.loading || s.writing;
+      $('capture-scene-name').disabled = $('capture-scene-backup').disabled = !!recovery || s.loading || s.writing;
       if ($('capture-scene-name').value !== s.name) $('capture-scene-name').value = s.name;
       $('capture-scene-backup').checked = s.backupQueues;
       $('capture-scene-review').disabled = !control.canReview();
@@ -331,7 +372,7 @@ const DashboardScenes = (() => {
           if (!s.selection || C.key(group) === s.selection.group.target) $('capture-scene-groups').append(element('li', group.members.join(' + ') + ' · ' + group.household));
         }
       }
-      $('capture-scene-context').textContent = s.selection
+      $('capture-scene-context').textContent = recovery ? `Stored scene “${recovery}” can be inspected with all speakers offline.` : s.selection
         ? `Selection for ${s.selection.group.members.join(' + ')}${s.stale ? ' · read again before saving' : ''}. Recall restores this saved grouping; volume and mute are left unspecified.`
         : s.groups
         ? `${s.groups.length} listening group${s.groups.length === 1 ? '' : 's'} across ${new Set(s.groups.map(group => group.household)).size} household(s)${s.stale ? ' · read again before saving' : ''}.`
@@ -356,10 +397,11 @@ const DashboardScenes = (() => {
       }
       $('capture-scene-confirm').disabled = !control.canApply();
       $('capture-scene-back').disabled = s.writing;
-      $('capture-scene-result').hidden = !s.result;
-      if (savedShown !== s.result) {
-        savedShown = s.result; $('capture-scene-result-detail').replaceChildren(...(s.result ? [detail(s.result)] : []));
-        $('capture-scene-result-title').textContent = s.result ? `Saved “${s.result.name}”` : '';
+      const displayed = s.result || s.observation?.scene;
+      $('capture-scene-result').hidden = !displayed;
+      if (savedShown !== displayed) {
+        savedShown = displayed; $('capture-scene-result-detail').replaceChildren(...(displayed ? [detail(displayed)] : []));
+        $('capture-scene-result-title').textContent = displayed ? `${s.result ? 'Saved' : 'Currently stored'} “${displayed.name}”` : '';
       }
       $('capture-scene-recall').disabled = !s.result || !controller.canControl()
         || !session.state.scenes.some(scene => scene.name === s.result.name);
@@ -368,7 +410,7 @@ const DashboardScenes = (() => {
       shown = s.pending;
     }
     trigger.addEventListener('click', () => { opener = doc.activeElement; void control.open(); });
-    $('capture-scene-read').addEventListener('click', () => { void control.read(); });
+    $('capture-scene-read').addEventListener('click', () => { void (control.recoveryName() ? control.recover() : control.read()); });
     $('capture-scene-name').addEventListener('input', event => control.edit('name', event.target.value));
     $('capture-scene-backup').addEventListener('change', event => control.edit('backupQueues', event.target.checked));
     $('capture-scene-playback').addEventListener('change', event => control.edit('playing', event.target.value === 'play'));

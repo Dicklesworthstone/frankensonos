@@ -365,14 +365,53 @@ test('the shared mutation lane blocks transport while the capture is being check
   gate.resolve(); assert.equal(await saving, true); assert.equal(f.writes().length, 1);
 });
 
-test('lost capture replies retain global uncertainty across closing, reopening and background refresh', async () => {
-  const f = await fixture().ready(); await review(f);
+test('lost replacement receipts require an explicit read of the original saved scene, even with every room offline', async () => {
+  const f = await fixture({ dom: true }).ready(), get = id => f.doc.getElementById(id);
+  await review(f, 'dinner', true);
   f.write((url, body, options, normal) => { normal(url, body, options); throw new Error('Capture reply lost'); });
-  assert.equal(await f.capturer.apply(), false); assert.equal(f.ctl.state.uncertain, true); assert.equal(f.capturer.state.result, null);
-  f.capturer.close(); f.capturer.suspend(); f.capturer.resume(); await f.ctl.refresh(); await f.capturer.open();
-  assert.equal(f.capturer.canReview(), false); assert.equal(await f.ctl.command('pause'), false); assert.equal(f.writes().length, 1);
-  await f.ctl.refresh(true); await f.capturer.read(); assert.equal(f.capturer.canReview(), true);
-  assert.equal(f.catalog.length, 2); assert.equal(f.writes().length, 1);
+  assert.equal(await f.capturer.apply(), false); assert.equal(f.ctl.state.uncertain, true);
+  assert.equal(f.ctl.uncertainStoredTarget('scenes'), 'Dinner'); assert.equal(f.capturer.state.result, null);
+  f.capturer.close(); f.capturer.suspend(); f.capturer.resume();
+  await f.ctl.refresh(true); await f.session.catalog();
+  await f.ctl.refreshStored('scenes', Scenes.catalogOf, { storeTarget: 'Dinner' });
+  await f.ctl.refreshStored('scenes', Scenes.catalogOf, { explicit: true, storeTarget: 'Other' });
+  assert.equal(f.ctl.state.uncertain, true); assert.equal(await f.ctl.command('pause'), false);
+  f.zones.length = 0; await f.ctl.refresh(true);
+  assert.equal(f.ctl.selected(), undefined); assert.equal(f.ctl.state.uncertain, true);
+  const start = f.calls.length;
+  assert.equal(get('open-capture-scene').disabled, false); get('open-capture-scene').fire('click');
+  assert.equal(get('capture-scene-dialog').open, true); assert.equal(get('capture-scene-name').value, 'Dinner');
+  assert.equal(get('capture-scene-name').disabled, true); assert.equal(f.capturer.edit('name', 'Other'), false);
+  assert.equal(f.ctl.state.uncertain, true); assert.equal(f.calls.length, start);
+  assert.equal(get('capture-scene-read').disabled, false); get('capture-scene-read').fire('click');
+  await settled(() => !f.capturer.state.loading);
+  assert.deepEqual(f.calls.slice(start).map(row => row.url), ['/scenes']); assert.equal(f.ctl.state.uncertain, false);
+  assert.match(get('capture-scene-result-title').textContent, /Currently stored.*Dinner/);
+  assert.match(get('capture-scene-result-detail').children[0].children[0].textContent, /12 entries/);
+  assert.equal(f.capturer.state.result, null); assert.equal(get('capture-scene-recall').disabled, true);
+  assert.equal(f.writes().length, 1); assert.deepEqual(f.recalled, []);
+});
+
+test('lost selection save can be reconciled as absent; malformed catalogs and dismissed reads keep it locked', async () => {
+  const f = await fixture().ready();
+  assert.equal(await f.capturer.openSelection(selectedMusic()), true);
+  f.capturer.edit('name', 'Missing / selection'); f.capturer.review();
+  f.write(() => { throw new Error('Reply unavailable'); });
+  assert.equal(await f.capturer.apply(), false); assert.equal(f.ctl.state.uncertain, true);
+  for (const value of [{}, [{ ...f.catalog[0], revision: 'absent' }], [...f.catalog, { ...f.catalog[0], name: 'dinner' }]]) {
+    f.read(() => value); assert.equal(await f.capturer.recover(), false); assert.equal(f.ctl.state.uncertain, true);
+  }
+  const gate = deferred(); let signal;
+  f.read(async (url, options, normal) => { signal = options.signal; await gate.promise; return normal(url); });
+  const first = f.capturer.recover(); await settled(() => signal);
+  f.capturer.close(); assert.equal(signal.aborted, true); gate.resolve(); assert.equal(await first, false);
+  assert.equal(f.ctl.state.uncertain, true); assert.equal(f.capturer.state.observation, null);
+  f.read(null); await f.capturer.open();
+  assert.equal(await f.capturer.recover(), true);
+  assert.deepEqual(f.capturer.state.observation, { name: 'Missing / selection', scene: null });
+  assert.match(f.capturer.state.message, /no scene named.*Missing \/ selection/);
+  assert.equal(f.capturer.state.result, null); assert.equal(f.ctl.state.uncertain, false);
+  assert.equal(f.writes().length, 1); assert.deepEqual(f.saved, []);
 });
 
 test('wrong scene names, incomplete summaries and wrong queue capture modes cannot publish success', async () => {

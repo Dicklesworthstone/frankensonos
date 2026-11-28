@@ -173,6 +173,7 @@ const DashboardCore = (() => {
       && !state.uncertain && selected()?.fresh && (state.connected || now() - selected().at < 30000));
     const canManage = () => !demo && !disposed && state.active && !state.busy && !state.uncertain;
     const stores = {
+      scenes: { path: '/scenes', named: true, label: 'saved scene', observed: 'stored scene definition' },
       schedules: { path: '/schedules', label: 'routines', observed: 'stored list', route: /^\/schedules(?:\/(?:pause|resume|remove|update))?$/ },
       roomConfiguration: { path: '/rooms/configuration', label: 'room configuration', observed: 'saved aliases and defaults', route: /^\/rooms\/configuration$/ },
       policyConfiguration: { path: '/policy/configuration', label: 'house policy', observed: 'saved limits and permissions', route: /^\/policy\/configuration$/ },
@@ -184,7 +185,10 @@ const DashboardCore = (() => {
     };
     const qualified = target => text(target) && !/[\u0000-\u001f\u007f]/.test(target)
       && target.lastIndexOf('@') > 0 && target.lastIndexOf('@') < target.length - 1;
-    const storeIdentity = (store, target) => stores[store].scoped ? JSON.stringify([store, target]) : store;
+    const validStoreTarget = (config, target) => config.scoped ? qualified(target) : config.named
+      ? typeof target === 'string' && target.length > 0 && target === target.trim() && [...target].length <= 64
+      : target === undefined;
+    const uncertainStoredTarget = store => uncertainStore?.store === store ? uncertainStore.target : undefined;
     // House settings remain readable without online speakers. Only a current,
     // explicit reread of the same store and target acknowledges its uncertain
     // write. A saved Sonos catalog belongs to its original household even if
@@ -192,16 +196,16 @@ const DashboardCore = (() => {
     async function refreshStored(store, decode, { explicit = false, signal, storeTarget } = {}) {
       const config = Object.hasOwn(stores, store) ? stores[store] : null;
       if (!config || typeof decode !== 'function' || disposed || !state.active || state.busy
-          || (config.scoped ? !qualified(storeTarget) : storeTarget !== undefined)) return null;
-      const version = lifetime, before = doubt, identity = storeIdentity(store, storeTarget);
+          || !validStoreTarget(config, storeTarget)) return null;
+      const version = lifetime, before = doubt;
       const path = config.scoped ? config.path(storeTarget) : config.path;
       const value = await call(path, undefined, { signal });
       if (disposed || !state.active || version !== lifetime || state.busy || signal?.aborted) return null;
       const result = decode(value);
       if (disposed || !state.active || version !== lifetime || state.busy || signal?.aborted) return null;
-      if (explicit && state.uncertain && uncertainStore === identity && before === doubt) {
+      if (explicit && state.uncertain && uncertainStore?.store === store && uncertainStore.target === storeTarget && before === doubt) {
         state.uncertain = false; uncertainStore = null;
-        state.message = `${config.label[0].toUpperCase() + config.label.slice(1)}${config.scoped ? ` for ${storeTarget}` : ''} refreshed. Review the ${config.observed} before another command.`; emit();
+        state.message = `${config.label[0].toUpperCase() + config.label.slice(1)}${storeTarget !== undefined ? ` for ${storeTarget}` : ''} refreshed. Review the ${config.observed} before another command.`; emit();
       }
       return result;
     }
@@ -314,8 +318,9 @@ const DashboardCore = (() => {
     async function mutate(operation, { wholeHouse = true, affectedTargets, stored, storeTarget } = {}) {
       const config = Object.hasOwn(stores, stored) ? stores[stored] : null, storage = !!config;
       const scoped = storage && config.scoped;
-      if ((stored !== undefined && !storage) || (scoped ? !qualified(storeTarget) || storeTarget !== state.selected
-        : storeTarget !== undefined) || !(storage && !scoped ? canManage() : canControl())) return false;
+      const roomBound = !storage || scoped || config.named;
+      if ((storage ? !validStoreTarget(config, storeTarget) : stored !== undefined || storeTarget !== undefined)
+          || (scoped && storeTarget !== state.selected) || !(roomBound ? canControl() : canManage())) return false;
       if (reading) {
         // Controls for an unchanged group take priority over background reads
         // of other rooms. Retire that batch before claiming the mutation lane;
@@ -326,11 +331,11 @@ const DashboardCore = (() => {
         obsolete.abort.abort();
       }
       const item = selected(), version = epoch, life = lifetime;
-      const target = scoped ? storeTarget : storage ? null : key(item.zone), stamp = revision(target);
+      const target = roomBound ? key(item.zone) : null, stamp = revision(target);
       const rooms = storage ? null : originalRooms(affectedTargets ?? (wholeHouse ? null : [target]));
       let sent = false, accepted = false, open = true;
       const valid = () => open && !disposed && state.active && life === lifetime
-        && ((storage && !scoped) || (version === epoch && stamp === revision(target) && state.selected === target));
+        && (!roomBound || (version === epoch && stamp === revision(target) && state.selected === target));
       const check = () => { if (!valid()) throw new Error('The view changed. Review this action again.'); };
       state.busy = true; state.message = ''; emit();
       try {
@@ -338,7 +343,12 @@ const DashboardCore = (() => {
           async send(url, body, options) {
             check();
             if (sent) throw new Error('This action already dispatched its one command.');
-            if (storage && (!config.route.test(url)
+            if (config?.named) {
+              if (url !== config.path + '/' + encodeURIComponent(storeTarget) || options?.method !== 'PUT'
+                  || body == null || typeof body !== 'object' || Array.isArray(body)) {
+                throw new Error('A scene save must use the reviewed name and its native PUT endpoint.');
+              }
+            } else if (storage && (!config.route.test(url)
                 || body == null || (options?.method != null && options.method !== 'POST')
                 || (scoped && (typeof body !== 'object' || Array.isArray(body) || body.zone !== target)))) {
               throw new Error(`Stored ${config.label} actions must use their native POST endpoints.`);
@@ -356,7 +366,7 @@ const DashboardCore = (() => {
       } catch (e) {
         if (sent) {
           state.uncertain = true;
-          uncertainStore = storage ? storeIdentity(stored, target) : null;
+          uncertainStore = storage ? { store: stored, target: storeTarget } : null;
           uncertainRooms = rooms;
           ++doubt;
         }
@@ -369,7 +379,7 @@ const DashboardCore = (() => {
       } finally {
         const canRefresh = valid(); open = false;
         state.busy = false; emit();
-        if (accepted && canRefresh && !storage) await refresh(false, wholeHouse ? null : { targets: [target] });
+        if (accepted && canRefresh && (!storage || config.named)) await refresh(false, wholeHouse ? null : { targets: [target] });
       }
     }
     async function command(verb, change = {}) {
@@ -404,7 +414,7 @@ const DashboardCore = (() => {
       state.active = false; state.connected = false;
       invalidate();
     }
-    return { state, refresh, refreshStored, eventTargets, select, selected, canControl, canManage, command, mutate, suspend, invalidate,
+    return { state, refresh, refreshStored, uncertainStoredTarget, eventTargets, select, selected, canControl, canManage, command, mutate, suspend, invalidate,
       connection(value) {
         const lost = state.connected && !value;
         state.connected = value;
