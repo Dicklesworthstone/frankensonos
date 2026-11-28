@@ -11,6 +11,9 @@ use fsonos_types::{PlayerId, TransportState};
 use std::cell::{Cell, RefCell};
 use std::net::IpAddr;
 
+#[path = "queue_start_sim/partial.rs"]
+mod partial;
+
 const TRACKS: [&str; 2] = [
     "x-file-cifs://example.invalid/owner-a.flac",
     "x-file-cifs://example.invalid/owner-b.flac",
@@ -366,10 +369,19 @@ fn a_request_that_did_not_land_never_advances_to_a_later_stage() {
         let (sim, houses, id, host) = fixture(2);
         let replies = Replies::new(&sim, Fault::Before, Some(stage));
         let error = control::play_queue_from(&replies, &houses, &id, 2).unwrap_err();
-        assert!(matches!(
-            error,
-            CoreError::Proto(ProtoError::Network { .. })
-        ));
+        if index == 0 {
+            assert!(matches!(
+                error,
+                CoreError::Proto(ProtoError::Network { .. })
+            ));
+        } else {
+            assert!(matches!(error, CoreError::Uncertain(_)));
+            assert!(
+                error
+                    .to_string()
+                    .contains("injected lost queue-start reply")
+            );
+        }
         assert_eq!(replies.writes(), WRITES[..=index]);
         assert_eq!(queue(&sim, host), TRACKS);
         assert_ne!(
@@ -380,14 +392,16 @@ fn a_request_that_did_not_land_never_advances_to_a_later_stage() {
 }
 
 #[test]
-fn definite_refusals_keep_their_error_without_recovery_or_retry() {
+fn definite_late_refusals_keep_their_cause_without_recovery_or_retry() {
     let (sim, houses, id, _) = fixture(2);
     let replies = Replies::new(&sim, Fault::Rejected, Some("Play"));
     let error = control::play_queue_from(&replies, &houses, &id, 2).unwrap_err();
-    assert!(matches!(
-        error,
-        CoreError::Proto(ProtoError::SoapFault { code: 501, .. })
-    ));
+    assert!(matches!(error, CoreError::Uncertain(_)));
+    assert!(
+        error
+            .to_string()
+            .contains("soap fault 501: injected definite rejection")
+    );
     assert_eq!(replies.writes(), WRITES);
     assert_eq!(
         replies.calls.borrow().last().map(String::as_str),

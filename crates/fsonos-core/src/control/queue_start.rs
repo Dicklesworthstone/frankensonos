@@ -4,8 +4,9 @@
 //! selecting the queue and before seeking or playing. Dependent writes recheck
 //! the retained selection even after acknowledged stages. Ambiguous failures
 //! permit read-back only; a confirmed stage advances to the next one rather
-//! than resetting the source or seeking again. Definite SOAP refusals retain
-//! their original meaning (including render-parameter recovery upstream).
+//! than resetting the source or seeking again. Only an initial source refusal
+//! retains retry permission; failures after selection report partial progress
+//! so outer recovery cannot replay the completed stages.
 
 use super::source_start::wait_for_playing;
 use crate::CoreError;
@@ -67,24 +68,26 @@ pub(super) fn load<T: Transport + ?Sized>(
         .checked_sub(1)
         .ok_or_else(|| ProtoError::Malformed("queue positions start at one".into()))?;
     let before = start(transport, host, coordinator, position, in_order, false)?;
-    if !confirmed(
-        transport,
-        host,
-        coordinator,
-        position,
-        Stage::Track,
-        &before,
-    )? || !matches!(
-        soap::get_transport_info(transport, host)?.state,
-        TransportState::Paused | TransportState::Stopped
-    ) || before != browse_range_snapshot(transport, host, QUEUE, offset, 1)?
-    {
-        return Err(ProtoError::Malformed(
-            "the requested queue slot was not confirmed loaded without playback".into(),
-        )
-        .into());
+    let loaded = (|| -> Result<bool, ProtoError> {
+        Ok(confirmed(
+            transport,
+            host,
+            coordinator,
+            position,
+            Stage::Track,
+            &before,
+        )? && matches!(
+            soap::get_transport_info(transport, host)?.state,
+            TransportState::Paused | TransportState::Stopped
+        ) && before == browse_range_snapshot(transport, host, QUEUE, offset, 1)?)
+    })();
+    match loaded {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(after_selection(
+            "the requested queue slot was not confirmed loaded without playback",
+        )),
+        Err(error) => Err(after_selection(error)),
     }
-    Ok(())
 }
 
 fn start<T: Transport + ?Sized>(
@@ -155,27 +158,35 @@ fn start<T: Transport + ?Sized>(
                 // Preserve the original failure and never execute a later
                 // stage without proof. A read failure is not permission to
                 // retry a mutation or roll playback back.
-                return Err(error.into());
+                return Err(if stage == Stage::Source {
+                    error.into()
+                } else {
+                    after_selection(error)
+                });
             }
         }
         if !autoplay {
-            let selected = if stage == Stage::Mode {
-                fsonos_proto::play_mode::get_play_mode(transport, host)?
-                    == fsonos_types::PlayMode::Normal
-            } else {
-                confirmed(transport, host, coordinator, position, stage, &before)?
-            };
-            if !selected
-                || !matches!(
-                    soap::get_transport_info(transport, host)?.state,
-                    TransportState::Paused | TransportState::Stopped
-                )
-            {
-                return Err(ProtoError::Malformed(format!(
-                    "{} did not establish the requested inactive queue state",
-                    stage.name()
-                ))
-                .into());
+            let inactive = (|| -> Result<bool, ProtoError> {
+                let selected = if stage == Stage::Mode {
+                    fsonos_proto::play_mode::get_play_mode(transport, host)? == PlayMode::Normal
+                } else {
+                    confirmed(transport, host, coordinator, position, stage, &before)?
+                };
+                Ok(selected
+                    && matches!(
+                        soap::get_transport_info(transport, host)?.state,
+                        TransportState::Paused | TransportState::Stopped
+                    ))
+            })();
+            match inactive {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(after_selection(format!(
+                        "{} did not establish the requested inactive queue state",
+                        stage.name()
+                    )));
+                }
+                Err(error) => return Err(after_selection(error)),
             }
         }
     }
@@ -228,7 +239,7 @@ fn require_previous_stage<T: Transport + ?Sized>(
 
 fn after_selection(error: impl std::fmt::Display) -> CoreError {
     CoreError::Uncertain(format!(
-        "queue source selection completed but a later stage was not sent: \
+        "queue source selection completed but the requested playback state was not confirmed: \
          {error}; completed writes were not replayed; read the current queue before trying again"
     ))
 }
