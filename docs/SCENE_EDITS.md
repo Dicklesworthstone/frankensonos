@@ -33,7 +33,9 @@ never writes a fallback copy in the CLI's local store.
 Open **Scenes**, refresh the saved definitions, and choose **Edit saved scene**.
 The editor restores the existing groups, playback choices, room volumes and
 mutes. It supports DJ sources and directions, ordered tracks or episodes,
-native saved playlists, and groups that keep their current source. Change the
+native saved playlists, and groups that keep their current source. Captured
+queue bookmarks, queue backups, URI sources, favorites and native selections
+can retain their exact saved source while other settings change. Change the
 desired fields, choose **Review changes**, then confirm the replacement.
 Editing and saving do not change current playback.
 
@@ -51,11 +53,21 @@ dependencies. The single save carries the original `expected_revision`; a
 competing edit requires a new review. Cancel leaves the stored scene unchanged,
 and a lost or incomplete acknowledgement remains uncertain without replay.
 
-Scenes containing captured queue bookmarks or backups, raw URI playback
-metadata, or resolved favorite sources show why editing is unavailable. Their
-public replacement representation cannot preserve every captured field, so
-the editor does not offer a partial replacement. The dashboard retains its
-separate capture and recall workflow.
+For a captured source, **Keep the saved source** copies the original source inside
+the daemon. Queue contents, duplicate occurrences, the selected position,
+playback metadata and source identity remain intact without passing private
+fields through the browser. The destination must resolve to the same current
+room and household as the original saved group; choose a new source to move it.
+Captured queues also retain their saved physical player identity. Changing the saved
+playing setting changes future recall intent, not current playback. An omitted
+setting retains the original intent, including an unspecified one.
+
+The editor still rechecks the exact saved revision at confirmation. A different
+destination room, a missing original group, or a changed captured queue player
+or household cannot silently retarget the captured source. This editing
+operation preserves the saved evidence; it does not refresh a queue bookmark
+or promise that its original queue is still available for recall. The dashboard
+retains its separate capture and recall workflow.
 
 ## Native Apple remote
 
@@ -86,6 +98,57 @@ Use the literal `absent` for a create-only save.
 For HTTP, `PUT /scenes/{name}` and `DELETE /scenes/{name}` take
 `expected_revision` in their JSON request body. A forwarded stdio MCP call
 retains that body all the way to the daemon, including for DELETE.
+
+### Retain an existing group's captured source
+
+An authored replacement can refer to the original stored source with
+`{"kind":"saved","name":"<original group coordinator>"}`. Read the saved
+scene first and use that group's exact `coordinator` string for `name`. Supply
+the same scene's `revision` as the request's `expected_revision`; an omitted
+revision or `absent` cannot retain a source. The server copies the complete
+stored source only after authorizing the replacement and checking its revision.
+
+For example, a replacement that keeps one captured source while lowering its
+saved volume is:
+
+```json
+{
+  "expected_revision": "<revision from GET /scenes/Evening>",
+  "groups": [{
+    "coordinator": "Kitchen@S1",
+    "members": [],
+    "source": {"kind": "saved", "name": "Kitchen@S1"}
+  }],
+  "volumes": {"Kitchen@S1": 18},
+  "mutes": {}
+}
+```
+
+This is a complete replacement definition: include all groups, volume settings
+and mute settings that should remain. The reference copies the source and, when
+`playing` is omitted, its saved playback intent; it does not copy omitted groups
+or room settings. A source can be retained only once and must remain on its
+currently resolved coordinator room in the same household. It cannot import a source
+from another scene or accept client-provided private metadata. Queue bookmarks
+and backups retain their original player and household constraints. Favorites
+retain their saved identity without a new catalog lookup.
+
+The CLI's `--from` TOML accepts the same reference:
+
+```toml
+[[groups]]
+coordinator = "Kitchen@S1"
+source = { kind = "saved", name = "Kitchen@S1" }
+
+[volumes]
+"Kitchen@S1" = 18
+```
+
+Run `fsonos scene save Evening --from evening.toml --expected-revision <revision>`.
+For MCP, put the authored definition in `scene` and supply `expected_revision`
+beside `name`. Successful saves return the actual stored source kind, not the
+temporary `saved` reference. Existing configuration undo can restore the entire
+previous scene, including its private source evidence.
 
 A mismatch returns `CONFIG_CHANGED` without overwriting or deleting the
 newer definition. Read the current scene and review a new change. Do not
@@ -131,6 +194,22 @@ node --test scripts/test-scene-editing.cjs scripts/test-remote-scenes.cjs \
 The editor tests exercise the actual panel's edit, review and save flow, exact
 typed-definition round trips, room scopes, DJ fields and expiry, repeated
 tracks, source replacement, concurrent edits, cancellation and uncertain saves.
+Retained-source cases also cover queue bookmarks and backups, URI metadata,
+favorites, frozen native occurrences, implicit playback, removal of an earlier
+group and exact source confirmation after saving.
+
+The server's retained-source regressions cover complete private source
+preservation, exact configuration undo, revision and author checks, physical
+queue identity and a competing private-source edit during preparation:
+
+```bash
+cargo test -p fsonos-api --lib surface::scenes::retained
+```
+
+The focused scene, native-selection and routine JavaScript run passed 270 tests.
+The changed Rust files pass the pinned formatter. The new Rust tests still
+require execution: the workspace check was killed while compiling the unchanged
+`asupersync` dependency, before project code was checked.
 
 The CLI/MCP regression cases exercise create-only authoring, matching
 replacement, stale captures and queue backups, stale deletion, successful

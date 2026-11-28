@@ -753,6 +753,15 @@ the DJ and scenes) to any
 device on your tailnet. The daemon keeps the DJ's library fresh on its own,
 and `fsonos dj sync` refreshes it on demand.
 
+Captured scenes can be edited in the phone remote while keeping their exact
+saved music. **Keep the saved source** retains queue bookmarks and backups, native
+track metadata, radio sources and favorites inside the daemon while you change
+room levels, grouping or future playback intent. Each save checks the reviewed
+scene revision and the original source room; captured queues keep their player
+and household binding. CLI and MCP authored scene edits support the same
+operation. Editing does not change current playback. See
+[Scene edits](docs/SCENE_EDITS.md).
+
 The graphical [Listening Studio](docs/DASHBOARD.md) at `/dashboard` also offers
 **Standing taste** for persistent DJ preferences across every group, including
 favored and avoided music, default energy, explicit content, pins and bans.

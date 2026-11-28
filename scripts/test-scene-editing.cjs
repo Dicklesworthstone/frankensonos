@@ -47,6 +47,13 @@ function fixture(initial = scene()) {
       assert.equal(options.body.expected_revision, old?.revision ?? 'absent');
       const { expected_revision, ...definition } = clone(options.body);
       for (const group of definition.groups) {
+        if (group.source.kind === 'saved') {
+          const original = old.groups.find(saved => saved.coordinator === group.source.name);
+          assert.ok(original, 'the saved source belongs to the exact old group');
+          group.source = clone(original.source);
+          if (group.playing == null) group.playing = original.playing;
+          continue;
+        }
         if (group.source.kind === 'sonos_playlist') {
           const identity = f.resolve(group.coordinator).rooms[0], saved = f.playlists.find(row => row.id === group.source.name);
           group.source.playlist = { household: identity.household, id: saved.id, title: saved.title };
@@ -225,22 +232,88 @@ test('removing an earlier group does not shift the surviving group’s original 
   assert.deepEqual(sent.body.volumes, original.volumes);
 });
 
-test('captured queue, backup, URI and favorite scenes refuse partial editing with a useful explanation', async () => {
+test('captured queue, backup, URI, favorite and frozen native track scenes retain their exact saved source while levels and intent change', async () => {
   const queue = { coordinator: 'RINCON_HH_S1_Den', household: 'HH_S1', update_id: 7, track: 1, position_secs: 23, play_mode: 'NORMAL', boot_seq: 8 };
-  for (const [source, reason] of [
-    [{ kind: 'queue', queue }, /captured queue/],
-    [{ kind: 'queue_backup', queue: { ...queue, total: 3 } }, /captured queue/],
-    [{ kind: 'uri', uri: 'https://example.test/radio' }, /metadata/],
-    [{ kind: 'favorite', name: 'Radio', uri: 'x-rincon-mp3radio:https://example.test/radio' }, /saved source identity/],
+  for (const source of [
+    { kind: 'queue', queue },
+    { kind: 'queue_backup', queue: { ...queue, total: 3 } },
+    { kind: 'uri', uri: 'https://example.test/radio' },
+    { kind: 'favorite', name: 'Radio', uri: 'x-rincon-mp3radio:https://example.test/radio' },
+    { kind: 'sonos_playlist_tracks', name: 'SQ:7',
+      playlist: { household: 'HH_S1', id: 'SQ:7', title: 'Original native playlist' },
+      tracks: [
+        { source_uri: 'x-file-cifs://example.invalid/opening.flac', title: 'Opening' },
+        { source_uri: 'x-sonos-http:catalog.mp3?sid=7&flags=8224&sn=4', title: 'Native service' },
+        { source_uri: 'x-file-cifs://example.invalid/opening.flac', title: 'Opening' },
+      ] },
   ]) {
-    const f = fixture(scene({ groups: [scene().groups[0], { coordinator: 'Office@HH_S2', members: [], source, playing: true }] }));
-    await f.control.refresh(); const before = f.calls.length;
-    assert.equal(await f.control.beginEdit('Evening'), false);
-    assert.match(f.control.state.message, reason);
-    assert.equal(f.control.state.draft, null);
-    assert.equal(f.calls.length, before);
+    const original = scene({ groups: [{ ...scene().groups[0], source, playing: true }] });
+    const f = fixture(original); await f.open();
+    assert.equal(f.control.state.draft.groups[0].kind, 'saved');
+    f.control.editRoom('Den@HH_S1', 'volumes', '19');
+    f.control.editGroup(f.control.state.draft.groups[0], 'playing', 'pause');
     assert.deepEqual(f.writes(), []);
+    const sent = await f.save();
+    assert.deepEqual(sent.body.groups[0], { coordinator: 'Den', members: ['Hall@HH_S1'],
+      source: { kind: 'saved', name: 'Den' }, playing: false });
+    assert.equal(sent.body.expected_revision, original.revision);
+    assert.equal(sent.body.volumes.Den, 19);
+    assert.deepEqual(f.control.state.saved.groups[0].source, Scenes.sceneOf(original).groups[0].source);
+    assert.equal(f.calls.filter(call => ['favorites', 'sonosPlaylists', 'sonosPlaylistTracks'].includes(call.operation)).length, 0);
   }
+});
+
+test('omitted saved playback intent remains omitted while the stored private source is retained', async () => {
+  const original = scene({ groups: [{ ...scene().groups[0], source: { kind: 'uri', uri: 'https://example.test/radio' }, playing: null }] });
+  const f = fixture(original); await f.open();
+  assert.equal(f.control.state.draft.groups[0].playing, 'keep');
+  f.control.editRoom('Den@HH_S1', 'volumes', '18');
+  const sent = await f.save();
+  assert.equal(Object.hasOwn(sent.body.groups[0], 'playing'), false);
+  assert.equal(f.control.state.saved.groups[0].playing, null);
+});
+
+test('removing another group does not retarget a retained source by shifted array position', async () => {
+  const original = scene({ groups: [scene().groups[0], { coordinator: 'Office@HH_S2', members: [],
+    source: { kind: 'uri', uri: 'https://example.test/office' }, playing: true }] });
+  const f = fixture(original); await f.open();
+  f.control.removeGroup(f.control.state.draft.groups[0]);
+  const sent = await f.save();
+  assert.deepEqual(sent.body.groups[0].source, { kind: 'saved', name: 'Office@HH_S2' });
+  assert.equal(f.control.state.saved.groups[0].source.uri, 'https://example.test/office');
+});
+
+test('changing a retained source coordinator requires a deliberate new source', async () => {
+  const f = fixture(scene({ groups: [{ ...scene().groups[0], source: { kind: 'uri', uri: 'https://example.test/radio' }, playing: true }] }));
+  await f.open();
+  f.control.editGroup(f.control.state.draft.groups[0], 'coordinator', 'Kitchen@HH_S1');
+  assert.equal(f.control.state.draft.groups[0].kind, 'keep');
+  assert.equal(f.control.state.draft.groups[0].savedSource, undefined);
+  f.control.editGroup(f.control.state.draft.groups[0], 'kind', 'saved');
+  assert.equal(await f.control.reviewDefinition(), false);
+  assert.match(f.control.state.message, /original scene group/);
+  assert.deepEqual(f.writes(), []);
+});
+
+test('an explicit new URI replaces a retained source instead of sending its private metadata', async () => {
+  const f = fixture(scene({ groups: [{ ...scene().groups[0], source: { kind: 'uri', uri: 'https://example.test/radio' }, playing: true }] }));
+  await f.open();
+  f.control.editGroup(f.control.state.draft.groups[0], 'kind', 'uri');
+  f.control.editGroup(f.control.state.draft.groups[0], 'value', 'https://example.test/new');
+  const sent = await f.save();
+  assert.deepEqual(sent.body.groups[0].source, { kind: 'uri', uri: 'https://example.test/new' });
+});
+
+test('a retained favorite readback must confirm its stored URI after exactly one write', async () => {
+  const f = fixture(scene({ groups: [{ ...scene().groups[0], source: { kind: 'favorite', name: 'Radio', uri: 'https://example.test/original' }, playing: false }] }));
+  await f.open(); assert.equal(await f.control.reviewDefinition(), true);
+  f.hook = async (operation, options) => operation === 'sceneSave'
+    ? { ...f.rows[0], revision: 'scene-v1:changed', groups: [{ ...f.rows[0].groups[0], source: { kind: 'favorite', name: 'Radio', uri: 'https://example.test/replaced' } }] } : undefined;
+  const pending = f.control.state.pending;
+  assert.equal(await f.control.confirm(pending), false);
+  assert.match(f.control.state.message, /did not confirm.*uncertain/);
+  assert.equal(await f.control.confirm(pending), false);
+  assert.equal(f.writes().length, 1);
 });
 
 test('an uneditable implicit source playback state, empty scene or missing revision is not normalized into a different scene', async () => {
@@ -443,18 +516,28 @@ test('actual scene panel opens an existing DJ scene, changes playback and saves 
   panel.dispose();
 });
 
-test('actual scene cards explain unsupported captured-source editing and keep it disabled', async t => {
+test('actual scene panel preserves captured URI evidence while changing a saved volume', async t => {
   const prior = global.document, dom = sceneDocument(); global.document = dom.document;
   t.after(() => { if (prior === undefined) delete global.document; else global.document = prior; });
   const f = fixture(scene({ groups: [{ coordinator: 'Den', members: [], source: { kind: 'uri', uri: 'https://example.test/radio' }, playing: true }] }));
   const panel = Scenes.panel({ call: f.call, el: dom.el });
   panel.node.open = true;
   await panel.node.querySelector('[data-scene-focus="refresh"]').dispatch('click');
-  const edit = panel.node.querySelector('[data-scene-focus="edit-Evening"]');
-  assert.equal(edit.disabled, true);
-  assert.match(panel.node.textContent, /public scene view omits playback metadata/);
-  await edit.dispatch('click');
+  const control = key => panel.node.querySelector(`[data-scene-focus="${key}"]`);
+  assert.equal(control('edit-Evening').disabled, false);
+  await control('edit-Evening').dispatch('click');
+  assert.equal(control('source-1').value, 'saved');
+  assert.match(panel.node.textContent, /https:\/\/example.test\/radio/);
+  assert.match(panel.node.textContent, /daemon keeps this exact saved source/);
+  control('level-Den@HH_S1').value = '17';
+  await control('level-Den@HH_S1').dispatch('input');
   assert.deepEqual(f.writes(), []);
+  await control('review-definition').dispatch('click');
+  await control('confirm').dispatch('click');
+  assert.equal(f.writes().length, 1);
+  assert.equal(f.writes()[0].body.volumes.Den, 17);
+  assert.deepEqual(f.writes()[0].body.groups[0].source, { kind: 'saved', name: 'Den' });
+  assert.equal(f.rows[0].groups[0].source.uri, 'https://example.test/radio');
   panel.dispose();
 });
 

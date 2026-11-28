@@ -47,6 +47,7 @@ mod dj_start;
 mod line_in;
 mod native_tracks;
 mod queue_undo;
+mod retained;
 mod sonos_playlist;
 mod tracks;
 
@@ -90,10 +91,16 @@ pub struct SceneGroupDto {
 /// reference, a durable `queue_backup`, ordered concrete Spotify `tracks`, or
 /// exact native `sonos_playlist_tracks` captured from reviewed playlist occurrences,
 /// or a physical `line_in` selected by its exact input player in `name`.
+/// When replacing an observed scene, `saved` with its original group's exact
+/// coordinator in `name` retains that group's complete stored source. It needs
+/// `expected_revision` and cannot move the source to another physical room.
 /// References require the original unchanged queue. Backups retain its
 /// ordered contents and can reconstruct them on the original player.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SceneSourceDto {
+    /// Source variant. `saved` retains an original group's private source while
+    /// replacing that exact scene revision; supply only `name`, the original
+    /// group's exact saved coordinator. It cannot be used to create a scene.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -402,7 +409,8 @@ pub struct SceneGroupDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SceneSourceDto>,
     /// Playing, or else paused. By default a group with a source other than
-    /// `keep` plays, and a `keep` group's playback is left as it is.
+    /// `keep` plays, and a `keep` group's playback is left as it is. A `saved`
+    /// source instead preserves the original scene's optional playback intent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playing: Option<bool>,
 }
@@ -413,6 +421,7 @@ impl SceneDefinition {
     pub fn validate_sources(&self) -> Result<(), Failure> {
         for group in &self.groups {
             if let Some(source) = &group.source
+                && retained::requested(source)?.is_none()
                 && line_in::requested(source)?.is_none()
                 && native_tracks::requested(source)?.is_none()
                 && sonos_playlist::requested(source)?.is_none()
@@ -1388,15 +1397,28 @@ impl Surface {
         }
         def.validate_sources()?;
         let observed = self.observe_scene_change(client, tool, name, expected_revision)?;
+        retained::require_revision(def, expected_revision)?;
         let households = self.scene_house()?;
+        let retained = retained::resolve(def, observed.as_ref(), &households)?;
         let mut sources: BTreeMap<_, _> = sonos_playlist::resolve(self, def, &households)?
             .into_iter()
             .map(|(index, playlist)| (index, SceneSource::SonosPlaylist { playlist }))
             .collect();
         sources.extend(native_tracks::resolve(self, def, &households)?);
         sources.extend(line_in::resolve(self, def, &households)?);
+        sources.extend(
+            retained
+                .iter()
+                .map(|(index, group)| (*index, group.source.clone())),
+        );
         let mut scene = def.scene(name, &households, &sources)?;
-        for group in &mut scene.groups {
+        for (index, group) in scene.groups.iter_mut().enumerate() {
+            if let Some(saved) = retained.get(&index) {
+                // A retained source is not resolved from a later favorite or
+                // catalog, and an omitted intent keeps its original semantics.
+                group.playing = def.groups[index].playing.or(saved.playing);
+                continue;
+            }
             if let SceneSource::Dj {
                 mood: Some(mood), ..
             } = &mut group.source

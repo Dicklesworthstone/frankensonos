@@ -325,7 +325,7 @@ async fn list_scenes(ctx: &McpContext) -> McpResult<CompleteResult<FinalCallTool
 }
 
 #[tool(
-    description = "Save a scene called `name` (1-64 characters): the house as it is now (how the rooms group, each room's volume and mute, what each group plays and whether it plays), or, with `scene`, the one it writes out: {\"groups\": [{\"coordinator\": room, \"members\": [rooms], \"source\": {\"kind\": \"favorite\", \"name\": title} (or kind tracks with tracks [{source_uri: Spotify track/episode URI or link, title: optional text}, ...] containing 1-10 entries in exact order with duplicates retained, or kind line_in with name set to the exact input player from list_line_in, or kind sonos_playlist with name set to the target household’s exact SQ: id, or kind sonos_playlist_tracks with name set to that id and selection {zone: original source room, positions: [3, 1, 3], expected_revision: observed playlist contents revision}, or kind dj with optional mood and direction {constraints: {include_artists: [names], include_genres: [genres], ...}, for_secs: 7200}, uri with a stream uri or a Spotify track, album, playlist, artist, episode or show link, keep), \"playing\": bool}], \"volumes\": {room: 0-100}, \"mutes\": {room: bool}}. A captured DJ retains its added filters and remaining duration, renewed on recall; an explicit empty direction without a mood clears prior steering. All steering constraint fields supported by add_schedule are accepted. Capturing an ordinary queue saves its selected occurrence, elapsed time and known play mode as a bookmark by default. With backup_queues true, complete ordered contents are retained (up to 1000 entries and 4 MiB per queue) and recall can rebuild the original player's queue after edits or a restart. Recall replaces that player's current queue; a complete verified scene on unchanged groups can retain bounded queue-content and scoped-level undo. Inspect the result and undo preview for eligibility. Capture fails if a queue cannot be saved completely. The option cannot accompany scene. Captured queue sources cannot be authored; omit scene to capture them. Its rooms must be in the house now, and its favorites in their group's household. A line_in source retains the exact physical input and household, including a stereo secondary jack. Recall checks input capability before regrouping or volume changes, preserves both queues, and playing false loads silently. A tracks source retains concrete identities and optional titles; each recall replaces the queue through the destination household’s own renderer, and playing false loads it silently. A sonos_playlist_tracks source saves 1–10 exact native occurrences, including local files and non-Spotify tracks, with speaker-owned metadata and the original household. Recall retains that exact order and repeats after playlist edits or removal; playing false loads silently. It cannot be retargeted to another household. A sonos_playlist source pins the household, native id and current title; every recall replaces the queue from that playlist’s current contents, refuses missing or renamed identities, and can retain bounded queue-content undo after a complete verified recall on unchanged groups. A scene of the same name (case ignored) is replaced. Pass expected_revision from get_scene or list_scenes to replace only the reviewed definition, or absent to create only an unused name; CONFIG_CHANGED preserves a competing edit and requires a fresh read. Nothing on the speakers changes. Artist and show URIs are stored without catalog access, then resolve on each recall using the owner's Spotify sign-in."
+    description = "Save a scene called `name` (1-64 characters): the house as it is now (how the rooms group, each room's volume and mute, what each group plays and whether it plays), or, with `scene`, the one it writes out: {\"groups\": [{\"coordinator\": room, \"members\": [rooms], \"source\": {\"kind\": \"favorite\", \"name\": title} (or kind tracks with tracks [{source_uri: Spotify track/episode URI or link, title: optional text}, ...] containing 1-10 entries in exact order with duplicates retained, or kind line_in with name set to the exact input player from list_line_in, or kind sonos_playlist with name set to the target household’s exact SQ: id, or kind sonos_playlist_tracks with name set to that id and selection {zone: original source room, positions: [3, 1, 3], expected_revision: observed playlist contents revision}, or kind dj with optional mood and direction {constraints: {include_artists: [names], include_genres: [genres], ...}, for_secs: 7200}, uri with a stream uri or a Spotify track, album, playlist, artist, episode or show link, keep), \"playing\": bool}], \"volumes\": {room: 0-100}, \"mutes\": {room: bool}}. A captured DJ retains its added filters and remaining duration, renewed on recall; an explicit empty direction without a mood clears prior steering. All steering constraint fields supported by add_schedule are accepted. Capturing an ordinary queue saves its selected occurrence, elapsed time and known play mode as a bookmark by default. With backup_queues true, complete ordered contents are retained (up to 1000 entries and 4 MiB per queue) and recall can rebuild the original player's queue after edits or a restart. Recall replaces that player's current queue; a complete verified scene on unchanged groups can retain bounded queue-content and scoped-level undo. Inspect the result and undo preview for eligibility. Capture fails if a queue cannot be saved completely. The option cannot accompany scene. Captured queue sources cannot be authored; omit scene to capture them. To edit an existing scene while retaining its full private source metadata or queue backup, use kind saved with name equal to the exact original group coordinator from get_scene, and supply that scene’s exact expected_revision. The retained source stays on its original physical room and household; omitted playing preserves its saved intent. The public read need not expose private source fields. Its rooms must be in the house now, and its favorites in their group's household. A line_in source retains the exact physical input and household, including a stereo secondary jack. Recall checks input capability before regrouping or volume changes, preserves both queues, and playing false loads silently. A tracks source retains concrete identities and optional titles; each recall replaces the queue through the destination household’s own renderer, and playing false loads it silently. A sonos_playlist_tracks source saves 1–10 exact native occurrences, including local files and non-Spotify tracks, with speaker-owned metadata and the original household. Recall retains that exact order and repeats after playlist edits or removal; playing false loads silently. It cannot be retargeted to another household. A sonos_playlist source pins the household, native id and current title; every recall replaces the queue from that playlist’s current contents, refuses missing or renamed identities, and can retain bounded queue-content undo after a complete verified recall on unchanged groups. A scene of the same name (case ignored) is replaced. Pass expected_revision from get_scene or list_scenes to replace only the reviewed definition, or absent to create only an unused name; CONFIG_CHANGED preserves a competing edit and requires a fresh read. Nothing on the speakers changes. Artist and show URIs are stored without catalog access, then resolve on each recall using the owner's Spotify sign-in."
 )]
 async fn save_scene(
     ctx: &McpContext,
@@ -520,7 +520,9 @@ mod tests {
         assert!(!revision.is_empty());
         assert_eq!(
             text(&got),
-            format!("Evening: Kitchen + Office: favorite Night Radio, playing\nRevision: {revision}")
+            format!(
+                "Evening: Kitchen + Office: favorite Night Radio, playing\nRevision: {revision}"
+            )
         );
         let unknown = error_text(b.get_scene("Morning"));
         assert!(unknown.starts_with("UNKNOWN_SCENE: "), "{unknown}");
@@ -628,6 +630,27 @@ mod tests {
                 json!(["PUT", "/scenes/Evening", null]),
                 json!(["PUT", "/scenes/Evening", {"backup_queues": true}]),
             ]
+        );
+    }
+
+    #[test]
+    fn retained_scene_source_forwards_its_exact_reference_and_reviewed_revision() {
+        let daemon = Arc::new(CaptureDaemon::default());
+        let b = backend(Client::McpStdio, &[]).with_daemon(daemon.clone());
+        let definition = json!({
+            "groups": [{
+                "coordinator": "Kitchen@S1",
+                "source": {"kind": "saved", "name": "Kitchen@S1"}
+            }],
+            "volumes": {"Kitchen@S1": 18}
+        });
+        b.save_scene_from_revision("Evening", &definition, Some("scene-v1:observed"))
+            .unwrap();
+        let mut expected = definition;
+        expected["expected_revision"] = json!("scene-v1:observed");
+        assert_eq!(
+            *daemon.0.lock().unwrap(),
+            [json!(["PUT", "/scenes/Evening", expected])]
         );
     }
 

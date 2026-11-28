@@ -46,7 +46,10 @@ enum SceneAction {
         /// `line_in` with the discovered exact input player in `name`,
         /// `tracks` with an ordered 1-10 `tracks = [{ source_uri = "spotify:track:…", title = "…" }]`,
         /// a `uri`, or `keep`) and `playing`; `[volumes]` and
-        /// `[mutes]` by room.
+        /// `[mutes]` by room. To edit a captured scene without losing its
+        /// source metadata or queue backup, use `kind = "saved"` with
+        /// `name` equal to that saved group's coordinator and supply its
+        /// exact --expected-revision. The source stays on its original room.
         #[arg(long, value_name = "FILE")]
         from: Option<PathBuf>,
         /// Back up complete ordinary queues. Recall replaces the original
@@ -614,5 +617,27 @@ mod tests {
         assert_eq!(tracks[2].title.as_deref(), Some("Reprise"));
         assert_eq!(definition.groups[0].playing, Some(false));
         assert_eq!(definition.volumes["Kitchen@S1"], 20);
+    }
+
+    #[test]
+    fn a_scene_file_retains_a_saved_source_without_reconstructing_its_metadata() {
+        let definition: SceneDefinition = toml::from_str(
+            r#"
+            [[groups]]
+            coordinator = "Kitchen@S1"
+            source = { kind = "saved", name = "Kitchen@S1" }
+            [volumes]
+            "Kitchen@S1" = 18
+            "#,
+        )
+        .unwrap();
+        definition.validate_sources().unwrap();
+        let source = definition.groups[0].source.as_ref().unwrap();
+        assert_eq!(source.kind, "saved");
+        assert_eq!(source.name.as_deref(), Some("Kitchen@S1"));
+        assert!(source.uri.is_none());
+        assert!(source.queue.is_none());
+        assert_eq!(definition.groups[0].playing, None);
+        assert_eq!(definition.volumes["Kitchen@S1"], 18);
     }
 }

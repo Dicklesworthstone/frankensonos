@@ -333,19 +333,17 @@ const ScenesRemote = (() => {
       group: { target: group.target, members: [...group.members].sort() } });
   }
 
-  // Captured queues and URI metadata deliberately do not have an authored
-  // round trip. Never open a partial editor that would discard those fields.
+  // Keep private captured evidence on the daemon. A reference is bound to
+  // the exact scene revision and original group, never copied from a DTO.
+  const retainSource = kind => ['queue', 'queue_backup', 'uri', 'favorite', 'sonos_playlist_tracks'].includes(kind);
   function editingIssue(scene) {
     if (!validRevision(scene.revision)) return 'Refresh scenes from a daemon that provides editing revisions.';
     if (!text(scene.name, 64) || scene.name !== scene.name.trim()) return 'This saved name cannot be retained by the scene editor.';
     if (scene.groups.length > 32) return 'This scene has more than the editor’s 32 groups. Its saved definition is unchanged.';
     for (const group of scene.groups) {
       const kind = group.source.kind;
-      if (['queue', 'queue_backup'].includes(kind)) return 'Editing is unavailable for captured queue bookmarks and backups: the public save API cannot preserve their captured contents and identity.';
-      if (kind === 'uri') return 'Editing is unavailable for captured URI sources: the public scene view omits playback metadata that a replacement could lose.';
-      if (kind === 'favorite') return 'Editing is unavailable for favorite scenes: replacing their definition would resolve the favorite again instead of preserving its saved source identity.';
-      if (!['keep', 'dj', 'tracks', 'sonos_playlist', 'line_in'].includes(kind)) return 'This scene contains a source the editor cannot preserve.';
-      if (kind !== 'keep' && group.playing == null) return 'This scene has an implicit source playback setting that the replacement API cannot retain exactly.';
+      if (!retainSource(kind) && !['keep', 'dj', 'tracks', 'sonos_playlist', 'line_in'].includes(kind)) return 'This scene contains a source the editor cannot preserve.';
+      if (kind !== 'keep' && !retainSource(kind) && group.playing == null) return 'This scene has an implicit source playback setting that the replacement API cannot retain exactly.';
     }
     if (!scene.groups.length && !Object.keys(scene.volumes).length && !Object.keys(scene.mutes).length) {
       return 'An empty saved definition cannot be edited: an empty save request captures the house instead.';
@@ -382,6 +380,10 @@ const ScenesRemote = (() => {
           members: Object.fromEntries(group.members.map(ref => [target(ref), ref])) },
         kind: source.kind, value: source.kind === 'dj' ? source.mood || '' : source.name || '',
         playing: group.playing == null ? 'keep' : group.playing ? 'play' : 'pause' };
+      if (retainSource(source.kind)) {
+        draft.kind = 'saved'; draft.value = '';
+        draft.savedSource = { name: group.coordinator, target: coordinator, source, playing: group.playing };
+      }
       if (source.kind === 'tracks') {
         draft.importedTracks = source.tracks;
         draft.value = source.tracks.map(track => track.source_uri
@@ -453,10 +455,17 @@ const ScenesRemote = (() => {
         if (room(target).household !== leader.household) throw new Error('Rooms in different households cannot share a group.');
         used.add(target);
       }
-      if (!['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj'].includes(g.kind)
+      if (!['keep', 'saved', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj'].includes(g.kind)
           || !['keep', 'play', 'pause'].includes(g.playing)
-          || (g.kind !== 'keep' && g.playing === 'keep')) throw new Error('Choose a source and explicit playback setting.');
+          || (!['keep', 'saved'].includes(g.kind) && g.playing === 'keep')) throw new Error('Choose a source and explicit playback setting.');
       const source = { kind: g.kind };
+      if (g.kind === 'saved') {
+        if (!g.savedSource || g.savedSource.target !== g.coordinator || !draft.references?.[g.savedSource.name]) {
+          throw new Error('A saved source must stay with its original scene group. Choose a new source to change the coordinator.');
+        }
+        if (g.playing === 'keep' && g.savedSource.playing != null) throw new Error('Choose Playing or Paused for this saved source.');
+        source.name = g.savedSource.name;
+      }
       if (g.kind === 'uri') source.uri = sourceUri(g.value);
       if (g.kind === 'tracks') source.tracks = g.importedTracks ? queueApi().readTracks(g.importedTracks) : trackSelection(g.value);
       if (g.kind === 'sonos_playlist_tracks') {
@@ -513,8 +522,8 @@ const ScenesRemote = (() => {
   // The daemon enriches favorite sources with a renderer URI that the
   // read-only FavoriteDto deliberately does not expose. Compare every authored
   // field while leaving that server-learned field out of the save check.
-  function authoredSignature(scene) {
-    return signature({ ...scene, revision: null, groups: scene.groups.map((g) => g.source.kind === 'favorite'
+  function authoredSignature(scene, retained = []) {
+    return signature({ ...scene, revision: null, groups: scene.groups.map((g, index) => retained.includes(index) ? g : g.source.kind === 'favorite'
       ? { ...g, source: { ...g.source, uri: null } } : ['sonos_playlist', 'sonos_playlist_tracks'].includes(g.source.kind)
         ? { ...g, source: { ...g.source, playlist: { ...g.source.playlist, household: null } } } : g) });
   }
@@ -526,7 +535,11 @@ const ScenesRemote = (() => {
     for (let i = 0; i < prepared.body.groups.length; i++) {
       if (!active()) return null;
       const group = prepared.body.groups[i], source = group.source;
-      if (source.kind === 'favorite') {
+      if (source.kind === 'saved') {
+        const saved = draft.groups[i].savedSource;
+        preview.groups[i].source = structuredClone(saved.source);
+        dependencies.push({ kind: 'saved', index: i, name: saved.name, source: saved.source });
+      } else if (source.kind === 'favorite') {
         const values = await call('favorites', { query: { zone: group.coordinator } });
         if (!active()) return null;
         if (!Array.isArray(values) || values.length > 10000
@@ -651,8 +664,13 @@ const ScenesRemote = (() => {
         if (expected && JSON.stringify(identity) !== JSON.stringify(expected.identity)) {
           throw new Error('The saved scene’s source destination changed.');
         }
-        for (const group of saved.groups.filter((g) => g.coordinator === target && ['sonos_playlist', 'sonos_playlist_tracks'].includes(g.source.kind))) {
-          if (target !== `${identity.room}@${group.source.playlist.household}`) {
+        for (const [index, group] of saved.groups.entries()) {
+          if (group.coordinator !== target || !['sonos_playlist', 'sonos_playlist_tracks'].includes(group.source.kind)) continue;
+          const retained = prepared.dependencies.some(d => d.kind === 'saved' && d.index === index);
+          // Retained sources keep their exact original household evidence and
+          // may already use a valid unqualified room name. Compare that complete
+          // source below; newly authored playlists must confirm their binding.
+          if (!retained && target !== `${identity.room}@${group.source.playlist.household}`) {
             throw new Error('The saved playlist scene did not confirm its pinned household.');
           }
         }
@@ -669,7 +687,8 @@ const ScenesRemote = (() => {
     const comparable = { ...saved,
       groups: saved.groups.map((g) => ({ ...g, coordinator: mapped.get(g.coordinator), members: g.members.map((m) => mapped.get(m)) })),
       volumes: settings(saved.volumes), mutes: settings(saved.mutes) };
-    if (authoredSignature(comparable) !== authoredSignature(prepared.preview)) {
+    const retained = prepared.dependencies.filter(d => d.kind === 'saved').map(d => d.index);
+    if (authoredSignature(comparable, retained) !== authoredSignature(prepared.preview, retained)) {
       throw new Error('The reply did not confirm the reviewed custom scene definition.');
     }
   }
@@ -896,6 +915,7 @@ const ScenesRemote = (() => {
       }
       if (key === 'coordinator') {
         delete next.roomReferences;
+        delete next.savedSource;
         const sameInputHouse = group.kind === 'line_in'
           && state.rooms.find(r => r.target === value)?.household === (group.savedLineIn?.household
             ?? state.rooms.find(r => r.target === group.coordinator)?.household);
@@ -1273,7 +1293,8 @@ const ScenesRemote = (() => {
               ? [...g.members, r.target] : g.members.filter((v) => v !== r.target)) }), r.target));
         }
         field.append(members, select(`Group ${i + 1} source`, `source-${g.id}`, g.kind,
-          [['keep', 'Keep the current source'], ['favorite', 'Sonos favorite'], ['sonos_playlist', 'Saved Sonos playlist'],
+          [...(g.savedSource ? [['saved', 'Keep the saved source']] : []), ['keep', 'Keep the current source'],
+            ['favorite', 'Sonos favorite'], ['sonos_playlist', 'Saved Sonos playlist'],
             ...(g.nativeSelection ? [['sonos_playlist_tracks', 'Selected native playlist occurrences']] : []),
             ['line_in', 'Physical line-in'], ['uri', 'Music URI or Spotify link'], ['tracks', 'Ordered tracks or episodes'], ['dj', 'DJ']],
           (v) => {
@@ -1281,6 +1302,12 @@ const ScenesRemote = (() => {
               void control.loadSources(control.state.draft.groups.find((next) => next.id === g.id));
             }
           }, !lead));
+        if (g.kind === 'saved') {
+          field.append(el('pre', { class: 'scene-source-detail', 'aria-label': `Group ${i + 1} saved source`,
+            text: detail({ groups: [{ coordinator: g.coordinator, members: [], source: g.savedSource.source,
+              playing: g.savedSource.playing }], volumes: {}, mutes: {} }) }),
+          el('p', { text: 'The daemon keeps this exact saved source, including its playback metadata and captured queue contents. You can change members, levels and playback settings without recapturing music. Choosing another coordinator requires a new source.' }));
+        }
         if (g.kind === 'uri') {
           const label = 'Music URI or Spotify link';
           field.append(el('label', {}, label, el('input', { type: 'text', value: g.value,
@@ -1331,7 +1358,8 @@ const ScenesRemote = (() => {
           }
         }
         field.append(select(`Group ${i + 1} playback`, `playing-${g.id}`, g.playing,
-          [...(g.kind === 'keep' ? [['keep', 'Leave playback unchanged']] : []), ['play', 'Playing'], ['pause', 'Paused']],
+          [...(g.kind === 'keep' || (g.kind === 'saved' && g.savedSource.playing == null)
+            ? [['keep', g.kind === 'saved' ? 'Keep the saved playback setting' : 'Leave playback unchanged']] : []), ['play', 'Playing'], ['pause', 'Paused']],
           (v) => control.editGroup(g, 'playing', v)),
           button('Remove group', `remove-group-${g.id}`, () => control.removeGroup(g), busy));
         form.append(field);

@@ -1689,9 +1689,14 @@ fixed for routines. Unchanged fields retain exact room reference scope, DJ
 expiry seconds, legacy direction absence, track order and repeated occurrences.
 Review and confirmation recheck the saved revision, room identities and source
 dependencies before one conditional save, without changing music. Captured
-queue, URI-metadata and resolved-favorite sources remain unavailable for editing
-because the public replacement API cannot preserve all of their stored fields.
-Focused Node tests cover the shipped panel and conditional write path.
+queue bookmarks/backups, URI metadata, resolved favorites and native selections
+can retain their complete stored source through a revision-bound `saved`
+reference. The daemon copies private fields from the authorized original scene,
+preserves omitted playback intent and applies the existing conditional store
+and undo boundary. The destination must resolve to the original group's current
+room; captured queues also retain their physical coordinator and household.
+The phone editor exposes this as **Keep the saved source**; CLI and MCP authored
+replacements share the same contract. See [Scene edits](docs/SCENE_EDITS.md).
 
 Authored `kind: tracks` sources now retain 1–10 concrete Spotify track or
 episode identities with exact order, repeated occurrences and optional titles.
