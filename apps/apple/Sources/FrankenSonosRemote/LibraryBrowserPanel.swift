@@ -9,6 +9,7 @@ import FrankenSonosKit
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = ""
+    @State private var draft = CachedTrackDraft()
     @State private var actionProblem: String?
     private var catalog: LibraryCatalogModel { bridge.catalog }
     private var remote: RemoteModel { bridge.model }
@@ -16,21 +17,26 @@ import FrankenSonosKit
     private var validFilter: Bool { (try? LibraryBrowseRequest(query: filter)) != nil }
 
     var body: some View {
-        Group {
-            if catalog.playlist.isOpen { PlaylistContentsPanel(bridge: bridge) }
+        VStack(alignment: .leading, spacing: 16) {
+            if !draft.choices.isEmpty { selectionPanel }
+            if let actionProblem {
+                Label(actionProblem, systemImage: "exclamationmark.circle")
+                    .font(.callout).textSelection(.enabled)
+            }
+            if catalog.playlist.isOpen { PlaylistContentsPanel(bridge: bridge, addTrack: add) }
             else { catalogBody }
         }
         .onAppear {
             filter = catalog.request.query
             if scenePhase == .active { resume() }
         }
-        .onDisappear { catalog.suspend() }
+        .onDisappear { catalog.suspend(); draft = CachedTrackDraft() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { resume() }
-            else if phase == .background { catalog.suspend() }
+            else if phase == .background { catalog.suspend(); draft = CachedTrackDraft() }
         }
         .onChange(of: remote.active) { _, active in
-            if !active { catalog.suspend() }
+            if !active { catalog.suspend(); draft = CachedTrackDraft() }
             else if scenePhase == .active { resume() }
         }
         .onChange(of: filter) { _, value in
@@ -77,11 +83,6 @@ import FrankenSonosKit
                         }.buttonStyle(.bordered).disabled(!catalog.canRefresh)
                     }
                 }.remoteCard()
-            }
-            if let actionProblem {
-                Label(actionProblem, systemImage: "exclamationmark.circle")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).remoteCard()
             }
 
             if let page = catalog.page {
@@ -296,6 +297,14 @@ import FrankenSonosKit
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(!canPlay || selection == nil)
                 .accessibilityHint("Review playing this \(item.kind) in the selected group.")
+            if item.kind == "track", let selection {
+                Button {
+                    do { try add(catalog.trackChoice(selection)) }
+                    catch { actionProblem = error.localizedDescription }
+                } label: { Image(systemName: "text.badge.plus").frame(width: 44, height: 44) }
+                .buttonStyle(.plain).disabled(!remote.canSchedule || draft.choices.count >= CachedTrackDraft.limit)
+                .accessibilityLabel("Add \(item.title) to selected tracks")
+            }
             itemMenu(selection, title: item.title, in: zone)
         }.padding(12).background(RemoteStyle.surface, in: RoundedRectangle(cornerRadius: 18))
     }
@@ -353,6 +362,51 @@ import FrankenSonosKit
         prepare(in: zone) { try catalog.command(for: selection, action: action) }
     }
 
+    private func add(_ choice: CachedTrackChoice) throws {
+        guard remote.canSchedule else { throw ContractError.invalid("Finish the current review before choosing tracks.") }
+        try draft.add(choice)
+        actionProblem = nil
+    }
+
+    private var selectionPanel: some View {
+        let selection = draft, zone = remote.selectedZone
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Selected tracks (\(selection.choices.count)/\(CachedTrackDraft.limit))")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            ForEach(Array(selection.choices.enumerated()), id: \.element.id) { index, choice in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("\(index + 1). \(choice.title)")
+                        Text(choice.origin).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Menu {
+                        Button("Move earlier") { draft.move(choice.id, by: -1) }.disabled(index == 0)
+                        Button("Move later") { draft.move(choice.id, by: 1) }.disabled(index + 1 == selection.choices.count)
+                        Button("Repeat track") {
+                            do { try add(choice) } catch { actionProblem = error.localizedDescription }
+                        }.disabled(selection.choices.count >= CachedTrackDraft.limit)
+                        Button("Remove occurrence") { draft.remove(choice.id) }
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Edit selected track \(index + 1), \(choice.title)")
+                    .disabled(!remote.canSchedule)
+                }
+            }
+            Menu("Play or queue selected tracks") {
+                ForEach(SonosPlaylistAction.allCases, id: \.self) { action in
+                    Button(action.title) {
+                        prepare(in: zone) {
+                            guard let zone, draft == selection else { throw LibraryCatalogError.selectionExpired }
+                            return .cachedTracks(try CachedTrackSelection(selection, in: zone, action: action))
+                        }
+                    }
+                }
+            }.buttonStyle(.borderedProminent).disabled(!remote.canPrepare)
+            Button("Clear selection") { draft = CachedTrackDraft() }
+                .buttonStyle(.bordered).disabled(!remote.canSchedule)
+        }.remoteCard()
+    }
+
     private func resume() {
         guard remote.active else { return }
         catalog.resume()
@@ -380,6 +434,7 @@ import FrankenSonosKit
 /// Playlist positions identify cached source occurrences, never queue slots.
 @MainActor private struct PlaylistContentsPanel: View {
     @ObservedObject var bridge: RemoteBridge
+    let addTrack: (CachedTrackChoice) throws -> Void
     @State private var actionProblem: String?
     private var catalog: LibraryCatalogModel { bridge.catalog }
     private var detail: PlaylistContentsModel { catalog.playlist }
@@ -450,7 +505,7 @@ import FrankenSonosKit
                 Button("Next", systemImage: "chevron.right") { detail.nextPage() }
                     .disabled(!detail.canGoForward)
             }.buttonStyle(.bordered)
-            Text("Only this page is retained. Gaps are unavailable source entries; repeated tracks remain separate occurrences. Play selects one track, not the rest of the playlist.")
+            Text("Gaps mark unavailable source entries. Add individual occurrences to selected tracks to play or queue them in your chosen order.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -467,6 +522,10 @@ import FrankenSonosKit
                     Text("\(seconds / 60):\(String(format: "%02d", seconds % 60))").font(.caption.monospacedDigit())
                 }
             }.foregroundStyle(.secondary)
+            Button("Add to selected tracks", systemImage: "text.badge.plus") {
+                do { try addTrack(detail.trackChoice(item, from: observed.id)); actionProblem = nil }
+                catch { actionProblem = error.localizedDescription }
+            }.buttonStyle(.bordered).disabled(!detail.canChoose || !remote.canSchedule)
             Menu {
                 ForEach(PlaylistTrackSelection.Action.allCases, id: \.self) { action in
                     Button(action.title) { choose(item, observed: observed, action: action, in: zone) }

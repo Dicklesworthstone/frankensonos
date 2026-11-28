@@ -43,6 +43,27 @@ Only one read runs, and rapid changes coalesce to the latest navigation intent.
 Suspension cancels unsent work and rejects old replies. Failed reads retain an
 explicitly stale observation, with its original time and no actionable rows.
 
+## An ordered selection for one listening group
+
+In **Music → Library**, use the add-to-selection button beside a cached track, or
+**Add to selected tracks** inside a cached playlist. Browse another album,
+filter or page to add music from a different listing. The list follows the
+order you choose. Each row’s menu can move it earlier or later, repeat it or
+remove that occurrence. The draft holds up to ten occurrences, including repeats.
+
+Choose a group and open **Play or queue selected tracks**. **Play now**
+replaces that group's queue and starts the first selection. **Queue next**
+inserts after its current queue track (or appends when another source is
+active). **Add to end of queue** appends in order. Both queue actions keep
+playback in its current state.
+
+The review lists every track with its source and original collection. Preparing
+and confirming each reread the retained cache pages, group and destination
+queue. Repeats share the source read. A single confirmed request carries the
+ordered occurrences and the queue revision. Changed source pages or queues
+require a new review. A lost or inconsistent reply leaves the outcome
+uncertain. Closing the browser or backgrounding the app clears the local draft.
+
 ## Validation
 
 Run `swift test --package-path apps/apple --filter LibraryCatalog

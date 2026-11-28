@@ -233,6 +233,9 @@ public struct DaemonClient: Sendable {
     /// No command is retried, redirected, queued offline, or replayed after reconnect.
     public func perform(_ command: NativeCommand, in zone: Zone) async throws -> CommandReceipt {
         try Task.checkCancellation()
+        if case .cachedTracks(let selection) = command, selection.queueRevision == nil {
+            throw ContractError.invalid("Review these selected tracks and their destination queue before sending.")
+        }
         let payload = try command.payload(in: zone)
         // Grouping/move/party depend on current topology. Re-read immediately
         // before the write; failures here are definite because nothing has

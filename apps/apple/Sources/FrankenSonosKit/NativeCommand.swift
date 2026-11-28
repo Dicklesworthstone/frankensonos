@@ -20,6 +20,7 @@ public enum NativeCommand: Equatable, Sendable {
     case sonosPlaylistTracks(SonosPlaylistTracksSelection)
     case lineIn(LineInSelection)
     case playlistTrack(PlaylistTrackSelection)
+    case cachedTracks(CachedTrackSelection)
     case queuePlay(QueueItem, revision: String)
     case queueRemove(QueueItem, revision: String)
     case queueMove(QueueMove)
@@ -50,6 +51,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .sonosPlaylist(let selection): selection.title
         case .sonosPlaylistTracks(let selection): selection.title
         case .lineIn(let selection): selection.title
+        case .cachedTracks(let selection): selection.title
         case .playlistTrack(let selection): selection.title
         case .queuePlay(let item, _): "Play \(item.title)"
         case .queueRemove: "Remove queue entry"
@@ -86,6 +88,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .sonosPlaylist(let selection): selection.explanation
         case .sonosPlaylistTracks(let selection): selection.explanation
         case .lineIn(let selection): selection.explanation
+        case .cachedTracks(let selection): selection.explanation
         case .playlistTrack(let selection): selection.explanation
         case .queueRemove: "Removes this exact revision-bound entry. Removing the current entry can advance or stop playback. Undo requires a complete backup saved by the daemon; check the result."
         case .queueMove(let move): move.explanation
@@ -147,6 +150,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .sonosPlaylist(let selection): selection.action != .play
         case .sonosPlaylistTracks(let selection): selection.action != .play
         case .queueSelection(let selection): selection.action != .play
+        case .cachedTracks(let selection): selection.action != .play
         case .playlistTrack(let selection): selection.isQueueAdd
         default: false
         }
@@ -174,7 +178,7 @@ public enum NativeCommand: Equatable, Sendable {
     func payload(in zone: Zone) throws -> Payload {
         _ = try zone.validated()
         var path: [String] = [], body: [String: JSONValue] = ["zone": .string(zone.id.address)]
-        let nativePlaylist: Bool = switch self { case .sonosPlaylist, .sonosPlaylistTracks, .queueSelection: true; default: false }
+        let nativePlaylist: Bool = switch self { case .sonosPlaylist, .sonosPlaylistTracks, .queueSelection, .cachedTracks: true; default: false }
         let timeout: TimeInterval = isAnnouncement ? Announcement.timeout
             : requiresDJ || savedScene != nil || isQueueAdd || requiresFreshTopology || nativePlaylist ? 600 : 120
         func require(_ flag: Bool, _ message: String) throws { if !flag { throw ContractError.invalid(message) } }
@@ -210,6 +214,9 @@ public enum NativeCommand: Equatable, Sendable {
             path = ["sonos", "playlists", "tracks"]; body = try selection.fields(in: zone)
         case .lineIn(let selection):
             path = ["line-in", "play"]; body = try selection.fields(in: zone)
+        case .cachedTracks(let selection):
+            path = selection.action == .play ? ["play", "tracks"] : ["queue", "tracks"]
+            body = try selection.fields(in: zone)
         case .playlistTrack(let selection):
             path = selection.path; body = try selection.fields(in: zone)
         case .queuePlay(let item, let revision), .queueRemove(let item, let revision):
@@ -295,6 +302,7 @@ public enum NativeCommand: Equatable, Sendable {
             // Source playback can advance while its retained queue is copied.
             // Every destination has a separate playback and queue observation.
             matches = true
+        case .cachedTracks(let selection): matches = selection.action == .append || before.samePlayback(as: current)
         case .playlistTrack(let selection): matches = selection.allowsTrackProgress || before.samePlayback(as: current)
         default: matches = before.samePlayback(as: current)
         }
@@ -387,6 +395,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .queueFavorite(let favorite): return try favorite.receipt(data, in: zone)
         case .sonosPlaylist(let selection): return try selection.receipt(data, in: zone)
         case .sonosPlaylistTracks(let selection): return try selection.receipt(data, in: zone)
+        case .cachedTracks(let selection): return try selection.receipt(data, in: zone)
         case .playlistTrack(let selection): return try selection.receipt(data, in: zone)
         case .queueAdd:
             let report = try DaemonClient.decode(QueueAdded.self, from: data)

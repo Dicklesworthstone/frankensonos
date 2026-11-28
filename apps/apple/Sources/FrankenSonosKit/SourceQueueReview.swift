@@ -38,7 +38,7 @@ struct SourceQueueReview: Decodable, Sendable {
 extension NativeCommand {
     var needsSourceQueueReview: Bool {
         switch self {
-        case .queueAdd, .queueFavorite, .sonosPlaylist: true
+        case .queueAdd, .queueFavorite, .sonosPlaylist, .cachedTracks: true
         case .sonosPlaylistTracks(let selection): selection.target == nil
         case .playlistTrack(let selection): selection.isQueueAdd
         case .playSource(let uri):
@@ -56,6 +56,7 @@ extension NativeCommand {
         case .sonosPlaylist(let selection): selection.action != .append
         case .sonosPlaylistTracks(let selection): selection.action != .append
         case .queueSelection(let selection): selection.action != .append
+        case .cachedTracks(let selection): selection.action != .append
         case .playlistTrack(let selection): !selection.allowsTrackProgress
         case .playSource: true
         default: false

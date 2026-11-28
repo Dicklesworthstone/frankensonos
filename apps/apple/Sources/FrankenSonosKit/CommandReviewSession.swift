@@ -171,6 +171,10 @@ fileprivate struct CommandObservation: Sendable {
     let queueCopySource: SonosPlaylistAudience?
 
     func bindQueueRevision(_ command: NativeCommand) throws -> NativeCommand {
+        if case .cachedTracks(let selection) = command {
+            guard let sourceQueue else { throw ContractError.invalid("Read the destination queue before choosing tracks.") }
+            return .cachedTracks(selection.bound(to: sourceQueue))
+        }
         if case .queueSelection(let selection) = command {
             guard let playlistTargets, let queueCopySource else {
                 throw ContractError.invalid("Read the source and every destination before reviewing a queue copy.")
@@ -200,6 +204,10 @@ fileprivate struct CommandObservation: Sendable {
 
     static func read(_ client: DaemonClient, command: NativeCommand, zone: Zone) async throws -> Self {
         try Task.checkCancellation()
+        if case .cachedTracks(let selection) = command {
+            try await selection.confirmSources(using: client)
+            try Task.checkCancellation()
+        }
         if case .lineIn(let selection) = command {
             try selection.validate(await client.lineInSources(zone), in: zone)
             // Input discovery can be slow. Observe the destination after it,
