@@ -30,6 +30,7 @@ use crate::surface::dj_config::{DjConfigDto, DjConfigureRequest, DjConfiguredDto
 use crate::surface::dj_feedback::{DjFeedback, DjFeedbackDto};
 use crate::surface::dj_prefs::{PrefChange, PreferencesDto, PreferredDto};
 use crate::surface::dj_rehearse::{DjRehearsal, DjRehearsalDto};
+use crate::surface::dj_rehearse_set::DjRehearsalResult;
 use crate::surface::dj_sync::LibrarySyncDto;
 
 mod direction;
@@ -247,6 +248,28 @@ pub trait DjEngine: Send + Sync {
             ErrorCode::NotImplemented,
             "this DJ cannot rehearse",
         ))
+    }
+
+    /// Preview all selected independent groups on one virtual clock. Every
+    /// requested group retains its own result, with cross-group repeat
+    /// avoidance accounting for the other groups' hypothetical picks.
+    fn rehearse_set(
+        &self,
+        groups: &[DjSpeakers<'_>],
+        store: &dyn Store,
+        rehearsal: &DjRehearsal,
+        clock: &dyn Clock,
+    ) -> Vec<DjRehearsalResult> {
+        let _ = (store, rehearsal, clock);
+        groups
+            .iter()
+            .map(|_| {
+                DjRehearsalResult::failed(Failure::new(
+                    ErrorCode::NotImplemented,
+                    "this DJ cannot rehearse independent groups together",
+                ))
+            })
+            .collect()
     }
 
     /// Every mood and time-of-day program, and the steering in effect now:

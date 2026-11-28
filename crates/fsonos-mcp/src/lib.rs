@@ -308,6 +308,7 @@ fn configured_server(
             .tool(tools::dj_config::DjConfiguration)
             .tool(tools::dj_config::DjConfigure)
             .tool(tools::dj_rehearse::DjRehearse)
+            .tool(tools::dj_rehearse_set::DjRehearseSet)
             .tool(tools::dj_sync::DjSyncStatus)
             .tool(tools::dj_sync::DjSync)
             .tool(tools::schedules::FadeVolume)

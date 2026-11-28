@@ -49,7 +49,9 @@ use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::PlayerId;
 use serde::{Deserialize, Serialize};
 
-use crate::dj::{DjConfig, PickContext, PickReason, PlayRecord, Rng, WorkPool, pick_next};
+use crate::dj::{
+    DjConfig, PickContext, PickReason, PlayRecord, Rng, UnavailableTrack, WorkPool, pick_next,
+};
 use crate::feedback::FeedbackModel;
 use crate::rehearse::{Rehearsed, Span, rehearse};
 use crate::steer::Steer;
@@ -67,6 +69,15 @@ mod render;
 use render::add_movement;
 mod stop;
 pub use recovery::{RecoveryBudget, RecoveryNotice};
+
+/// Owned read-only inputs for a preview, separate from a live feed's RNG,
+/// queue ownership and recovery state. Several can share a virtual clock.
+pub struct RehearsalInput {
+    pub history: Vec<PlayRecord>,
+    pub elsewhere: Vec<PlayRecord>,
+    pub unavailable: Vec<UnavailableTrack>,
+    pub config: DjConfig,
+}
 mod navigation {
     //! Follow a listener back through the retained DJ queue without mistaking an
     //! old event for a new seek. Queue positions are checked against the player
@@ -1651,6 +1662,21 @@ impl QueueFeed {
             return Err(self.selection_error(plan.pool, steer.as_ref(), start.timestamp()));
         }
         Ok(set)
+    }
+
+    /// Read the same history and exclusions used by a single-group rehearsal,
+    /// without changing the feed or recording hypothetical listening.
+    pub fn rehearsal_input<S: Store + ?Sized>(
+        &self,
+        store: &S,
+        plan: &Planning<'_>,
+    ) -> Result<RehearsalInput, FeedError> {
+        Ok(RehearsalInput {
+            history: self.history(store, plan.now)?,
+            elsewhere: self.elsewhere(store, plan)?,
+            unavailable: self.recovery.unavailable().to_vec(),
+            config: self.config.clone(),
+        })
     }
 
     /// What the house's other rooms played (the store's plays under other

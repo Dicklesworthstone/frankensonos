@@ -49,6 +49,7 @@ pub mod dj_feedback;
 mod dj_follow;
 pub mod dj_prefs;
 pub mod dj_rehearse;
+pub mod dj_rehearse_set;
 pub mod dj_sync;
 pub mod eq;
 pub mod favorite_management;

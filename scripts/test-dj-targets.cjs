@@ -3,6 +3,53 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { T, fixture, target, defer, until } = require('./dj-targets-fixture.cjs');
 
+for (const dashboard of [false, true]) test(`current room-set preview uses a read-only path and preserves every group (${dashboard ? 'dashboard' : 'phone'})`, async () => {
+  const h = fixture({ dashboard }); await h.open('start', true);
+  h.control.editDirection('include_artists', 'Unsaved artist'); h.control.editDirection('minutes', '90');
+  assert.equal(await h.control.previewCurrent(), true, h.control.state.message);
+  assert.equal(h.control.state.rehearsal.entries.length, 3);
+  assert.equal(h.control.state.rehearsal.complete, true);
+  assert.match(h.control.state.message, /saved direction.*Unsaved direction edits/);
+  assert.deepEqual(h.calls.find(row => row.name === 'djTargetsRehearse').args.body, { zone: target, works: 12, seed: 1 });
+  assert.equal(h.executions, 0); assert.equal(h.writes().length, 0); assert.equal(h.completed.length, 0);
+  assert.equal(h.control.state.pending, null);
+});
+
+test('a partial preview retains successful groups and its failed group prefix', async () => {
+  const h = fixture(); await h.open();
+  h.custom = (name, args) => {
+    if (name !== 'djTargetsRehearse') return;
+    const result = h.read(name, args); result.complete = false;
+    result.groups[1].error = { code: 'INVALID_ARGUMENT', detail: 'A future mood conflicts with this session', hint: 'Edit its direction.' };
+    return result;
+  };
+  assert.equal(await h.control.previewCurrent(), true, h.control.state.message);
+  assert.equal(h.control.state.rehearsal.complete, false);
+  assert.equal(h.control.state.rehearsal.entries[0].rehearsal.works.length, 12);
+  assert.match(h.control.state.rehearsal.entries[1].error, /future mood/);
+  assert.equal(h.control.state.rehearsal.entries[1].rehearsal.works.length, 12);
+  assert.equal(h.control.state.recovery, null, 'read-only failure needs no command recovery');
+});
+
+test('closed or retargeted previews reject late responses without issuing a command', async () => {
+  for (const close of [true, false]) {
+    const h = fixture(), delayed = defer(); await h.open();
+    h.custom = name => name === 'djTargetsRehearse' ? delayed.promise : undefined;
+    const waiting = h.control.previewCurrent(); await until(() => h.calls.some(row => row.name === 'djTargetsRehearse'));
+    if (close) h.control.close(); else h.control.edit('input', 'Different room');
+    delayed.resolve(h.read('djTargetsRehearse', { body: { zone: target, works: 12, seed: 1 } }));
+    assert.equal(await waiting, false); assert.equal(h.control.state.rehearsal, null); assert.equal(h.writes().length, 0);
+  }
+});
+
+test('a changed target revision or omitted group cannot look like a complete preview', async () => {
+  for (const edit of [r => { r.revision = 'f'.repeat(64); }, r => { r.groups.pop(); }, r => { r.complete = false; }]) {
+    const h = fixture(); await h.open();
+    h.custom = (name, args) => { if (name === 'djTargetsRehearse') { const result = h.read(name, args); edit(result); return result; } };
+    assert.equal(await h.control.previewCurrent(), false); assert.equal(h.control.state.rehearsal, null); assert.equal(h.writes().length, 0);
+  }
+});
+
 for (const action of ['start', 'steer', 'clear', 'skip', 'stop']) {
   test(`${action} reviews all qualified groups and dispatches one revision-bound DJ request`, async () => {
     const h = fixture(), pending = await h.review(action);

@@ -7,8 +7,12 @@ use super::ConstraintArgs;
 /// `fsonos dj rehearse`: the fields of `dj_rehearse`.
 #[derive(clap::Args)]
 pub struct RehearseArgs {
-    /// The room; its group's DJ rehearses.
+    /// The room; with --across-rooms, also accepts a room set or all.
     zone: String,
+    /// Rehearse every independent group of a room, alias or all together,
+    /// sharing hypothetical repeat avoidance. Retains per-group failures.
+    #[arg(long)]
+    pub across_rooms: bool,
     /// How many works, 1 to 500 [default: 12].
     #[arg(long, conflicts_with = "hours")]
     works: Option<u32>,

@@ -12,6 +12,7 @@ use fsonos_api::surface::dj_rehearse::{
     DjRehearsal, DjRehearsalDto, DjRehearsalHourDto, DjRehearsalSummaryDto, DjRehearsedWorkDto,
     RehearsalLength,
 };
+use fsonos_api::surface::dj_rehearse_set::DjRehearsalResult;
 use fsonos_core::clock::Clock;
 use fsonos_core::store::Store;
 use fsonos_spotify::dj::DjConfig;
@@ -22,6 +23,9 @@ use std::cell::RefCell;
 
 use super::{State, failure, queued_elsewhere, room};
 use crate::dj_view::{self, steer_failure};
+
+mod groups;
+pub(super) use groups::rehearse_set;
 
 /// The steering at a time of the rehearsal.
 type Steering<'a> = Box<dyn Fn(DateTime<FixedOffset>) -> Option<Steer> + 'a>;

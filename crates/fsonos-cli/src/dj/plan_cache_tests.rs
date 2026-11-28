@@ -344,6 +344,165 @@ fn rehearsal_consumes_a_completed_sync_without_touching_speakers_feeds_or_histor
 }
 
 #[test]
+fn room_set_rehearsal_is_read_only_for_running_s1_and_s2_feeds_and_sync_notices() {
+    for s1 in [true, false] {
+        let rooms = [
+            SimPlayerSpec::new(
+                "Den",
+                if s1 {
+                    SimModel::Play5Gen1
+                } else {
+                    SimModel::One
+                },
+            ),
+            SimPlayerSpec::new(
+                "Study",
+                if s1 {
+                    SimModel::Play5Gen1
+                } else {
+                    SimModel::One
+                },
+            ),
+        ];
+        let builder = SimHousehold::builder();
+        let sim = if s1 {
+            builder.s1(rooms)
+        } else {
+            builder.s2(rooms)
+        }
+        .spawn()
+        .unwrap();
+        let lan = sim.lan();
+        let mut house = HouseholdState::default();
+        house.apply_topology(&get_zone_group_state(&lan, sim.player("Den").unwrap().ip).unwrap());
+        let households = vec![house];
+        let coordinators: Vec<_> = ["Den", "Study"]
+            .iter()
+            .map(|name| PlayerId(sim.player(name).unwrap().uuid.clone()))
+            .collect();
+        let groups: Vec<_> = coordinators
+            .iter()
+            .map(|coordinator| DjSpeakers {
+                transport: &lan,
+                households: &households,
+                coordinator,
+            })
+            .collect();
+        let moods_file = data_dir();
+        let library = library(&moods_file);
+        let dj = SpotifyDj::new(Some(moods_file.clone())).with_library(Some(Arc::clone(&library)));
+        let mut store = MemStore::default();
+        let songs: Vec<_> = (1..=40).map(|n| song(n, &format!("Artist {n}"))).collect();
+        apply_library_read(&mut store, &songs).unwrap();
+        let clock = clock();
+        for group in &groups {
+            dj.act(*group, &mut store, DjAction::Start, &clock).unwrap();
+        }
+        let before: Vec<_> = coordinators
+            .iter()
+            .map(|id| dj.state().feeds.get(id).unwrap().snapshot())
+            .collect();
+        let history = store.recent_plays(None, 100).unwrap();
+        let feedback = store.feedback_between(0..i64::MAX).unwrap();
+        let sessions = store.dj_sessions().unwrap();
+        let calls = sim.soap_log().len();
+        std::fs::write(
+            moods_file.with_file_name("preferences.toml"),
+            "energy = 17\n",
+        )
+        .unwrap();
+        library.mark_fresh_for_test();
+        let result = dj.rehearse_set(&groups, &store, &rehearsal(&clock), &clock);
+        assert_eq!(result.len(), 2);
+        for group in &result {
+            assert!(group.error.is_none(), "{:?}", group.error);
+            let preview = group.rehearsal.as_ref().unwrap();
+            assert_eq!(preview.works.len(), 12);
+            assert!(
+                preview
+                    .works
+                    .iter()
+                    .all(|work| work.energy_target == Some(17))
+            );
+        }
+        assert_ne!(
+            result[0].rehearsal.as_ref().unwrap().works[0].work.title,
+            result[1].rehearsal.as_ref().unwrap().works[0].work.title
+        );
+        assert!(
+            library.take_fresh(),
+            "preview cannot consume the live feed's sync notice"
+        );
+        assert_eq!(
+            sim.soap_log().len(),
+            calls,
+            "no speaker read or write for a preview"
+        );
+        assert_eq!(store.recent_plays(None, 100).unwrap(), history);
+        assert_eq!(store.feedback_between(0..i64::MAX).unwrap(), feedback);
+        assert_eq!(store.dj_sessions().unwrap(), sessions);
+        for (id, snapshot) in coordinators.iter().zip(before) {
+            assert_eq!(dj.state().feeds.get(id).unwrap().snapshot(), snapshot);
+        }
+        assert_eq!(
+            dj.state().pool.preferences().energy,
+            None,
+            "the accepted live plan was not replaced"
+        );
+    }
+}
+
+#[test]
+fn room_set_rehearsal_retains_a_failed_groups_prefix_and_the_other_groups_complete_preview() {
+    let house = House::new();
+    let lan = house.sim.lan();
+    let mut other = house.coordinator.clone();
+    other.0.push_str("_virtual_second_group");
+    let groups = [
+        house.speakers(&lan),
+        DjSpeakers {
+            transport: &lan,
+            households: &house.households,
+            coordinator: &other,
+        },
+    ];
+    let dj = SpotifyDj::new(None);
+    let clock =
+        FakeClock::new(chrono::DateTime::parse_from_rfc3339("2026-10-22T17:30:00Z").unwrap());
+    let mut store = MemStore::default();
+    let mut long_song = song(1, "Artist One");
+    long_song.duration_secs = Some(3600);
+    apply_library_read(&mut store, &[long_song]).unwrap();
+    store
+        .save_dj_session(
+            &fsonos_spotify::steer::DjSession {
+                zone: house.coordinator.0.clone(),
+                mood: None,
+                constraints: fsonos_spotify::steer::DjConstraints {
+                    min_work_minutes: Some(40),
+                    strict: true,
+                    ..Default::default()
+                },
+                expires_at: None,
+            }
+            .to_store()
+            .unwrap(),
+        )
+        .unwrap();
+    let calls = house.sim.soap_log().len();
+    let result = dj.rehearse_set(&groups, &store, &rehearsal(&clock), &clock);
+    assert_eq!(result[0].rehearsal.as_ref().unwrap().works.len(), 1);
+    assert_eq!(
+        result[0].error.as_ref().unwrap().code,
+        fsonos_api::ErrorCode::InvalidArgument
+    );
+    assert!(result[1].error.is_none());
+    assert_eq!(result[1].rehearsal.as_ref().unwrap().works.len(), 12);
+    assert_eq!(house.sim.soap_log().len(), calls);
+    assert!(store.recent_plays(None, 100).unwrap().is_empty());
+}
+
+#[test]
 fn rehearsal_refreshes_external_preferences_and_new_feedback_without_a_start() {
     let house = House::new();
     let lan = house.sim.lan();

@@ -39,6 +39,7 @@ use fsonos_api::surface::dj_config::{DjConfigDto, DjConfigureRequest, DjConfigur
 use fsonos_api::surface::dj_feedback::{DjFeedback, DjFeedbackDto};
 use fsonos_api::surface::dj_prefs::{PrefChange, PreferencesDto, PreferredDto};
 use fsonos_api::surface::dj_rehearse::{DjRehearsal, DjRehearsalDto};
+use fsonos_api::surface::dj_rehearse_set::DjRehearsalResult;
 use fsonos_api::surface::dj_sync::LibrarySyncDto;
 use fsonos_api::{ErrorCode, Failure, OutcomeDto};
 use fsonos_core::clock::Clock;
@@ -1266,6 +1267,29 @@ impl DjEngine for SpotifyDj {
         self.take_library_fresh(&mut state);
         state.refresh(store, self.moods_file.as_ref(), clock.now().timestamp())?;
         rehearsal::rehearse(&state, at, store, rehearsal, clock)
+    }
+
+    fn rehearse_set(
+        &self,
+        groups: &[DjSpeakers<'_>],
+        store: &dyn Store,
+        rehearsal: &DjRehearsal,
+        clock: &dyn Clock,
+    ) -> Vec<DjRehearsalResult> {
+        let retained = self.state();
+        // Build an independent accepted plan. Previewing never publishes new
+        // preferences, consumes a sync notification, or advances live RNGs.
+        let plan = match State::read_plan(store, self.moods_file.as_ref(), clock.now().timestamp())
+        {
+            Ok(plan) => plan,
+            Err(error) => {
+                return groups
+                    .iter()
+                    .map(|_| DjRehearsalResult::failed(error.clone()))
+                    .collect();
+            }
+        };
+        rehearsal::rehearse_set(&plan, &retained, groups, store, rehearsal, clock)
     }
 
     fn moods(

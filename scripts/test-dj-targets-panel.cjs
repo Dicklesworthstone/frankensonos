@@ -51,6 +51,19 @@ async function setup(dashboard = false) {
   return Object.assign(h, ui, { view, open, review });
 }
 
+for (const dashboard of [false, true]) test(`current music preview renders every group's works with explicit saved-direction scope (${dashboard ? 'dashboard' : 'phone'})`, async () => {
+  const h = await setup(dashboard); await h.open();
+  h.button('Preview current DJs').click(); await until(() => !h.view.state.reading);
+  const preview = h.css('dj-targets-rehearsal');
+  assert.equal(preview.hidden, false, h.view.state.message);
+  assert.match(preview.textContent, /Den@S1/); assert.match(preview.textContent, /Den@S2/); assert.match(preview.textContent, /Kitchen@S2/);
+  assert.match(preview.textContent, /Hypothetical <work> 1/);
+  assert.match(h.css('dj-targets-form').textContent, /saved direction.*Unsaved direction edits/);
+  assert.equal(h.nodes.some(node => node.tagName === 'WORK'), false);
+  assert.equal(h.writes().length, 0); assert.equal(h.executions, 0);
+  assert.equal(h.view.state.pending, null);
+});
+
 test('the shared form exposes full affected groups, current sources and exact sessions as safe text', async () => {
   const h = await setup(); await h.open();
   assert.ok(h.input('suggestions').children.some(option => option.value === 'all@S1'));

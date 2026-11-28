@@ -54,6 +54,15 @@ function fixture({ dashboard = false, changed = () => {} } = {}) {
     if (name === 'djTargetsState') return h.states.get(args.params.room);
     if (name === 'djTargetsStatus') return h.statuses.get(args.params.room);
     if (name === 'djTargetsQueue') return h.queues.get(args.params.room);
+    if (name === 'djTargetsRehearse') {
+      const from = '2026-11-28T12:00:00Z';
+      return { target: args.body.zone, revision: h.resolution(args.body.zone).revision, complete: true,
+        groups: h.groups.map(group => ({ group, rehearsal: { zone: group.coordinator_room, from, seed: args.body.seed,
+          works: Array.from({ length: args.body.works }, (_, n) => ({ at: new Date(Date.parse(from) + n * 200000).toISOString(),
+            work: work(`Hypothetical <work> ${n + 1}`), energy: 40, energy_target: 42, mood: 'calm', explicit: false })),
+          summary: { works: args.body.works, minutes: 40, distinct_artists: 1, explicit: 0,
+            hours: [{ from: new Date(from).toISOString(), works: args.body.works, energy: 40, energy_target: 42, artist_entropy: 0, genre_entropy: 0 }] } } })) };
+    }
     if (name === 'djTargetsControl') return { done: h.groups.map(group => `${group.coordinator_room}@${group.household}: DJ action accepted`).join('; '), changed: true, notes: [] };
     throw new Error('Unexpected request: ' + name);
   };
@@ -69,6 +78,7 @@ function fixture({ dashboard = false, changed = () => {} } = {}) {
     const path = new URL(url, 'http://fixture');
     let name, params = {}, query;
     if (path.pathname === '/dj/control') name = 'djTargetsControl';
+    else if (path.pathname === '/dj/rehearse-set') name = 'djTargetsRehearse';
     else if (path.pathname === '/rooms/resolve') { name = 'djTargetsResolve'; query = Object.fromEntries(path.searchParams); }
     else if (path.pathname === '/rooms') name = 'djTargetsRooms';
     else if (path.pathname === '/dj/moods') name = 'djTargetsMoods';

@@ -70,6 +70,7 @@ client-side loop of separate commands:
 | `POST /dj/steer` | `dj_steer` | Target and direction, or `clear: true` |
 | `POST /dj/skip` | `dj_skip` | Target |
 | `POST /dj/stop` | `dj_stop` | Target |
+| `POST /dj/rehearse-set` | `dj_rehearse_set` | Target and optional rehearsal settings; read-only |
 
 For example, send this body to `POST /dj/start`:
 
@@ -118,6 +119,53 @@ audience fails before readiness or any session/speaker mutation. After
 admission the executor retains the reviewed group list and checks it again at
 mutation boundaries, including when only one group was selected. A revision
 is an observation, not a reservation; read the groups again after a refusal.
+
+## Rehearse independent DJs together
+
+Preview the music before starting a room set:
+
+```sh
+fsonos dj rehearse upstairs --across-rooms --works 12
+fsonos dj rehearse all@S2 --across-rooms --hours 2 --at 19:00
+fsonos dj rehearse all --across-rooms --genre jazz --strict --pick-seed 7
+```
+
+`POST /dj/rehearse-set` accepts the same request fields as `/dj/rehearse`:
+`zone`, `works` or `hours`, `at`, `mood`, `constraints` and `seed`. The new
+`dj_rehearse_set` MCP tool exposes the same fields as `dj_rehearse`. Lengths
+apply to each group, with the existing maximum of 500 works per group.
+Existing `dj rehearse ROOM`, `/dj/rehearse` and
+`dj_rehearse` retain their single-group contract.
+
+All selected groups start on one virtual clock. Each proposed whole work
+counts toward the other groups' repeat avoidance before their next selection.
+Every group keeps its own history, queued work evidence, renderer exclusions,
+session expiry and automatic programs. Without an override, stored directions
+expire at their actual deadlines during the preview; explicit rehearsal moods
+and filters instead apply throughout the preview. The same inputs and seed
+produce the same set. The clock advances by movement durations, retaining whole
+works in order. Existing small-library rotation still applies.
+
+The response includes the target, physical-group revision, `complete` and a
+`groups` array. Each entry has its full `group` identity, a `rehearsal` when
+music was selected, and an `error` if planning could not finish. A later failure
+retains that group's proposed prefix and every other group's result; the
+prefix still contributes to the shared hypothetical history. The CLI prints
+the complete receipt before exiting nonzero for an incomplete preview; MCP
+retains structured results and sets `isError`. HTTP returns the receipt with
+status 200 once the groups have been resolved, including per-group failures.
+
+The phone and dashboard's **DJ across rooms** panel has **Preview current DJs**.
+It previews twelve works per group using saved directions and deadlines;
+unsaved direction edits in the form are not used. Each group shows its works,
+reasons and any failure. The preview neither takes a playback command lane nor
+creates a command-recovery requirement.
+
+Planning reads a separate accepted library/preferences/feedback snapshot and
+retains each group's direction for the run. It sends no speaker requests and
+changes no live feed, RNG, saved session, listening history, feedback, or pending
+sync notice. It is a hypothetical selection preview, not a promise that live
+playback will make the same choices or a renderer-readiness check.
 
 ## Scheduled DJ across rooms
 
@@ -207,7 +255,8 @@ checks still govern whether other successful controls can be undone.
 
 ## Scope and verification
 
-DJ status, why, feedback and rehearsal retain their existing target contracts.
+DJ status, why and feedback retain their existing target contracts. The original
+single-group rehearsal remains available alongside the additive room-set preview.
 Scene DJ entries continue to describe their individual scene groups. The
 existing browser single-group editor remains available.
 

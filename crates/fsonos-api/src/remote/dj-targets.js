@@ -5,10 +5,11 @@ const DjTargetsRemote = (() => {
   const D = typeof DjDirection !== 'undefined' ? DjDirection : require('./dj-direction.js');
   const S = typeof DjSteeringRemote !== 'undefined' ? DjSteeringRemote : require('./dj-steering.js');
   const P = typeof SourcePlayerRemote !== 'undefined' ? SourcePlayerRemote : require('./source-player.js');
+  const J = typeof DjSessionRemote !== 'undefined' ? DjSessionRemote : require('./dj-session.js');
   const routes = Object.freeze({ djTargetsRooms: ['GET', '/rooms'], djTargetsResolve: ['GET', '/rooms/resolve'],
     djTargetsState: ['GET', '/zones/{room}/state'], djTargetsStatus: ['GET', '/zones/{room}/dj'],
     djTargetsQueue: ['GET', '/zones/{room}/queue'], djTargetsMoods: ['GET', '/dj/moods'],
-    djTargetsControl: ['POST', '/dj/control'] });
+    djTargetsControl: ['POST', '/dj/control'], djTargetsRehearse: ['POST', '/dj/rehearse-set'] });
   const actions = Object.freeze({ start: 'Start DJs', steer: 'Save DJ direction', clear: 'Return to programs',
     skip: 'Skip current whole works', stop: 'Stop DJs' });
   const MAX_AGE = 45000;
@@ -115,20 +116,55 @@ const DjTargetsRemote = (() => {
       : steering.source === 'unavailable' ? 'Direction unavailable' : 'No direction'} · ${steering.mood || 'Time-of-day mood'}${filters ? ' · ' + filters : ''}${expiry}`;
   }
 
+  function rehearsalOf(value, view, body) {
+    if (!value || value.target !== body.zone || value.revision !== view.revision || typeof value.complete !== 'boolean'
+        || !Array.isArray(value.groups) || value.groups.length !== view.groups.length) fail('The rehearsal belongs to a changed room set. Preview the current groups again.');
+    const observed = resolution({ target: value.target, revision: value.revision, matched: view.matched,
+      rooms: value.groups.flatMap(row => row.group?.members || []), groups: value.groups.map(row => row.group) }, body.zone);
+    const expected = groupsOf(view), groups = groupsOf(observed);
+    if (JSON.stringify(groups.map(group => group.signature)) !== JSON.stringify(expected.map(group => group.signature))) fail('The rehearsal does not contain every requested physical group.');
+    const entries = value.groups.map((row, index) => {
+      if (row.error != null && (typeof row.error.code !== 'string' || typeof row.error.detail !== 'string' || typeof row.error.hint !== 'string')) fail('The rehearsal contains an unreadable group failure.');
+      if (row.rehearsal == null && row.error == null) fail('A rehearsal group has neither music nor an explanation.');
+      return Object.freeze({ group: groups[index], error: row.error ? `${row.error.code}: ${row.error.detail} ${row.error.hint}` : null,
+        rehearsal: row.rehearsal ? J.rehearsalOf(row.rehearsal, groups[index], body) : null });
+    });
+    if (value.complete !== entries.every(entry => !entry.error && entry.rehearsal)) fail('The rehearsal completion flag contradicts its group results.');
+    return Object.freeze({ target: body.zone, complete: value.complete, entries: Object.freeze(entries) });
+  }
+
   function model({ call, execute, changed = () => {}, available = () => true, readable = () => true,
     completed = () => {}, recovered = () => true, now = Date.now }) {
     let epoch = 0, disposed = false, reader = null, dispatched = false;
     const state = { open: false, input: '', action: 'start', directionMode: 'keep', mood: '', direction: D.draft(),
       suggestions: [], moods: [], reading: false, writing: false, pending: null, result: null, recovery: null,
-      observation: null, message: '' };
+      observation: null, rehearsal: null, message: '' };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* Presentation only. */ } } };
     const live = () => !disposed && state.open;
     const busy = () => state.reading || state.writing;
-    const retire = () => { ++epoch; reader?.abort(); reader = null; state.reading = false; state.pending = null; };
+    const retire = () => { ++epoch; reader?.abort(); reader = null; state.reading = false; state.pending = null; state.rehearsal = null; };
     const validFor = (version, abort) => {
       if (!live() || version !== epoch || abort?.signal.aborted) fail('This DJ review closed or changed. Read the target and review again.');
     };
     const canReview = () => live() && !busy() && !state.recovery && available();
+    const canPreview = () => live() && !busy() && !state.recovery && readable();
+    async function previewCurrent() {
+      if (!canPreview()) return false;
+      retire(); const version = epoch, abort = new AbortController(); reader = abort; state.reading = true;
+      state.message = 'Planning the current DJ directions across these groups…'; publish();
+      try {
+        const zone = state.input.trim();
+        if (!zone || [...zone].length > 128 || /[\p{Cc}]/u.test(zone)) fail('Enter a room, saved alias, all@household, or everywhere.');
+        const valid = () => { validFor(version, abort); if (!readable()) fail('Reopen the current room set to preview its music.'); };
+        const view = resolution(await call('djTargetsResolve', { query: { target: zone }, signal: abort.signal }), zone); valid();
+        const body = { zone, works: 12, seed: 1 };
+        const result = await call('djTargetsRehearse', { body, signal: abort.signal }); valid();
+        state.rehearsal = rehearsalOf(result, view, body);
+        state.message = 'Preview uses each group’s saved direction and its deadlines. Unsaved direction edits above are not used. Nothing was played, queued or saved.';
+        return true;
+      } catch (error) { if (version === epoch && live()) state.message = problem(error); return false; }
+      finally { if (reader === abort) { reader = null; state.reading = false; publish(); } }
+    }
     function edit(field, value) {
       if (!live() || state.writing || !['input', 'action', 'directionMode', 'mood'].includes(field) || typeof value !== 'string'
           || value.length > 1024 || field === 'action' && !Object.hasOwn(actions, value)
@@ -257,7 +293,7 @@ const DjTargetsRemote = (() => {
       const entries = state.pending?.before.entries;
       if (group && entries && !entries.some(entry => entry.group.household === group.household
           && entry.group.members.some(room => group.members?.includes(room.room)))) return;
-      if (state.pending || state.reading || state.writing) { retire(); state.message = reason; publish(); }
+      if (state.pending || state.reading || state.writing || state.rehearsal) { retire(); state.message = reason; publish(); }
     }
     function observePlayback(value) {
       const pending = state.pending;
@@ -268,7 +304,7 @@ const DjTargetsRemote = (() => {
       try { if (P.playback(value, entry.group).signature === entry.playback.signature) return; } catch (_) { /* Invalidates below. */ }
       invalidate(value.zone, 'Playback changed in an affected group. Review its current source and DJ again.');
     }
-    return { state, busy, canReview, canConfirm, edit, editDirection, refresh, review, confirm, observeResult, invalidate, observePlayback,
+    return { state, busy, canReview, canConfirm, canPreview, previewCurrent, edit, editDirection, refresh, review, confirm, observeResult, invalidate, observePlayback,
       open(target = '') { if (disposed) return false; state.open = true; if (!state.input && target) state.input = target; publish(); return true; },
       close() { state.open = false; retire(); publish(); },
       cancel() { if (!state.writing) { retire(); state.message = ''; publish(); } },
@@ -278,11 +314,11 @@ const DjTargetsRemote = (() => {
   }
 
   function dashboard({ call, controller, demo = false, changed, completed, now }) {
-    const namedCall = (name, { params = {}, query, signal } = {}) => {
+    const namedCall = (name, { params = {}, query, signal, body } = {}) => {
       const route = routes[name];
-      if (!route || route[0] !== 'GET') fail('The dashboard read route is unavailable.');
+      if (!route || route[0] !== 'GET' && name !== 'djTargetsRehearse') fail('The dashboard read route is unavailable.');
       const path = route[1].replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
-      return call(path + (query ? '?' + new URLSearchParams(query) : ''), undefined, { signal });
+      return call(path + (query ? '?' + new URLSearchParams(query) : ''), body, { signal });
     };
     const control = model({ call: namedCall, changed, now, completed,
       available: () => !demo && controller.canControl() && controller.state.topologyFresh,
@@ -310,6 +346,6 @@ const DjTargetsRemote = (() => {
       },
     };
   }
-  return { routes, actions, MAX_AGE, request, inspect, resolution, groupsOf, moodsOf, effect, directionText, model, dashboard };
+  return { routes, actions, MAX_AGE, request, inspect, resolution, groupsOf, moodsOf, effect, directionText, rehearsalOf, model, dashboard };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DjTargetsRemote;

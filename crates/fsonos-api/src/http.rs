@@ -72,6 +72,7 @@
 //! | `POST /dj/skip`, `/dj/stop` | [`crate::ZoneRequest`] | [`crate::OutcomeDto`] |
 //! | `POST /dj/steer` | [`crate::DjSteerRequest`] | [`crate::OutcomeDto`] |
 //! | `POST /dj/rehearse` | `DjRehearseRequest` | `DjRehearsalDto`: the set the DJ would play from a time, with each work's reason; plays nothing |
+//! | `POST /dj/rehearse-set` | `DjRehearseRequest` | `DjRehearsalSetDto`: independent room-set DJs on one virtual clock, with every group's preview or failure; plays nothing |
 //! | `GET /zones/{room}/dj` | | [`crate::DjStatusDto`] |
 //! | `GET /dj/moods?zone=<room>` | | [`crate::DjMoodsDto`] (`now` is the room's steering, else the house's program) |
 //! | `GET`/`POST /dj/configuration` | `DjConfigureRequest` for writes | editable and effective owner-wide moods/programs; atomic revision-checked saves for future picks |
@@ -318,6 +319,15 @@ fn dj(cx: &Ctx<'_>) -> Vec<RouteEntry> {
         )
         .request_schema::<DjRehearseRequest>(true)
         .response_schema::<DjRehearsalDto>(200, "The rehearsed set and its hours"),
+        cx.route(
+            &Op::post(
+                "/dj/rehearse-set", "dj_rehearse_set", DJ,
+                "Rehearse every independent group in a room, alias or all target together, with cross-group repeat avoidance; plays and records nothing",
+            ),
+            |s, c, req| answer(body::<DjRehearseRequest>(req).and_then(|b| s.dj_rehearse_set(c, &b))),
+        )
+        .request_schema::<DjRehearseRequest>(true)
+        .response_schema::<crate::surface::dj_rehearse_set::DjRehearsalSetDto>(200, "Every group's preview or failure"),
     ];
     for (path, id, summary, action) in [
         (

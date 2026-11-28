@@ -965,6 +965,20 @@ paths have passed the pinned formatter; compilation and execution remain
 pending under shared build-host resource pressure.
 See [Multi-room DJ](docs/MULTI_ROOM_DJ.md).
 
+Independent groups can now be rehearsed together through
+`dj rehearse TARGET --across-rooms`, `POST /dj/rehearse-set` and
+`dj_rehearse_set`. A shared virtual
+clock makes projected whole works count toward other groups' repeat avoidance;
+each group retains its own history, renderer exclusions, saved direction
+deadlines and automatic programs. Every group receives a preview or typed
+failure, including a proposed prefix when a later direction fails. Existing
+single-group rehearsal contracts remain intact. The browser room-set panel
+also previews current saved directions, explicitly excluding unsaved edits.
+These previews leave speakers, live feeds/RNGs, sessions, listening history,
+feedback and pending library-sync notices untouched. The focused Node controller
+and DOM suites pass 41 cases; Rust simulator, planner, HTTP and MCP regressions
+are included, with execution tracked separately from the pinned formatter.
+
 ### 12.2 `fsonos doctor` and `fsonos setup`
 
 [`b-doctor-engine`, `b-doctor-lan-checks`, `b-doctor-render-checks`,

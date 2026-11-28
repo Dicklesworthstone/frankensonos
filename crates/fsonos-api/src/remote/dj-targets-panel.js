@@ -33,6 +33,7 @@ const DjTargetsPanel = (() => {
     const message = el('p', { class: 'dj-targets-message', role: 'status', 'aria-live': 'polite' });
     const refresh = button('Refresh rooms and moods', () => { void control.refresh(); });
     const review = el('button', { type: 'submit', text: 'Review affected groups' });
+    const previewCurrent = button('Preview current DJs', () => { void control.previewCurrent(); });
     const direction = D.editor({ draft: D.draft(), el, idPrefix: `${id}-filters`, open: false,
       change: (key, value) => control.editDirection(key, value),
       note: 'Use one entry per line. A new duration begins when this command saves the direction; leave it blank to keep the direction until cleared. Existing group deadlines are replaced. Use the single-group editor to preserve one group’s deadline.' });
@@ -42,13 +43,15 @@ const DjTargetsPanel = (() => {
       el('p', { text: 'Choose existing groups by room, alias, household or everywhere. Each group runs its own DJ; this keeps their grouping unchanged.' }),
       field('Known targets (suggestions only)', suggestions), field('DJ target', input), refresh,
       field('Action', action), modeField, directionFields,
-      el('p', { class: 'dj-targets-help', text: 'Read every affected group before confirming. Names are qualified by household, and the daemon binds the command to the reviewed player identities.' }), review);
+      el('p', { class: 'dj-targets-help', text: 'Read every affected group before confirming. Names are qualified by household, and the daemon binds the command to the reviewed player identities.' }), review,
+      previewCurrent, el('p', { text: 'Preview current DJs plans 12 works per group using its saved direction and deadlines. Unsaved direction edits above are not used.' }));
+    const rehearsal = el('section', { class: 'dj-targets-rehearsal', hidden: true, 'aria-label': 'Music preview across rooms' });
     const preview = el('section', { class: 'dj-targets-review', tabindex: -1, hidden: true, 'aria-label': 'Review DJ command' });
     const result = el('section', { class: 'dj-targets-result', role: 'status', 'aria-live': 'polite', hidden: true });
     const recover = button('Read affected rooms', () => { void control.observeResult(); });
     const observation = el('section', { class: 'dj-targets-observation', hidden: true, 'aria-label': 'Current affected rooms' });
-    const node = el('div', { class: 'dj-targets-panel' }, form, message, preview, result, recover, observation);
-    let shown = null, shownResult = null, shownObservation = null, known = null, moods = null, confirm = null, focus = null;
+    const node = el('div', { class: 'dj-targets-panel' }, form, message, rehearsal, preview, result, recover, observation);
+    let shown = null, shownResult = null, shownObservation = null, shownRehearsal = null, known = null, moods = null, confirm = null, focus = null;
     const control = create(render);
     function groupCard(entry, selected = null) {
       const { group } = entry;
@@ -95,7 +98,30 @@ const DjTargetsPanel = (() => {
       }
       refresh.disabled = state.reading || state.writing;
       review.disabled = !control.canReview() || !state.input.trim();
+      previewCurrent.disabled = !control.canPreview() || !state.input.trim();
       message.textContent = state.message;
+      if (shownRehearsal !== state.rehearsal) {
+        shownRehearsal = state.rehearsal; rehearsal.replaceChildren(); rehearsal.hidden = !shownRehearsal;
+        if (shownRehearsal) {
+          rehearsal.append(el('h3', { text: `${shownRehearsal.complete ? 'Music preview' : 'Incomplete music preview'} · ${shownRehearsal.target}` }),
+            el('p', { text: 'These hypothetical picks share repeat avoidance across groups. Each uses its saved direction; music already queued is counted as heard. Live choices can differ.' }));
+          for (const entry of shownRehearsal.entries) {
+            const card = el('article', { class: 'dj-targets-group' }, el('h4', { text: entry.group.target }),
+              el('p', { text: `Rooms: ${entry.group.members.map(room => room.room).join(' + ')}` }));
+            if (entry.rehearsal) {
+              const summary = entry.rehearsal.summary;
+              card.append(el('p', { text: `${summary.works} works · ${summary.minutes} minutes · ${summary.distinct_artists} artists` }));
+              const list = el('ol');
+              for (const pick of entry.rehearsal.works) list.append(el('li', {},
+                el('p', { text: `${new Date(pick.at).toLocaleTimeString()} · ${pick.work.composer}: ${pick.work.title}` }),
+                el('p', { text: pick.work.reason.summary })));
+              card.append(list);
+            }
+            if (entry.error) card.append(el('p', { class: 'dj-targets-warning', text: entry.error }));
+            rehearsal.append(card);
+          }
+        }
+      }
       if (shown !== state.pending) {
         const previous = shown; shown = state.pending; preview.replaceChildren(); preview.hidden = !shown; confirm = null;
         if (shown) {

@@ -13,6 +13,9 @@ use chrono::{DateTime, FixedOffset, TimeDelta, Timelike};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+mod groups;
+pub use groups::{GroupRehearsal, RehearsedGroup, rehearse_groups};
+
 /// How long a movement of unknown length is taken to last.
 pub const UNKNOWN_MOVEMENT_SECS: u32 = 240;
 

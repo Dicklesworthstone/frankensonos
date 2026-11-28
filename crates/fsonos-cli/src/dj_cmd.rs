@@ -16,6 +16,7 @@ use fsonos_api::dj::{DjMoodsDto, DjStatusDto, SteerConstraints};
 use fsonos_api::plan::{self, DjAction as PlanDj, Rooms};
 use fsonos_api::surface::dj_feedback::DjFeedback;
 use fsonos_api::surface::dj_rehearse::{DjRehearsalDto, DjRehearseRequest};
+use fsonos_api::surface::dj_rehearse_set::DjRehearsalSetDto;
 use fsonos_api::{
     Command, DjStartRequest, DjSteerRequest, ErrorCode, Failure, ZoneDto, ZoneRequest,
 };
@@ -270,7 +271,13 @@ impl DjAction {
             Self::Stop { .. } => "dj_stop",
             Self::Steer(_) => "dj_steer",
             Self::Status { .. } | Self::Why { .. } => "dj_status",
-            Self::Rehearse(_) => "dj_rehearse",
+            Self::Rehearse(args) => {
+                if args.across_rooms {
+                    "dj_rehearse_set"
+                } else {
+                    "dj_rehearse"
+                }
+            }
             Self::Moods { .. } => "dj_moods",
             Self::Like { .. } | Self::Dislike { .. } => "dj_feedback",
             Self::Prefs {
@@ -366,6 +373,15 @@ pub fn read(global: &GlobalArgs, action: &DjAction) -> anyhow::Result<()> {
             crate::emit(global.json, &status, |_| text.clone())
         }
         DjAction::Rehearse(args) => {
+            if args.across_rooms {
+                let set = Source::find(global)?.rehearse_set(&args.request())?;
+                crate::emit(global.json, &set, DjRehearsalSetDto::text)?;
+                if !set.complete {
+                    return Err(Failure::new(ErrorCode::NotReady,
+                        "some DJ group previews could not complete; inspect the per-group rehearsal receipt").into());
+                }
+                return Ok(());
+            }
             let set = Source::find(global)?.rehearse(&args.request())?;
             crate::emit(global.json, &set, DjRehearsalDto::text)
         }
@@ -430,6 +446,13 @@ impl Source {
         match self {
             Self::Daemon(daemon) => daemon.post("/dj/rehearse", req),
             Self::Direct(direct) => direct.dj_rehearse(req),
+        }
+    }
+
+    fn rehearse_set(&self, req: &DjRehearseRequest) -> Result<DjRehearsalSetDto, Failure> {
+        match self {
+            Self::Daemon(daemon) => daemon.post("/dj/rehearse-set", req),
+            Self::Direct(direct) => direct.dj_rehearse_set(req),
         }
     }
 
@@ -653,6 +676,33 @@ mod tests {
                 .steer()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn room_set_rehearsal_is_opt_in_and_keeps_the_shared_direction() {
+        let action = parse(&[
+            "rehearse",
+            "all@S2",
+            "--across-rooms",
+            "--works",
+            "8",
+            "--strict",
+            "--genre",
+            "jazz",
+        ]);
+        assert_eq!(action.tool(), "dj_rehearse_set");
+        let DjAction::Rehearse(args) = action else {
+            panic!("not a rehearsal")
+        };
+        assert!(args.across_rooms);
+        assert_eq!(args.request().zone, "all@S2");
+        assert_eq!(args.request().works, Some(8));
+        assert!(args.request().constraints.strict);
+        assert_eq!(args.request().constraints.include_genres, ["jazz"]);
+        let DjAction::Rehearse(single) = parse(&["rehearse", "Den"]) else {
+            panic!("not a rehearsal")
+        };
+        assert!(!single.across_rooms);
     }
 
     #[test]

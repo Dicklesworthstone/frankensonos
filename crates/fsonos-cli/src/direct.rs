@@ -273,6 +273,15 @@ impl Direct {
         self.surface.dj_rehearse(&Client::Cli, req)
     }
 
+    /// The independent groups of a room, alias or all, on one virtual clock.
+    pub fn dj_rehearse_set(
+        &self,
+        req: &DjRehearseRequest,
+    ) -> Result<fsonos_api::surface::dj_rehearse_set::DjRehearsalSetDto, Failure> {
+        self.households()?;
+        self.surface.dj_rehearse_set(&Client::Cli, req)
+    }
+
     /// The DJ's moods and programs, and the steering now (`dj_moods`).
     pub fn dj_moods(&self, zone: Option<&str>) -> Result<DjMoodsDto, Failure> {
         if zone.is_some() {
