@@ -257,7 +257,11 @@ const DashboardCore = (() => {
         }
         state.failedTargets = items.filter((i) => i.error).map((i) => key(i.zone));
         state.error = state.failedTargets.length ? 'Some rooms could not be read. Last observations are marked stale.' : '';
-        if (!state.initialized) state.selected = key(items.find((i) => i.state?.transport_state === 'playing')?.zone || list[0] || { coordinator_room: '', household: '' });
+        if (!state.initialized) {
+          const first = items.find((i) => i.fresh && i.state.transport_state === 'playing')
+            || items.find((i) => i.fresh) || items[0];
+          state.selected = first ? key(first.zone) : '';
+        }
         if (!items.some((i) => key(i.zone) === state.selected)) state.selected = '';
         state.initialized = true;
         // Scoped/event recovery is never the explicit acknowledgement of a

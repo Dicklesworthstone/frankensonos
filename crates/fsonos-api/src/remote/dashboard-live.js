@@ -157,7 +157,9 @@ const DashboardLive = (() => {
               // Refreshing a room does not break event continuity in the rest
               // of the house. Actual disconnect/reset still invalidates all.
               notify(connection, connected && usable);
-              if (ok && usable) notify(observed, scope);
+              // A valid group map can contain offline rooms. Publish the
+              // completed portion so healthy sessions and house catalogs load.
+              if (usable && (ok || (current && remaining?.length && !minimum))) notify(observed, scope);
             }
             if (user && !current) { explicit = pending = full = true; targets.clear(); }
           }

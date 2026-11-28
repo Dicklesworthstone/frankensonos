@@ -555,11 +555,15 @@
     $('elapsed').textContent = `${item?.fresh && item?.state?.transport_state === 'playing' && at !== null ? '≈' : ''}${C.clock(at)}`;
     $('duration').textContent = C.clock(duration);
   }
+  let selectedBeforeRead = null;
   live = DashboardLive.create({
     demo,
     connect: () => typeof RemoteEventFeed !== 'undefined' ? RemoteEventFeed.open('/events')
       : typeof EventSource !== 'undefined' ? new EventSource('/events') : null,
-    reload: (user, scope) => controller.refresh(user, scope),
+    reload(user, scope) {
+      selectedBeforeRead = controller.selected();
+      return controller.refresh(user, scope);
+    },
     eventTargets: room => controller.eventTargets(room),
     failedTargets: () => controller.state.topologyFresh ? controller.state.failedTargets : null,
     reconciled: () => controller.state.topologyFresh,
@@ -582,7 +586,9 @@
       }
     },
     observed(scope) {
-      if ((!scope?.targets || scope.targets.includes(controller.state.selected))
+      const item = controller.selected();
+      if (item?.fresh && item !== selectedBeforeRead
+          && (!scope?.targets || scope.targets.includes(controller.state.selected))
           && !session.state.loading && !session.state.pending) void session.load();
       if (catalogsDirty) { catalogsDirty = false; void session.catalog(); void history(); }
     },

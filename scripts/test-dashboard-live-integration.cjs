@@ -59,7 +59,7 @@ function setup(groups = null) {
   const session=S.model({call:request,controller,now:t.now});
   queue=Q.model({call:request});
   const workspace=vm.runInNewContext(`({${workspaceInvalidation}})`,{queue,controller,activity:null});
-  const context=vm.createContext({controller,session,request,active:true,catalogsDirty:true,historyVersion:0,demo:false,
+  const context=vm.createContext({controller,session,request,active:true,catalogsDirty:true,historyVersion:0,selectedBeforeRead:null,demo:false,
     sourcePlayer:null,playlistSave:null,favorites:null,
     workspace:{invalidate(targets){invalidations++;workspace.invalidate(targets);}},history:async()=>{histories++;},
     RemoteEventFeed:{open:(url)=>F.open(url,{fetcher,schedule:t.schedule,cancel:t.cancel,now:t.now,random:()=>0,gate})},
@@ -455,4 +455,38 @@ test('native catalog events invalidate browser catalogs without a playback refre
   assert.deepEqual(received, [{ household: 'S2', favorites: true, playlists: true }]);
   assert.deepEqual(h.session.state.hits, []); assert.match(h.session.state.searchError, /favorites changed/);
   assert.equal(h.requests.length, before); assert.equal(h.writes().length, 0); h.close();
+});
+
+test('an offline first room leaves the healthy paused group and saved music available', async () => {
+  const h = setup([room('Absent'), room('Den')]);
+  h.data.state = 'paused';
+  h.override(url => url === '/zones/Absent%40S2/state'
+    ? new Response('{"detail":"Offline"}', { status: 503 }) : undefined);
+  await h.ready();
+  assert.equal(h.controller.state.selected, 'Den@S2');
+  assert.equal(h.controller.canControl(), true);
+  assert.deepEqual(h.controller.state.failedTargets, ['Absent@S2']);
+  assert.equal(h.session.state.target, 'Den@S2');
+  assert.equal(h.histories, 1);
+  assert.ok(h.requests.some(r => r.url === '/scenes'));
+  assert.ok(h.requests.some(r => r.url === '/dj/moods'));
+  const djReads = () => h.requests.filter(r => r.url.endsWith('/dj')).length;
+  assert.equal(djReads(), 1);
+  await h.t.tick(30000);
+  assert.equal(djReads(), 1, 'retrying the absent speaker does not poll the healthy session');
+  assert.equal(h.histories, 1);
+  assert.equal(h.writes().length, 0);
+  h.close();
+});
+
+test('house catalogs load when every speaker state read fails and no playback action is available', async () => {
+  const h = setup();
+  h.override(url => url.endsWith('/state') ? new Response('{"detail":"Offline"}', { status: 503 }) : undefined);
+  await h.ready();
+  assert.equal(h.controller.canControl(), false);
+  assert.equal(h.histories, 1);
+  assert.ok(h.requests.some(r => r.url === '/scenes'));
+  assert.equal(h.requests.filter(r => r.url.endsWith('/dj')).length, 0);
+  assert.equal(h.writes().length, 0);
+  h.close();
 });
