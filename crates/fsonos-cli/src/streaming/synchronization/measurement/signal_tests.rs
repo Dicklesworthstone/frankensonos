@@ -173,6 +173,7 @@ fn real_ffmpeg_capture_feeds_the_production_measurement_collector() {
     let options = Options {
         ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),
         input: Input::Paired {
+            channels: None,
             format: "lavfi".into(),
             source: concat!(
                 "anoisesrc=r=8000:a=0.2:s=12345,asplit[dry][wet];",
@@ -191,12 +192,41 @@ fn real_ffmpeg_capture_feeds_the_production_measurement_collector() {
 }
 
 #[test]
+#[ignore = "requires locally installed FFmpeg; uses generated multichannel audio"]
+fn aggregate_channels_feed_only_the_dry_signal_and_delayed_microphone_to_the_estimator() {
+    use super::super::{Options, capture, input::Input};
+    // Quad fixture: competing audio, delayed microphone, silence, dry reference.
+    let source = concat!(
+        "anoisesrc=r=8000:a=0.2:s=12345,asplit[dry][wet];[wet]adelay=400[late];",
+        "anoisesrc=r=8000:a=0.9:s=9876[other];anullsrc=r=8000:cl=mono[silent];",
+        "[other][late][silent][dry]join=inputs=4:channel_layout=quad:",
+        "map=0.0-FL|1.0-FR|2.0-BL|3.0-BR"
+    );
+    let options = |mapping: &str| Options {
+        ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),
+        input: Input::Paired {
+            format: "lavfi".into(),
+            source: source.into(),
+            channels: Some(mapping.parse().unwrap()),
+        },
+        max_lag_ms: 1_000,
+    };
+    let stop = stop();
+    let bytes = capture::record(&options("4,2"), &stop).unwrap().unwrap();
+    let (reference, microphone) = calibration::decode_pcm(&bytes).unwrap();
+    let estimate = latency::estimate(&reference, &microphone, SAMPLE_RATE).unwrap();
+    assert_eq!(estimate.lag_samples, 3_200);
+    assert!(capture::record(&options("4,5"), &stop).is_err());
+}
+
+#[test]
 #[ignore = "requires locally installed FFmpeg; uses generated silence, no microphone"]
 fn deadline_interrupts_and_reaps_real_time_ffmpeg_capture() {
     use super::super::{Options, capture, input::Input};
     let options = Options {
         ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),
         input: Input::Paired {
+            channels: None,
             format: "lavfi".into(),
             source: "anullsrc=r=8000:cl=stereo,arealtime".into(),
         },

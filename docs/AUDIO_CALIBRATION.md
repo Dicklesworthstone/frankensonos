@@ -141,7 +141,7 @@ Use stable source **names**, not numeric indices, `default`, `@DEFAULT_SOURCE@`
 or `@DEFAULT_MONITOR@`. The reference must end in `.monitor`; the microphone
 must not be another monitor. These checks happen before connecting to mpv or
 changing the speakers. The option is supported only with Linux `--format pulse`;
-macOS and direct ALSA capture must use a pre-paired source instead.
+AVFoundation can select channels from a configured aggregate device as described below.
 
 This pairs the selected sources; it does not discover your intended microphone,
 load audio-server modules, create sinks, change defaults, or route mpv's audio.
@@ -169,6 +169,33 @@ fsonos --direct stream Kitchen --format pulse --input movie.monitor \
 paired reference/microphone source used only for measurement. Both use
 `--format` (`pulse`, `alsa`, or `avfoundation`). This path does not create or
 rewire the paired source and retains the previous single-input behavior.
+
+### macOS aggregate capture
+
+A macOS Aggregate Device can expose the stereo loopback and microphone as three
+or more input channels. Select one channel carrying the dry program and one
+carrying the room microphone with `--sync-channels REFERENCE,MICROPHONE`.
+The numbers start at 1 in the device's input-channel order.
+
+For example, route the player into a two-channel loopback device. In Audio MIDI
+Setup create an Aggregate Device from that loopback and the microphone, choose
+one clock source and enable drift correction for the other device. Check the
+actual input-channel order. If the dry signal is on channel 1 and the room
+microphone is on channel 3, a measurement looks like this:
+
+```sh
+fsonos --direct stream Kitchen --format avfoundation --input ':BlackHole 2ch' \
+  --sync-input ':Sonos Calibration' --sync-channels 1,3 --measure-latency
+```
+
+Replace both names with the actual audio device names. `--input` must select
+the program-only loopback because its audio is broadcast to the speaker.
+`--sync-input` selects the aggregate for local measurement. Use the same two
+inputs with `--sync-mpv <private-socket>` for continuous correction. FFmpeg
+maps the chosen dry channel to the left and the microphone to the right before
+resampling. An absent channel fails capture. Select a dry channel that carries
+the program through the measurement window. Routing, clock drift correction
+and device latency still need verification in the room.
 
 ### Measurement windows and correction
 

@@ -210,6 +210,7 @@ mod tests {
         let options = Options {
             ffmpeg: "ffmpeg".into(),
             input: Input::Paired {
+                channels: None,
                 format: "pulse".into(),
                 source: source.into(),
             },

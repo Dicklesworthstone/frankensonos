@@ -74,6 +74,9 @@ pub struct SyncArgs {
         conflicts_with_all = ["sync_microphone", "latency_wav"]
     )]
     pub sync_input: Option<String>,
+    /// AVFoundation aggregate input channel numbers (one-based reference,microphone).
+    #[arg(long, requires = "sync_input", value_name = "REFERENCE,MICROPHONE")]
+    sync_channels: Option<input::ChannelPair>,
     /// Linux pulse: pair this named microphone with the exact .monitor named by --input.
     #[arg(
         long,

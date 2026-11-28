@@ -312,6 +312,7 @@ mod tests {
         let options = Options {
             ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),
             input: Input::Paired {
+                channels: None,
                 format: "lavfi".into(),
                 source: format!(
                     "{},aformat=channel_layouts=mono,asplit[dry][wet];[wet]adelay=4125[late];\

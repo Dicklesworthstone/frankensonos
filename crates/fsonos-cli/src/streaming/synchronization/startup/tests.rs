@@ -499,6 +499,7 @@ fn capture_guard_refusal_prevents_even_launching_the_executable() {
     let options = Options {
         ffmpeg: "/must-not-be-launched".into(),
         input: Input::Paired {
+            channels: None,
             format: "lavfi".into(),
             source: "anullsrc".into(),
         },
@@ -518,6 +519,7 @@ fn active_guard_failure_interrupts_a_real_capture_before_its_window_finishes() {
     let options = Options {
         ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),
         input: Input::Paired {
+            channels: None,
             format: "lavfi".into(),
             source: "anullsrc=r=8000:cl=stereo,arealtime".into(),
         },

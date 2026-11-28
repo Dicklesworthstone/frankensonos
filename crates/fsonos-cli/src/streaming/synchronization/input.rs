@@ -1,6 +1,7 @@
 //! Capture selection and timestamp-preserving pairing, without audio-server writes.
 
 use anyhow::{bail, ensure};
+use std::str::FromStr;
 
 use super::StreamArgs;
 
@@ -9,11 +10,55 @@ use super::StreamArgs;
 // Resample on that common timeline before assigning reference=left, mic=right.
 const PULSE_PAIR_FILTER: &str = include_str!("pulse_pair.filter");
 
+/// One-based channel numbers as shown in Audio MIDI Setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ChannelPair {
+    reference: u8,
+    microphone: u8,
+}
+
+impl FromStr for ChannelPair {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (reference, microphone) = value
+            .split_once(',')
+            .ok_or("provide reference,microphone as two channel numbers (for example 1,3)")?;
+        let number = |part: &str| {
+            part.parse::<u8>()
+                .ok()
+                .filter(|n| (1..=64).contains(n))
+                .ok_or("channel numbers must be in 1..=64")
+        };
+        let reference = number(reference)?;
+        let microphone = number(microphone)?;
+        if reference == microphone {
+            return Err("select separate reference and microphone channels");
+        }
+        Ok(Self {
+            reference,
+            microphone,
+        })
+    }
+}
+
+impl ChannelPair {
+    fn filter(self) -> String {
+        // channelmap fails on an absent input channel instead of filling it with silence.
+        format!(
+            "channelmap=map={}-0|{}-1:channel_layout=stereo",
+            self.reference - 1,
+            self.microphone - 1
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Input {
     Paired {
         format: String,
         source: String,
+        channels: Option<ChannelPair>,
     },
     PulsePair {
         reference: String,
@@ -26,6 +71,20 @@ impl Input {
     pub(super) fn from_args(args: &StreamArgs) -> anyhow::Result<Option<Self>> {
         let paired = args.sync.sync_input.as_deref();
         let microphone = args.sync.sync_microphone.as_deref();
+        if args.sync.sync_channels.is_some() {
+            let audio_device = |device: &str| {
+                device.strip_prefix(':').is_some_and(|name| {
+                    !name.trim().is_empty() && name != "default" && !name.contains(':')
+                })
+            };
+            ensure!(
+                args.format == "avfoundation"
+                    && audio_device(&args.input)
+                    && paired.is_some_and(audio_device)
+                    && paired != Some(args.input.as_str()),
+                "--sync-channels requires --format avfoundation, --input :PROGRAM and a distinct --sync-input :AGGREGATE"
+            );
+        }
         ensure!(
             !(args.sync.measure_latency
                 && (args.sync.sync_mpv.is_some() || args.sync.sync_launched_mpv)),
@@ -82,6 +141,7 @@ impl Input {
                 Ok(Some(Self::Paired {
                     format: args.format.clone(),
                     source: source.to_owned(),
+                    channels: args.sync.sync_channels,
                 }))
             }
             (None, Some(microphone)) => {
@@ -119,8 +179,16 @@ impl Input {
 
     pub(super) fn arguments(&self) -> Vec<String> {
         match self {
-            Self::Paired { format, source } => {
-                vec!["-f".into(), format.clone(), "-i".into(), source.clone()]
+            Self::Paired {
+                format,
+                source,
+                channels,
+            } => {
+                let mut args = vec!["-f".into(), format.clone(), "-i".into(), source.clone()];
+                if let Some(channels) = channels {
+                    args.extend(["-af".into(), channels.filter()]);
+                }
+                args
             }
             Self::PulsePair {
                 reference,
@@ -234,6 +302,68 @@ mod tests {
                 ["-f", format, "-i", "paired source; not a shell"]
             );
         }
+    }
+
+    #[test]
+    fn aggregate_capture_selects_only_the_requested_channels_in_order() {
+        let cli = Cli::try_parse_from([
+            "stream",
+            "Room",
+            "--format",
+            "avfoundation",
+            "--input",
+            ":BlackHole 2ch",
+            "--sync-input",
+            ":Room aggregate",
+            "--sync-channels",
+            "4,2",
+            "--measure-latency",
+        ])
+        .unwrap();
+        let args = Input::from_args(&cli.args).unwrap().unwrap().arguments();
+        assert_eq!(
+            args,
+            [
+                "-f",
+                "avfoundation",
+                "-i",
+                ":Room aggregate",
+                "-af",
+                "channelmap=map=3-0|1-1:channel_layout=stereo"
+            ]
+        );
+        for invalid in ["", "1", "0,1", "1,65", "1,1", "1,2,3", "mic,1", "1,-1"] {
+            assert!(invalid.parse::<ChannelPair>().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn channel_selection_requires_a_separate_audio_only_aggregate_input() {
+        for (format, program, aggregate) in [
+            ("pulse", ":1", ":2"),
+            ("avfoundation", "@DEFAULT_MONITOR@", ":2"),
+            ("avfoundation", ":1", ":1"),
+            ("avfoundation", ":1", ":"),
+            ("avfoundation", ":1", ":default"),
+            ("avfoundation", ":1", "0:2"),
+        ] {
+            let cli = Cli::try_parse_from([
+                "stream",
+                "Room",
+                "--format",
+                format,
+                "--input",
+                program,
+                "--sync-input",
+                aggregate,
+                "--sync-channels",
+                "1,3",
+                "--measure-latency",
+            ])
+            .unwrap();
+            assert!(Input::from_args(&cli.args).is_err());
+        }
+        assert!(Cli::try_parse_from(["stream", "Room", "--sync-channels", "1,2"]).is_err());
     }
 
     #[test]
