@@ -172,6 +172,10 @@ fileprivate struct CommandObservation: Sendable {
 
     func bindQueueRevision(_ command: NativeCommand) throws -> NativeCommand {
         if case .cachedTracks(let selection) = command {
+            if selection.target != nil {
+                guard let playlistTargets else { throw ContractError.invalid("Review every destination before sending selected tracks.") }
+                return .cachedTracks(selection.bound(to: playlistTargets))
+            }
             guard let sourceQueue else { throw ContractError.invalid("Read the destination queue before choosing tracks.") }
             return .cachedTracks(selection.bound(to: sourceQueue))
         }
@@ -195,6 +199,8 @@ fileprivate struct CommandObservation: Sendable {
     }
 
     func state(for command: NativeCommand, in zone: Zone) throws -> ZoneState {
+        if case .cachedTracks(let selection) = command, selection.target != nil,
+           let destination = playlistTargets?.destinations.first { return destination.state }
         let id = RoomID(household: zone.household, room: command.room ?? zone.coordinatorRoom)
         guard let value = house.states[id] else {
             throw ContractError.invalid("The selected room could not be read. Nothing was sent.")
@@ -215,6 +221,23 @@ fileprivate struct CommandObservation: Sendable {
             try Task.checkCancellation()
         }
         let zones = try await client.zones()
+        if case .cachedTracks(let selection) = command, let target = selection.target {
+            // The library is shared across households. Only the actual destinations need
+            // playback and queue reads; the selected room is a UI anchor for this draft.
+            let targets = try await SonosPlaylistTargetObservation.read(client, source: nil, target: target,
+                expected: selection.audience, zones: zones)
+            let confirmed = try await client.get(SonosPlaylistAudience.self, ["rooms", "resolve"], query: [
+                URLQueryItem(name: "target", value: target)
+            ])
+            guard targets.audience.matches(confirmed) else {
+                throw ContractError.invalid("The room set changed while its queues were being read. Review it again.")
+            }
+            let house = HouseSnapshot(zones: targets.destinations.map(\.zone),
+                states: Dictionary(uniqueKeysWithValues: targets.destinations.map { ($0.zone.id, $0.state) }),
+                failures: [:], observedAt: Date())
+            return Self(house: house, dj: nil, favorite: nil, scene: nil, sleepTimer: nil,
+                        sourceQueue: nil, playlistTargets: targets, queueCopySource: nil)
+        }
         guard zones.contains(where: { $0.sameGroup(as: zone) }) else {
             throw ContractError.invalid("The selected group changed. Review its current membership again.")
         }
@@ -320,6 +343,12 @@ fileprivate struct CommandObservation: Sendable {
 
     func validate(_ current: Self, command: NativeCommand, zone: Zone) throws {
         try command.validate(before: state(for: command, in: zone), current: current.state(for: command, in: zone))
+        if case .cachedTracks(let selection) = command, selection.target != nil {
+            guard let playlistTargets, let after = current.playlistTargets else {
+                throw ContractError.invalid("Read the room set again before sending these tracks.")
+            }
+            try playlistTargets.validate(after, command: command, action: selection.action)
+        }
         if case .sonosPlaylistTracks(let selection) = command, selection.target != nil {
             guard let playlistTargets, let after = current.playlistTargets else {
                 throw ContractError.invalid("The destination groups are unavailable. Review the selected tracks again.")

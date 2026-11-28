@@ -38,7 +38,7 @@ struct SonosPlaylistAudience: Decodable, Equatable, Sendable {
             && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
     }
 
-    func zones(for source: Zone, target expected: String, in available: [Zone]) throws -> [Zone] {
+    func zones(for source: Zone?, target expected: String, in available: [Zone]) throws -> [Zone] {
         guard PlaylistContentsRequest.exact(target, expected),
               revision.utf8.count == 64,
               revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
@@ -50,7 +50,7 @@ struct SonosPlaylistAudience: Decodable, Equatable, Sendable {
         var groupIDs = Set<String>(), roomIDs = Set<RoomID>(), players = Set<String>()
         var result: [Zone] = []
         for group in groups {
-            guard group.household == source.household,
+            guard source.map({ group.household == $0.household }) != false,
                   Self.validText(group.coordinator), groupIDs.insert(group.id).inserted,
                   !group.members.isEmpty,
                   let zone = available.first(where: {
@@ -58,7 +58,12 @@ struct SonosPlaylistAudience: Decodable, Equatable, Sendable {
                   }),
                   Set(group.members.map(\.room)) == Set(zone.members),
                   group.members.count == zone.members.count else {
-                throw ContractError.invalid("Choose destination groups within the original source household.")
+                throw ContractError.invalid(source == nil
+                    ? "The resolved rooms do not match the current groups. Review the room set again."
+                    : "Choose destination groups within the original source household.")
+            }
+            if source == nil, !group.members.contains(where: { $0.player == group.coordinator && $0.room == group.coordinatorRoom }) {
+                throw ContractError.invalid("The resolved group does not identify its coordinator. Review the room set again.")
             }
             for room in group.members {
                 let id = RoomID(household: room.household, room: room.room)
@@ -117,7 +122,7 @@ struct SonosPlaylistTargetObservation: Sendable {
         return try await read(client, source: selection.zone, target: target, expected: selection.audience, zones: zones)
     }
 
-    static func read(_ client: DaemonClient, source: Zone, target: String,
+    static func read(_ client: DaemonClient, source: Zone?, target: String,
                      expected: SonosPlaylistAudience?, zones: [Zone]) async throws -> Self {
         try Task.checkCancellation()
         let audience = try await client.get(SonosPlaylistAudience.self, ["rooms", "resolve"], query: [

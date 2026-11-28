@@ -562,7 +562,11 @@ import FrankenSonosKit
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(review.command.title).font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    Text(review.command.savedScene != nil ? "Saved house scene · all saved rooms" : "\(review.zone.title) · \(review.zone.household)").font(.headline)
+                    if case .cachedTracks(let selection) = review.command, let target = selection.target {
+                        Text("Room set · \(target)").font(.headline)
+                    } else {
+                        Text(review.command.savedScene != nil ? "Saved house scene · all saved rooms" : "\(review.zone.title) · \(review.zone.household)").font(.headline)
+                    }
                     Text(review.command.explanation)
                     requestDetails
                     Divider()

@@ -10,6 +10,8 @@ import FrankenSonosKit
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = ""
     @State private var draft = CachedTrackDraft()
+    @State private var useRoomSet = false
+    @State private var roomSet = ""
     @State private var actionProblem: String?
     private var catalog: LibraryCatalogModel { bridge.catalog }
     private var remote: RemoteModel { bridge.model }
@@ -370,6 +372,7 @@ import FrankenSonosKit
 
     private var selectionPanel: some View {
         let selection = draft, zone = remote.selectedZone
+        let target = useRoomSet ? roomSet : nil
         return VStack(alignment: .leading, spacing: 10) {
             Text("Selected tracks (\(selection.choices.count)/\(CachedTrackDraft.limit))")
                 .font(.headline).accessibilityAddTraits(.isHeader)
@@ -392,16 +395,28 @@ import FrankenSonosKit
                     .disabled(!remote.canSchedule)
                 }
             }
+            Picker("Play selected tracks in", selection: $useRoomSet) {
+                Text("Selected group").tag(false)
+                Text("Rooms or saved room set").tag(true)
+            }.pickerStyle(.segmented).disabled(!remote.canSchedule)
+            if useRoomSet {
+                TextField("Room, saved room set, or everywhere", text: $roomSet)
+                    .textFieldStyle(.roundedBorder).disabled(!remote.canSchedule)
+                    .accessibilityLabel("Destination for selected tracks")
+            }
             Menu("Play or queue selected tracks") {
                 ForEach(SonosPlaylistAction.allCases, id: \.self) { action in
                     Button(action.title) {
                         prepare(in: zone) {
-                            guard let zone, draft == selection else { throw LibraryCatalogError.selectionExpired }
-                            return .cachedTracks(try CachedTrackSelection(selection, in: zone, action: action))
+                            guard let zone, draft == selection, target == (useRoomSet ? roomSet : nil) else {
+                                throw LibraryCatalogError.selectionExpired
+                            }
+                            return .cachedTracks(try CachedTrackSelection(selection, in: zone, action: action, target: target))
                         }
                     }
                 }
-            }.buttonStyle(.borderedProminent).disabled(!remote.canPrepare)
+            }.buttonStyle(.borderedProminent)
+                .disabled(!remote.canPrepare || (useRoomSet && roomSet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             Button("Clear selection") { draft = CachedTrackDraft() }
                 .buttonStyle(.bordered).disabled(!remote.canSchedule)
         }.remoteCard()

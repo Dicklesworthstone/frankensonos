@@ -233,7 +233,7 @@ public struct DaemonClient: Sendable {
     /// No command is retried, redirected, queued offline, or replayed after reconnect.
     public func perform(_ command: NativeCommand, in zone: Zone) async throws -> CommandReceipt {
         try Task.checkCancellation()
-        if case .cachedTracks(let selection) = command, selection.queueRevision == nil {
+        if case .cachedTracks(let selection) = command, !selection.isBound {
             throw ContractError.invalid("Review these selected tracks and their destination queue before sending.")
         }
         let payload = try command.payload(in: zone)
@@ -254,6 +254,8 @@ public struct DaemonClient: Sendable {
             if !(200..<300).contains(reply.status) {
                 switch command {
                 case .sonosPlaylistTracks(let selection):
+                    if let failure = try selection.failure(reply.data) { throw failure }
+                case .cachedTracks(let selection):
                     if let failure = try selection.failure(reply.data) { throw failure }
                 case .queueSelection(let selection):
                     if let failure = try selection.failure(reply.data) { throw failure }

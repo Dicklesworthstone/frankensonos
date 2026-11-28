@@ -14,6 +14,11 @@ private actor SelectionTransport: DaemonTransport {
     var reads: [String] = []
     var replaced = false
     var wrongCount = false
+    var audienceRevision = String(repeating: "a", count: 64)
+    var roomSetReply: HTTPReply?
+    func changeAudience() { audienceRevision = String(repeating: "b", count: 64) }
+    func respondToRoomSet(_ value: String, status: Int = 200) { roomSetReply = HTTPReply(data: Data(value.utf8), status: status) }
+
     func replaceSource() { replaced = true }
     func shortenReceipt() { wrongCount = true }
 
@@ -21,9 +26,26 @@ private actor SelectionTransport: DaemonTransport {
         let path = request.url!.path
         if request.httpMethod == "POST" {
             writes.append(request)
+            if path == "/sources/control" {
+                guard let roomSetReply else { throw URLError(.networkConnectionLost) }
+                return roomSetReply
+            }
             if path == "/play/tracks" { return json(#"{"done":"Playing","changed":true}"#) }
             #expect(path == "/queue/tracks")
             return json(#"{"done":"Added","zone":"Studio","first":2,"count":\#(wrongCount ? 1 : 3),"playing_queue":false}"#)
+        }
+        if path == "/rooms/resolve" {
+            let target = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
+            let households = target == "one group" ? ["TEST-B"] : ["TEST-A", "TEST-B"]
+            let groups: [[String: Any]] = households.map { household in
+                let members = ["Studio", "Hall"].map { room in
+                    ["household": household, "room": room, "coordinator": "\(household)-Studio", "player": "\(household)-\(room)"]
+                }
+                return ["household": household, "coordinator": "\(household)-Studio", "coordinator_room": "Studio", "members": members]
+            }
+            let rooms = households.map { ["household": $0, "room": "Hall", "coordinator": "\($0)-Studio", "player": "\($0)-Hall"] }
+            return HTTPReply(data: try JSONSerialization.data(withJSONObject: ["target": target, "matched": "alias",
+                "revision": audienceRevision, "rooms": rooms, "groups": groups]), status: 200)
         }
         if path == "/library/browse" {
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
@@ -147,5 +169,100 @@ private actor SelectionTransport: DaemonTransport {
         while draft.choices.count < CachedTrackDraft.limit { try draft.add(repeatTrack) }
         #expect(throws: ContractError.self) { try draft.add(repeatTrack) }
         #expect(Set(draft.choices.map(\.id)).count == CachedTrackDraft.limit)
+    }
+
+    @Test func roomSetAcrossHouseholdsReviewsEveryQueueAndPreservesPartialReceipts() async throws {
+        for action in SonosPlaylistAction.allCases {
+            let (transport, client, draft) = try await fixture()
+            let zone = reviewZone(), session = CommandReviewSession(client: client)
+            let selection = try CachedTrackSelection(draft, in: zone, action: action, target: "evening")
+            if action == .play {
+                await transport.respondToRoomSet(#"""
+                    {"done":"Partial playback","changed":true,"batch":{"complete":false,"results":[
+                    {"household":"TEST-B","target":"TEST-B-Studio","zone":"Studio","result":{"status":"failed","error":{"code":"NOT_READY","detail":"Offline"}}},
+                    {"household":"TEST-A","target":"TEST-A-Studio","zone":"Studio","result":{"status":"succeeded","changed":true,"done":"Started"}}]}}
+                    """#)
+            } else {
+                await transport.respondToRoomSet(#"""
+                    {"done":"Partial insertion","complete":false,"added":[{"household":"TEST-A","coordinator":"TEST-A-Studio",
+                    "queue":{"zone":"Studio","done":"Added","first":2,"count":3,"playing_queue":false}}],
+                    "failed":[{"household":"TEST-B","coordinator":"TEST-B-Studio","zone":"Studio","error":{"code":"NOT_READY","detail":"Offline"}}],
+                    "logged":true,"undoable":true}
+                    """#)
+            }
+            let review = try await session.prepare(.cachedTracks(selection), in: zone)
+            #expect(review.playlistDestinations.map(\.zone.household) == ["TEST-A", "TEST-B"])
+            #expect(await transport.writes.isEmpty)
+            let receipt = try await session.execute(review)
+            #expect(receipt.partial && receipt.detail.contains("TEST-A") && receipt.detail.contains("TEST-B") && receipt.detail.contains("Offline"))
+            let writes = await transport.writes
+            #expect(writes.count == 1)
+            let write = try #require(writes.first)
+            #expect(write.url?.path == "/sources/control")
+            let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(write.httpBody))
+            #expect(Set(body.keys) == ["zone", "mode", "source", "expected_revision"])
+            #expect(body["zone"] == .string("evening") && body["mode"] == .string(action.rawValue))
+            #expect(body["expected_revision"] == .string(String(repeating: "a", count: 64)))
+            #expect(body["source"] == .object(["kind": .string("tracks"), "tracks": .array(
+                draft.choices.map { .object(["source_uri": .string($0.uri), "title": .string($0.title)]) })]))
+            await #expect(throws: ContractError.self) { try await session.execute(review) }
+        }
+    }
+
+    @Test func changedAudienceOrQueueBlocksRoomSetAndNeverSubstitutesSingleGroup() async throws {
+        for changeAudience in [true, false] {
+            let (transport, client, draft) = try await fixture()
+            let session = CommandReviewSession(client: client), zone = reviewZone()
+            let selected = try CachedTrackSelection(draft, in: zone, action: .next, target: "evening")
+            let review = try await session.prepare(.cachedTracks(selected), in: zone)
+            if changeAudience { await transport.changeAudience() } else { await transport.house.setRevision("queue-r2") }
+            await #expect(throws: ContractError.self) { try await session.execute(review) }
+            #expect(await transport.writes.isEmpty)
+        }
+    }
+
+    @Test func oneGroupAliasAcceptsItsDestinationReceiptAndSkipsUnrelatedAnchorReads() async throws {
+        let (transport, client, draft) = try await fixture()
+        let zone = reviewZone(), session = CommandReviewSession(client: client)
+        await transport.house.setUnavailable(zone.id.address)
+        await transport.respondToRoomSet(#"{"done":"Added","zone":"Studio","first":2,"count":3,"playing_queue":false}"#)
+        let command = NativeCommand.cachedTracks(try CachedTrackSelection(draft, in: zone, action: .append, target: "one group"))
+        let review = try await session.prepare(command, in: zone)
+        #expect(review.playlistDestinations.map(\.zone.household) == ["TEST-B"])
+        let receipt = try await session.execute(review)
+        #expect(!receipt.partial && receipt.detail.contains("TEST-B"))
+    }
+
+    @Test func singleReceiptForMultipleGroupsStaysUncertainAndIsNotRepeated() async throws {
+        for action in [SonosPlaylistAction.play, .append] {
+            let (transport, client, draft) = try await fixture()
+            let session = CommandReviewSession(client: client), zone = reviewZone()
+            let command = NativeCommand.cachedTracks(try CachedTrackSelection(draft, in: zone, action: action, target: "evening"))
+            let review = try await session.prepare(command, in: zone)
+            await transport.respondToRoomSet(action == .play ? #"{"done":"Playing","changed":true}"#
+                : #"{"done":"Added","zone":"Studio","first":2,"count":3,"playing_queue":false}"#)
+            do { _ = try await session.execute(review); Issue.record("Expected an uncertain result for an incomplete audience") }
+            catch ClientError.uncertain { }
+            await #expect(throws: ContractError.self) { try await session.execute(review) }
+            #expect(await transport.writes.count == 1)
+        }
+    }
+
+    @Test func partialErrorRetainsRoomAttributionAndNoReplay() async throws {
+        let (transport, client, draft) = try await fixture()
+        let session = CommandReviewSession(client: client), zone = reviewZone()
+        await transport.respondToRoomSet(#"""
+            {"code":"NOT_READY","detail":"Could not start all groups","batch":{"complete":false,"results":[
+            {"household":"TEST-A","target":"TEST-A-Studio","zone":"Studio","result":{"status":"failed","error":{"code":"NOT_READY","detail":"Unreachable"}}},
+            {"household":"TEST-B","target":"TEST-B-Studio","zone":"Studio","result":{"status":"not_attempted"}}]}}
+            """#, status: 503)
+        let selection = try CachedTrackSelection(draft, in: zone, action: .play, target: "evening")
+        let review = try await session.prepare(.cachedTracks(selection), in: zone)
+        do { _ = try await session.execute(review); Issue.record("Expected partial error receipt") }
+        catch ClientError.uncertain(let detail) {
+            #expect(detail.contains("TEST-A") && detail.contains("TEST-B") && detail.contains("Unreachable"))
+        }
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        #expect(await transport.writes.count == 1)
     }
 }

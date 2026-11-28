@@ -76,6 +76,7 @@ public enum NativeCommand: Equatable, Sendable {
     }
     public var destinationSummary: String? {
         switch self {
+        case .cachedTracks(let selection): selection.destinationSummary
         case .sonosPlaylistTracks(let selection): selection.destinationSummary
         case .queueSelection(let selection): selection.destinationSummary
         default: nil
@@ -215,7 +216,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .lineIn(let selection):
             path = ["line-in", "play"]; body = try selection.fields(in: zone)
         case .cachedTracks(let selection):
-            path = selection.action == .play ? ["play", "tracks"] : ["queue", "tracks"]
+            path = selection.path
             body = try selection.fields(in: zone)
         case .playlistTrack(let selection):
             path = selection.path; body = try selection.fields(in: zone)
@@ -302,7 +303,7 @@ public enum NativeCommand: Equatable, Sendable {
             // Source playback can advance while its retained queue is copied.
             // Every destination has a separate playback and queue observation.
             matches = true
-        case .cachedTracks(let selection): matches = selection.action == .append || before.samePlayback(as: current)
+        case .cachedTracks(let selection): matches = selection.target != nil || selection.action == .append || before.samePlayback(as: current)
         case .playlistTrack(let selection): matches = selection.allowsTrackProgress || before.samePlayback(as: current)
         default: matches = before.samePlayback(as: current)
         }
