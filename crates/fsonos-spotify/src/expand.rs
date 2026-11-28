@@ -183,7 +183,7 @@ pub async fn complete_works<S: Store + ?Sized>(
     // Several partly-held works can share an album. A failed revalidation
     // must not retry it once per work, nor discard a successfully read list
     // merely because its cache write failed.
-    let mut lists: HashMap<String, Option<Vec<AlbumTrack>>> = HashMap::new();
+    let mut lists: HashMap<String, Option<recording::Album<Vec<AlbumTrack>>>> = HashMap::new();
     let mut done = Vec::with_capacity(works.len());
     for work in works {
         let Some(uri) = work.album_uri.clone().filter(|_| work.needs_expansion()) else {
@@ -210,17 +210,17 @@ pub async fn complete_works<S: Store + ?Sized>(
                         return (Vec::new(), report);
                     }
                 }
-                entry.insert(tracks)
+                entry.insert(tracks.map(recording::Album::new))
             }
         };
         let Some(work) = retain_available(work, &unavailable) else {
             continue;
         };
-        let Some(tracks) = tracks.as_deref() else {
+        let Some(album) = tracks.as_ref() else {
             done.push(work);
             continue;
         };
-        match expand_available_work(&work, tracks, &unavailable) {
+        match album.expand(&work, &unavailable) {
             Some(full) => {
                 report.completed += 1;
                 done.push(full);
@@ -357,9 +357,10 @@ pub fn complete_from_cache<S: Store + ?Sized>(
     // Read every album a partly-held work needs in one batch, rather than one
     // store round trip per work: most of a large classical library's works are
     // held in part, so the pool build paid a query each (sp4f.5).
-    let cached: HashMap<String, CachedAlbum> = store
+    let cached: HashMap<_, _> = store
         .album_tracks_many(&albums_needing_completion(&works))?
         .into_iter()
+        .map(|(uri, album)| (uri, recording::Album::new(album.tracks)))
         .collect();
     Ok(works
         .into_iter()
@@ -369,7 +370,7 @@ pub fn complete_from_cache<S: Store + ?Sized>(
                 .as_deref()
                 .filter(|_| work.needs_expansion())
                 .and_then(|uri| cached.get(uri))
-                .and_then(|album| expand_available_work(&work, &album.tracks, &unavailable));
+                .and_then(|album| album.expand(&work, &unavailable));
             expanded.unwrap_or(work)
         })
         .collect())
@@ -474,7 +475,7 @@ fn expand_available_work(
     if work.has_saved_album_observation() {
         return None;
     }
-    recording::expand(work, album, unavailable)
+    recording::Album::new(album).expand(work, unavailable)
 }
 
 /// A missing movement, shaped like the work's held one: same composer,
@@ -519,6 +520,7 @@ fn filled_in(template: &ClassicalTrack, t: &AlbumTrack) -> Option<ClassicalTrack
 #[cfg(test)]
 mod tests {
     mod availability;
+    mod index;
     mod paging;
     mod recordings;
 

@@ -928,6 +928,15 @@ their standing preferences on every surface and in the daemon. What is on
   setup. Whole works in order, the long-work policy, `PickReason`s and feedback
   learning are unchanged for classical music.
 
+Whole-work completion prepares each immutable album observation once per
+completion pass. Cached pool rebuilding and live completion share its ordered
+work and recording index, so a large box set no longer sorts and parses every
+album track again for each partially held work. Recording boundaries, duplicate
+URIs, relinked tracks, saved-album authority and availability rules retain the
+same selection behavior. The added regression cases compare the index with the
+previous scanning algorithm and cover both completion paths; no measured
+speedup or executed workspace-test result is claimed.
+
 **DJ control across groups:** start, steer, skip and stop now use the shared
 set executor on CLI, HTTP and MCP. Saved aliases, `all` / `everywhere`, and
 `all@S1` / `all@S2` deduplicate grouped members while retaining independent

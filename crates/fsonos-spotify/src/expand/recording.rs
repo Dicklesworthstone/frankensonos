@@ -2,24 +2,102 @@
 //! joining alternate performances. Album positions disambiguate repeated URIs;
 //! an unknown position is never evidence that two tracks are the same.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use fsonos_core::store::AlbumTrack;
 
 use crate::classical::{ClassicalTrack, normalize, recording_title};
 use crate::works::{Completeness, RecordingOrder, Work, build};
 
+/// One immutable album observation, ordered and parsed once for every work
+/// it completes. Large box sets often supply hundreds of partly-held works.
+/// Borrowed slices serve a single expansion; cached and live passes own their
+/// lists here without cloning the track metadata.
+pub(super) struct Album<T> {
+    tracks: T,
+    recordings: HashMap<String, Recordings>,
+}
+
+#[derive(Default)]
+struct Recordings {
+    /// Original album indexes, in disc/track order for this normalized title.
+    tracks: Vec<usize>,
+    /// Each recording is a contiguous range in `tracks`.
+    runs: Vec<Range<usize>>,
+}
+
+impl<T: AsRef<[AlbumTrack]>> Album<T> {
+    pub(super) fn new(tracks: T) -> Self {
+        let album = tracks.as_ref();
+        #[cfg(test)]
+        INDEXED_TRACKS.with(|count| count.set(count.get() + album.len()));
+        let mut ordered: Vec<usize> = (0..album.len()).collect();
+        ordered.sort_by_key(|&index| (album[index].disc_number, album[index].track_number));
+        let mut grouped: HashMap<String, (RecordingOrder, Recordings)> = HashMap::new();
+        for index in ordered {
+            let (parts, section) = recording_title(&album[index].title);
+            let (order, recordings) = grouped.entry(normalize(parts.work)).or_default();
+            let restarts = order.push(parts, section);
+            let position = recordings.tracks.len();
+            if restarts || recordings.runs.is_empty() {
+                recordings.runs.push(position..position);
+            }
+            recordings.tracks.push(index);
+            recordings
+                .runs
+                .last_mut()
+                .expect("a recording was started")
+                .end = position + 1;
+        }
+        Self {
+            tracks,
+            recordings: grouped
+                .into_iter()
+                .map(|(title, (_, recordings))| (title, recordings))
+                .collect(),
+        }
+    }
+
+    /// Every held movement must identify the same recording. Other works on
+    /// the album need no further sorting, title parsing or identity scans.
+    fn select(&self, work: &Work) -> Option<Vec<&AlbumTrack>> {
+        let recordings = self.recordings.get(&normalize(&work.title))?;
+        let tracks: Vec<_> = recordings
+            .tracks
+            .iter()
+            .map(|&index| &self.tracks.as_ref()[index])
+            .collect();
+        let mut selected = None;
+        for held in &work.movements {
+            let index = anchor(held, &tracks)?;
+            let recording = recordings.runs.partition_point(|run| run.end <= index);
+            if selected.is_some_and(|previous| previous != recording) {
+                return None;
+            }
+            selected = Some(recording);
+        }
+        Some(
+            tracks
+                .get(recordings.runs.get(selected?)?.clone())?
+                .to_vec(),
+        )
+    }
+
+    pub(super) fn expand(&self, work: &Work, unavailable: &HashSet<String>) -> Option<Work> {
+        if work.has_saved_album_observation() {
+            return None;
+        }
+        expand(work, self.select(work)?, unavailable)
+    }
+}
+
 /// Rebuild from the album's positions rather than appending the missing
 /// tracks to held movements whose coordinates may be absent or stale.
-pub(super) fn expand(
-    work: &Work,
-    album: &[AlbumTrack],
-    unavailable: &HashSet<String>,
-) -> Option<Work> {
+fn expand(work: &Work, selected: Vec<&AlbumTrack>, unavailable: &HashSet<String>) -> Option<Work> {
     let template = work.movements.first()?;
     // A denied opening movement can still mark the start of a different
     // performance. Choose the recording before omitting unavailable slots.
-    let selected = select(work, album)?;
     let excluded = selected
         .iter()
         .any(|track| unavailable.contains(&track.source_uri));
@@ -38,10 +116,7 @@ pub(super) fn expand(
     }
     let mut originals: Vec<Option<&ClassicalTrack>> = vec![None; tracks.len()];
     for held in &work.movements {
-        let matched = anchor(held, &tracks)?;
-        let index = tracks
-            .iter()
-            .position(|track| std::ptr::eq(*track, matched))?;
+        let index = anchor(held, &tracks)?;
         if originals[index].replace(held).is_some() {
             // Two held aliases for one slot cannot silently discard either
             // track's URI, explicit flag or preference metadata.
@@ -77,45 +152,12 @@ pub(super) fn expand(
     (full != *work).then_some(full)
 }
 
-/// Every held movement must identify the same recording. Keep the original
-/// work unchanged when its identity is missing, ambiguous or contradictory.
-fn select<'a>(work: &Work, album: &'a [AlbumTrack]) -> Option<Vec<&'a AlbumTrack>> {
-    let title = normalize(&work.title);
-    let mut ordered: Vec<&AlbumTrack> = album.iter().collect();
-    ordered.sort_by_key(|t| (t.disc_number, t.track_number));
-    let mut runs: Vec<Vec<&AlbumTrack>> = Vec::new();
-    let mut order = RecordingOrder::default();
-    for track in ordered {
-        let (parts, section) = recording_title(&track.title);
-        if normalize(parts.work) != title {
-            continue;
-        }
-        let restarts = order.push(parts, section);
-        if runs.is_empty() || restarts {
-            runs.push(Vec::new());
-        }
-        runs.last_mut()?.push(track);
-    }
-    let tracks: Vec<&AlbumTrack> = runs.iter().flatten().copied().collect();
-    let mut selected = None;
-    for held in &work.movements {
-        let anchor = anchor(held, &tracks)?;
-        let index = runs
-            .iter()
-            .position(|run| run.iter().any(|track| std::ptr::eq(*track, anchor)))?;
-        if selected.is_some_and(|previous| previous != index) {
-            return None;
-        }
-        selected = Some(index);
-    }
-    runs.into_iter().nth(selected?)
-}
-
 /// Prefer a unique URI match; a relinked URI can match a known album position.
 /// When a URI occurs more than once, the position must resolve that ambiguity.
-fn anchor<'a>(held: &ClassicalTrack, tracks: &[&'a AlbumTrack]) -> Option<&'a AlbumTrack> {
-    let mut matching = tracks.iter().copied().filter(|track| {
-        !held.track.source_uri.is_empty() && track.source_uri == held.track.source_uri
+fn anchor(held: &ClassicalTrack, tracks: &[&AlbumTrack]) -> Option<usize> {
+    let mut matching = tracks.iter().enumerate().filter_map(|(index, track)| {
+        (!held.track.source_uri.is_empty() && track.source_uri == held.track.source_uri)
+            .then_some(index)
     });
     let first = matching.next();
     if first.is_some() && matching.next().is_none() {
@@ -133,14 +175,28 @@ fn anchor<'a>(held: &ClassicalTrack, tracks: &[&'a AlbumTrack]) -> Option<&'a Al
         )
     };
     let held_part = label(&held.track.title);
-    let mut positioned = tracks.iter().copied().filter(|track| {
-        (track.disc_number, track.track_number) == (disc, number)
+    let mut positioned = tracks.iter().enumerate().filter_map(|(index, track)| {
+        ((track.disc_number, track.track_number) == (disc, number)
             && if first.is_some() {
                 track.source_uri == held.track.source_uri
             } else {
                 label(&track.title) == held_part
-            }
+            })
+            .then_some(index)
     });
     let first = positioned.next()?;
     positioned.next().is_none().then_some(first)
 }
+
+#[cfg(test)]
+thread_local! {
+    static INDEXED_TRACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn indexed_tracks() -> usize {
+    INDEXED_TRACKS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+mod tests;
