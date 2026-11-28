@@ -99,8 +99,10 @@ Before saving, the composer reads the current group again. Favorite routines
 also reread the selected favorite. Changed membership, household, favorite or a
 colliding scene name invalidates review before any write. The dedicated scene
 name uses 128 random bits from browser cryptography; it never silently reuses
-an existing user-named scene. This avoids ordinary collisions but is not a
-server-side create-only transaction with another controller.
+an existing user-named scene. The PUT sends `expected_revision: "absent"`.
+If another controller saves that name after the browser checks it, the daemon
+refuses the create atomically. The composer clears that refused attempt.
+A fresh review generates another name before setup can proceed.
 
 The only writes made by this composer remain:
 

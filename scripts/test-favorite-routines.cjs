@@ -87,6 +87,34 @@ for (const [name, mutate] of [
   assert.equal(writes(b).length, 0); assert.equal(c.state.attempt, null); assert.ok(c.state.message);
 });
 
+for (const sameContents of [true, false]) test(
+  `a concurrent scene with ${sameContents ? 'identical' : 'different'} contents survives and cannot be adopted on recovery`, async () => {
+  const journal = memory();
+  const { b, c, p } = await ready(backend(), { journal });
+  const winner = { name: p.name, saved: 100, ...clone(p.definition) };
+  winner.groups[0].source = { kind: 'favorite', name: 'Morning Music', uri: 'x-rincon-cpcontainer:fixture' };
+  if (sameContents) {
+    assert.equal(R.sceneOf(winner, p).name, p.name);
+  } else {
+    winner.volumes = { 'Kitchen@S2': 30 };
+    assert.throws(() => R.sceneOf(winner, p));
+  }
+  b.override = async (name, body) => {
+    if (name !== 'routineSaveScene') return;
+    b.scenes.push(clone(winner));
+    assert.equal(body.expected_revision, 'absent');
+    throw Object.assign(new Error('scene is present'), { code: 'CONFIG_CHANGED' });
+  };
+  await c.confirm(p);
+  assert.deepEqual(b.scenes, [winner]);
+  assert.deepEqual(writes(b).map(call => call.name), ['routineSaveScene']);
+  assert.equal(c.state.phase, 'choosing'); assert.match(c.state.message, /name was taken/);
+  assert.equal(journal.load(), null);
+  const reopened = R.model({ call: b.call, nonce, journal });
+  await reopened.recover(); reopened.reviewContinue(); await reopened.continue(p);
+  assert.deepEqual(b.rows, []);
+});
+
 test('close during preflight never writes; a late read cannot revive review', async () => {
   const { b, c, p } = await ready(); const gate = deferred();
   b.override = async (name) => name === 'routineZones' ? gate.promise : undefined;

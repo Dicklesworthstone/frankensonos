@@ -387,6 +387,7 @@ const FavoriteRoutines = (() => {
       async confirm(expected) {
         if (state.busy || !state.open || !active() || !expected || state.pending !== expected || state.attempt || state.phase === 'blocked') return;
         const version = ++epoch;
+        let creating = false;
         state.busy = true; state.pending = null; state.phase = 'checking'; publish();
         try {
           await preflight(expected);
@@ -395,11 +396,26 @@ const FavoriteRoutines = (() => {
           state.attempt = { version: 2, plan: expected, sceneSent: true, scheduleSent: false, scene: null };
           save();
           state.phase = 'scene_sending'; publish();
-          const saved = await call('routineSaveScene', { body: expected.definition, params: { name: expected.name } });
+          creating = true;
+          const saved = await call('routineSaveScene', { params: { name: expected.name },
+            body: { ...expected.definition, expected_revision: 'absent' } });
+          creating = false;
           state.attempt.scene = sceneOf(saved, expected);
           save();
           await addSchedule(version);
         } catch (e) {
+          if (creating && e?.code === 'CONFIG_CHANGED') {
+            // The daemon refused the create. A matching scene belongs to
+            // another writer and must never become this attempt's recovery.
+            state.attempt = null;
+            try { journal.clear(); }
+            catch (storageError) {
+              state.phase = 'blocked'; state.message = message(storageError); return;
+            }
+            state.phase = 'choosing';
+            state.message = 'The scene name was taken during setup. Review again to choose a new name.';
+            return;
+          }
           state.phase = state.attempt ? 'unknown' : 'choosing';
           state.message = `${message(e)}${state.attempt ? ' Inspect saved state before any further setup. No write was repeated.' : ''}`;
         } finally { state.busy = false; publish(); }
