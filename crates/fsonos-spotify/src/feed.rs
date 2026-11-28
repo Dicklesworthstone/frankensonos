@@ -258,7 +258,8 @@ pub struct Planning<'a> {
 #[derive(Debug, thiserror::Error)]
 pub enum FeedError {
     #[error(
-        "the Spotify account or library changed after the DJ selected this music; \
+        "the Spotify account or library changed after the DJ selected this music, or current \
+         content settings exclude it; \
          no further music was appended from that selection"
     )]
     CatalogChanged,
@@ -1329,7 +1330,7 @@ impl QueueFeed {
     }
 
     /// Discard unfinished works a start would already have passed. Retire an
-    /// unadded suffix absent from the accepted catalog, retaining its confirmed
+    /// unadded suffix the current plan no longer permits, retaining its confirmed
     /// prefix and ownership so a selected movement can continue in place.
     /// Admission applies the same decision to a clone before counting picks.
     fn partial_to_finish(&mut self, plan: Planning<'_>) -> Option<usize> {
@@ -1339,7 +1340,7 @@ impl QueueFeed {
                 .last()
                 .is_some_and(|last| !self.playing.is_some_and(|playing| playing > last))
             {
-                if self.partial_in_catalog(index, plan) {
+                if self.partial_permitted(index, plan) {
                     return Some(index);
                 }
                 self.queued[index]
@@ -1351,16 +1352,17 @@ impl QueueFeed {
         }
     }
 
-    /// A rebuilt plan cannot grant an old unfinished selection permission to
-    /// append tracks the accepted library has retired. Caller-owned pools with
-    /// no catalog receipt retain the original standalone feeder behavior.
-    fn partial_in_catalog(&self, index: usize, plan: Planning<'_>) -> bool {
-        plan.catalog.is_none()
-            || self.queued[index]
-                .movements
-                .iter()
-                .filter(|movement| !movement.added)
-                .all(|movement| plan.pool.work_of(&movement.uri).is_some())
+    /// Already queued occurrences stay in place. Before sending any missing
+    /// part, recheck the whole recording against current explicit-content
+    /// settings and every unadded URI against a versioned catalog.
+    fn partial_permitted(&self, index: usize, plan: Planning<'_>) -> bool {
+        self.queued[index]
+            .movements
+            .iter()
+            .all(|movement| match plan.pool.track_explicit(&movement.uri) {
+                Some(explicit) => !explicit || plan.pool.preferences().explicit,
+                None => movement.added || plan.catalog.is_none(),
+            })
     }
 
     /// Add the movements an earlier failure left unadded, right after the
@@ -1395,7 +1397,7 @@ impl QueueFeed {
         if let Some(receipt) = plan.catalog {
             receipt.confirm(store)?;
         }
-        if !self.partial_in_catalog(index, plan) {
+        if !self.partial_permitted(index, plan) {
             // The confirmed prefix stays owned, including any selected slot.
             // Its retired suffix cannot inherit the new catalog's permission.
             self.queued[index]

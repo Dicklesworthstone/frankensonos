@@ -381,10 +381,19 @@ impl WorkPool {
     }
 
     #[must_use]
-    pub fn from_works(works: Vec<Work>) -> Self {
+    pub fn from_works(mut works: Vec<Work>) -> Self {
+        // A URI can occur in several recordings. A clean copy of conflicting
+        // metadata must not admit the very same stream as another explicit copy.
+        let explicit: HashSet<String> = works
+            .iter()
+            .flat_map(|work| &work.movements)
+            .filter(|movement| movement.explicit)
+            .map(|movement| movement.track.source_uri.clone())
+            .collect();
         let mut by_track = HashMap::new();
-        for (w, work) in works.iter().enumerate() {
-            for (m, movement) in work.movements.iter().enumerate() {
+        for (w, work) in works.iter_mut().enumerate() {
+            for (m, movement) in work.movements.iter_mut().enumerate() {
+                movement.explicit |= explicit.contains(&movement.track.source_uri);
                 by_track.insert(movement.track.source_uri.clone(), (w, m));
             }
         }
@@ -537,6 +546,14 @@ impl WorkPool {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.works.is_empty()
+    }
+
+    /// Accepted content metadata for a retained DJ selection. A missing URI
+    /// and a known clean track have different admission rules on catalog reload.
+    pub(crate) fn track_explicit(&self, source_uri: &str) -> Option<bool> {
+        self.by_track
+            .get(source_uri)
+            .map(|&(work, movement)| self.works[work].movements[movement].explicit)
     }
 
     /// The work a track belongs to.

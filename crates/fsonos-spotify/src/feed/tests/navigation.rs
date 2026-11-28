@@ -466,6 +466,87 @@ fn partially_enqueued(s2: bool, partial: PartialWork) -> Running {
     run
 }
 
+/// A catalog refresh can retain a URI while learning that the audio is explicit.
+/// Exercise both the restored start path and the selected-successor skip path.
+#[test]
+fn unfinished_recordings_respect_current_content_settings_before_any_append() {
+    for s2 in [false, true] {
+        for waiting in [false, true] {
+            for allow in [false, true] {
+                let partial = if waiting {
+                    PartialWork::Waiting
+                } else {
+                    PartialWork::Current
+                };
+                let mut run = partially_enqueued(s2, partial);
+                let selected = run.feed.queued().last().unwrap().clone();
+                let before = run.rig.queue();
+                let position = run.rig.position();
+                let denied = selected.movements.last().unwrap().uri.as_str();
+                let mut works = run.pool.works().to_vec();
+                let mut duplicate = works
+                    .iter()
+                    .find(|work| work.work_key == selected.work_key)
+                    .unwrap()
+                    .clone();
+                duplicate.movements.retain(|m| m.track.source_uri == denied);
+                assert_eq!(duplicate.movements.len(), 1);
+                duplicate.movements[0].explicit = true;
+                // The old clean copy comes last in the URI-to-work index.
+                works.insert(0, duplicate);
+                run.pool = WorkPool::from_works(works).with_preferences(
+                    crate::prefs::Preferences {
+                        explicit: allow,
+                        ..crate::prefs::Preferences::default()
+                    },
+                    &crate::steer::Moods::default(),
+                );
+                let snapshot = run.feed.snapshot().unwrap();
+                run.feed = QueueFeed::restore(snapshot, DjConfig::default(), 7);
+                let receipt = CatalogReceipt::read(&run.store).unwrap();
+                let planning = Planning {
+                    catalog: Some(&receipt),
+                    ..plan(&run.pool, MIDNIGHT + 900)
+                };
+                let at = run.rig.speakers(&run.rig.lan);
+                if waiting {
+                    let result = run.feed.skip(&at, planning, &mut run.store);
+                    if allow {
+                        assert!(result.unwrap().is_whole());
+                    } else {
+                        assert!(matches!(result, Err(FeedError::CatalogChanged)));
+                        assert_eq!(run.rig.queue(), before);
+                        assert_eq!(run.rig.position(), position);
+                    }
+                } else {
+                    run.feed.start_ready(&at, planning, &run.store).unwrap();
+                    assert_eq!(run.rig.queue(), before);
+                    run.feed.start(&at, planning, &mut run.store).unwrap();
+                }
+                let retained = run
+                    .feed
+                    .queued()
+                    .iter()
+                    .find(|work| {
+                        work.first() == selected.first() && work.work_key == selected.work_key
+                    })
+                    .unwrap();
+                let queue = run.rig.queue();
+                if allow {
+                    assert_eq!(retained.tracks(), selected.tracks());
+                    assert!(queue.iter().any(|uri| uri == denied));
+                } else {
+                    assert_eq!(retained.movements.len(), 1);
+                    assert_eq!(retained.movements[0], selected.movements[0]);
+                    for pending in &selected.movements[1..] {
+                        assert!(!queue.contains(&pending.uri));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One unavailable movement stays refused while all other traffic reaches
 /// the real simulator. A skip must not require the music it is leaving.
 struct RefusingMovement {
