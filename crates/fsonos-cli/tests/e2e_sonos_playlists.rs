@@ -9,7 +9,8 @@ use e2e::{Run, Scenario};
 use fsonos_api::surface::queue::{QueueAddedDto, QueueDto};
 use fsonos_api::surface::sonos_playlists::{
     ManagedSonosPlaylistDto, SavedSonosPlaylistDto, SonosPlaylistContentsDto, SonosPlaylistDto,
-    SonosPlaylistOperation, SonosPlaylistTrackDto, SonosPlaylistTrackMode, SonosPlaylistTracksDto,
+    SonosPlaylistOperation, SonosPlaylistSearchDto, SonosPlaylistTrackDto, SonosPlaylistTrackMode,
+    SonosPlaylistTracksDto,
 };
 use fsonos_proto::content::{QUEUE, browse_all};
 use fsonos_proto::control as soap;
@@ -523,6 +524,7 @@ fn inspect_saved_contents(
     assert_eq!(page.total, 3);
     assert_eq!(page.next_offset, Some(2));
     assert_eq!(page.items.len(), 2);
+    search_saved_contents(s, route, room, &page);
     let continuation = call(
         s,
         route,
@@ -576,6 +578,61 @@ fn inspect_saved_contents(
         !stale.ok()
             && (stale.stdout.contains("QUEUE_CHANGED") || stale.stderr.contains("QUEUE_CHANGED")),
         format!("{} {}", stale.stdout, stale.stderr),
+    );
+}
+
+fn search_saved_contents(
+    s: &mut Scenario,
+    route: &str,
+    room: &str,
+    page: &SonosPlaylistContentsDto,
+) {
+    let query = &page.items[0].title;
+    let first = call(
+        s,
+        route,
+        "native-search-first",
+        &[
+            "playlist-search",
+            room,
+            &page.playlist.title,
+            query,
+            "--limit",
+            "1",
+        ],
+    );
+    assert!(first.ok(), "{first:?}");
+    let found: SonosPlaylistSearchDto = serde_json::from_str(&first.stdout).unwrap();
+    assert_eq!(found.revision, page.revision);
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(found.items[0].position, 1);
+    let offset = found
+        .next_offset
+        .expect("the repeated track occurs later")
+        .to_string();
+    let next = call(
+        s,
+        route,
+        "native-search-next",
+        &[
+            "playlist-search",
+            room,
+            &page.playlist.id,
+            query,
+            "--offset",
+            &offset,
+            "--expected-revision",
+            &found.revision,
+        ],
+    );
+    assert!(next.ok(), "{next:?}");
+    let rest: SonosPlaylistSearchDto = serde_json::from_str(&next.stdout).unwrap();
+    assert_eq!(rest.revision, found.revision);
+    assert!(rest.complete && rest.next_offset.is_none());
+    assert!(
+        rest.items
+            .iter()
+            .any(|item| item.position == 3 && item.uri == found.items[0].uri)
     );
 }
 

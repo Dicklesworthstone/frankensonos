@@ -1356,13 +1356,12 @@ impl QueueFeed {
     /// part, recheck the whole recording against current explicit-content
     /// settings and every unadded URI against a versioned catalog.
     fn partial_permitted(&self, index: usize, plan: Planning<'_>) -> bool {
-        self.queued[index]
-            .movements
-            .iter()
-            .all(|movement| match plan.pool.track_explicit(&movement.uri) {
+        self.queued[index].movements.iter().all(|movement| {
+            match plan.pool.track_explicit(&movement.uri) {
                 Some(explicit) => !explicit || plan.pool.preferences().explicit,
                 None => movement.added || plan.catalog.is_none(),
-            })
+            }
+        })
     }
 
     /// Add the movements an earlier failure left unadded, right after the

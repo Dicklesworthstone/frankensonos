@@ -9,6 +9,9 @@ pub use edit::{PlaylistMoveTracksArgs, PlaylistRemoveTracksArgs, move_tracks, re
 mod append;
 pub use append::{PlaylistAppendTracksArgs, append_tracks};
 
+mod search;
+pub use search::{PlaylistSearchArgs, search_playlist};
+
 mod add;
 pub use add::{PlaylistAddTracksArgs, add_tracks};
 

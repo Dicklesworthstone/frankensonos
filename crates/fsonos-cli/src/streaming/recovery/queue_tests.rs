@@ -474,7 +474,10 @@ fn cleanup_does_not_apply_a_time_seek_or_resume_to_a_new_queue_occurrence() {
                     .any(|(aspect, _)| *aspect == Aspect::Transport)
             );
             rig.readonly_since(transport.after.get());
-            assert_eq!(soap::get_position_info(&rig.lan, rig.host).unwrap().track, 1);
+            assert_eq!(
+                soap::get_position_info(&rig.lan, rig.host).unwrap().track,
+                1
+            );
         }
     }
 }

@@ -36,6 +36,35 @@ need no Spotify Web API sign-in or learned Spotify favorite template. The
 speakers still need access to whatever music services or local files the saved
 playlist contains.
 
+## Find a saved track from the CLI or HTTP API
+
+```sh
+fsonos --json playlist-search 'Kitchen@S2' 'Evening Mix' 'Bach cello' --limit 10
+```
+
+Each word can match the title, artist or album. Matches carry their original
+one-based positions, including repeated recordings. Use the returned native
+playlist ID, position and revision with `playlist-track` or `playlist-tracks`
+to play or queue the occurrence you chose.
+
+`GET /sonos/playlists/search` accepts `zone`, `playlist`, `query`, `offset`,
+`limit` and `expected_revision`. A search returns up to 100 matches (50 by
+default). Each request reads up to five verified pages of up to 100 entries
+and checks an eight-second budget between reads. A slow speaker or sparse
+matches can therefore produce an empty result with more of the playlist left
+to search. When `complete` is false, use the returned `next_offset`, native
+ID and revision with the same query. For example, if the result gives
+`next_offset` 250 for `SQ:7`:
+
+```sh
+fsonos --json playlist-search 'Kitchen@S2' SQ:7 'Bach cello' \
+  --offset 250 --expected-revision '<returned revision>'
+```
+
+A change to the playlist or its owning group invalidates the continuation.
+Start a fresh search to see the new contents. The active queue and playback
+remain available throughout the search.
+
 ## Inspect the saved tracks
 
 `fsonos playlist-contents <room> <playlist>` reads up to 100 ordered track

@@ -157,6 +157,8 @@ enum Command {
     /// Inspect ordered tracks in a saved Sonos playlist without changing playback.
     /// Continuation pages retain the exact native playlist id and revision.
     PlaylistContents(playlist_cmd::PlaylistContentsArgs),
+    /// Search track occurrences in a saved Sonos playlist by title, artist or album.
+    PlaylistSearch(playlist_cmd::PlaylistSearchArgs),
     /// Play or queue an exact track occurrence read from a saved Sonos playlist.
     PlaylistTrack(playlist_cmd::PlaylistTrackArgs),
     /// Play or queue 1-10 saved-playlist occurrences in caller order, retaining repeats.
@@ -642,6 +644,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::PlaylistAppendTracks(args) => playlist_cmd::append_tracks(global, &args),
         Command::PlaylistAddTracks(args) => playlist_cmd::add_tracks(global, &args),
         Command::PlaylistContents(args) => playlist_cmd::contents(global, &args),
+        Command::PlaylistSearch(args) => playlist_cmd::search_playlist(global, &args),
         Command::PlaylistTrack(args) => playlist_cmd::track(global, &args),
         Command::PlaylistTracks(args) => playlist_cmd::tracks(global, &args),
         Command::Announcements(args) => announce_cmd::jobs(global, &args),
@@ -1145,6 +1148,7 @@ fn plan_for<'a>(
         | Command::PlaylistAppendTracks(_)
         | Command::PlaylistAddTracks(_)
         | Command::PlaylistContents(_)
+        | Command::PlaylistSearch(_)
         | Command::PlaylistTrack(_)
         | Command::PlaylistTracks(_)
         | Command::Queue { .. }
