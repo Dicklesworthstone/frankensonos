@@ -174,20 +174,35 @@ impl HouseholdState {
 }
 
 /// Partition a group's members into rooms: two members share a room when
-/// either one's channel maps name the other. Sonos writes the same map on
-/// every bonded member, so one pass suffices.
+/// either one's channel maps name the other, including transitive bonds.
+/// Maps need not be repeated on every member or arrive in bonding order.
 fn bonded_sets<'a>(members: &[&'a ZoneMember]) -> Vec<Vec<&'a ZoneMember>> {
-    let mut sets: Vec<Vec<&ZoneMember>> = Vec::new();
-    for &m in members {
+    let mut sets: Vec<Vec<(usize, &ZoneMember)>> = Vec::new();
+    for (order, &m) in members.iter().enumerate() {
         let bonded = |o: &ZoneMember| {
             o.bonded_players().any(|p| *p == m.uuid) || m.bonded_players().any(|p| *p == o.uuid)
         };
-        match sets.iter_mut().find(|set| set.iter().any(|o| bonded(o))) {
-            Some(set) => set.push(m),
-            None => sets.push(vec![m]),
+        let matching: Vec<_> = sets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, set)| set.iter().any(|(_, o)| bonded(o)).then_some(index))
+            .collect();
+        if let Some(&first) = matching.first() {
+            sets[first].push((order, m));
+            for &index in matching[1..].iter().rev() {
+                let merged = sets.remove(index);
+                sets[first].extend(merged);
+            }
+            // Retain wire order so a merge cannot change which visible
+            // member represents the room merely by concatenating two sets.
+            sets[first].sort_unstable_by_key(|(order, _)| *order);
+        } else {
+            sets.push(vec![(order, m)]);
         }
     }
-    sets
+    sets.into_iter()
+        .map(|set| set.into_iter().map(|(_, member)| member).collect())
+        .collect()
 }
 
 fn room_of(coordinator: &PlayerId, set: &[&ZoneMember]) -> Room {
@@ -312,6 +327,78 @@ mod tests {
         assert!(room.is_degraded() && room.is_group_coordinator());
         assert_eq!(st.players.len(), 2);
         assert!(st.players.iter().all(|p| p.generation == Generation::S2));
+    }
+
+    #[test]
+    fn asymmetric_bonds_form_one_room_in_every_member_order() {
+        let members = [
+            r#"<ZoneGroupMember UUID="RINCON_A" Location="http://192.0.2.1:1400/x" ZoneName="Lounge"/>"#,
+            r#"<ZoneGroupMember UUID="RINCON_C" Location="http://192.0.2.3:1400/x" ZoneName="Lounge" Invisible="1"/>"#,
+            r#"<ZoneGroupMember UUID="RINCON_B" Location="http://192.0.2.2:1400/x" ZoneName="Lounge" Invisible="1"
+                ChannelMapSet="RINCON_A:LF;RINCON_B:RF" HTSatChanMapSet="RINCON_C:SW;RINCON_MISSING:RR"/>"#,
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let text: String = order.into_iter().map(|index| members[index]).collect();
+            let topology = parse_zone_group_state(&format!(
+                r#"<ZoneGroups><ZoneGroup Coordinator="RINCON_A" ID="group">
+                {text}
+                <ZoneGroupMember UUID="RINCON_D" Location="http://192.0.2.4:1400/x" ZoneName="Kitchen"/>
+                </ZoneGroup></ZoneGroups>"#
+            ))
+            .unwrap();
+            validate(&topology).unwrap();
+            let mut state = HouseholdState::default();
+            state.apply_topology(&topology);
+            assert_eq!(state.rooms.len(), 2, "member order {order:?}");
+            let room = &state.rooms[0];
+            assert_eq!(room.name, "Lounge");
+            assert_eq!(room.primary, pid("RINCON_A"));
+            let mut physical = room.players.clone();
+            physical.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                physical,
+                [pid("RINCON_A"), pid("RINCON_B"), pid("RINCON_C")]
+            );
+            assert_eq!(room.missing, [pid("RINCON_MISSING")]);
+            assert_eq!(state.rooms[1].players, [pid("RINCON_D")]);
+        }
+    }
+
+    #[test]
+    fn merging_bonded_components_preserves_the_first_visible_member_in_wire_order() {
+        let topology = parse_zone_group_state(
+            r#"<ZoneGroups><ZoneGroup Coordinator="RINCON_C" ID="group">
+            <ZoneGroupMember UUID="RINCON_A" Location="http://192.0.2.1:1400/x" ZoneName="Hidden" Invisible="1"/>
+            <ZoneGroupMember UUID="RINCON_C" Location="http://192.0.2.3:1400/x" ZoneName="Lounge"/>
+            <ZoneGroupMember UUID="RINCON_D" Location="http://192.0.2.4:1400/x" ZoneName="Later visible" ChannelMapSet="RINCON_A:LF;RINCON_D:RF"/>
+            <ZoneGroupMember UUID="RINCON_B" Location="http://192.0.2.2:1400/x" ZoneName="Hidden" Invisible="1" ChannelMapSet="RINCON_A:LF;RINCON_C:RF"/>
+            </ZoneGroup></ZoneGroups>"#,
+        )
+        .unwrap();
+        validate(&topology).unwrap();
+        let mut state = HouseholdState::default();
+        state.apply_topology(&topology);
+        assert_eq!(state.rooms.len(), 1);
+        let room = &state.rooms[0];
+        assert_eq!(room.name, "Lounge");
+        assert_eq!(room.primary, pid("RINCON_C"));
+        assert_eq!(
+            room.players,
+            [
+                pid("RINCON_C"),
+                pid("RINCON_A"),
+                pid("RINCON_D"),
+                pid("RINCON_B")
+            ]
+        );
+        assert!(room.missing.is_empty());
     }
 
     #[test]

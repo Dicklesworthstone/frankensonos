@@ -142,6 +142,45 @@ fn rooms_resolve_across_both_households() {
 }
 
 #[test]
+fn asymmetric_bonded_rooms_resolve_every_physical_player_once_across_households() {
+    let houses: Vec<_> = [1, 2]
+        .into_iter()
+        .map(|generation| {
+            let zgs = topology::parse_zone_group_state(&format!(
+                r#"<ZoneGroups><ZoneGroup Coordinator="RINCON_S{generation}_A" ID="group">
+                <ZoneGroupMember UUID="RINCON_S{generation}_A" Location="http://192.0.2.{generation}1:1400/x" ZoneName="Lounge" SWGen="{generation}"/>
+                <ZoneGroupMember UUID="RINCON_S{generation}_C" Location="http://192.0.2.{generation}3:1400/x" ZoneName="Lounge" SWGen="{generation}" Invisible="1"/>
+                <ZoneGroupMember UUID="RINCON_S{generation}_B" Location="http://192.0.2.{generation}2:1400/x" ZoneName="Lounge" SWGen="{generation}" Invisible="1"
+                    ChannelMapSet="RINCON_S{generation}_A:LF;RINCON_S{generation}_B:RF;RINCON_S{generation}_C:SW"/>
+                </ZoneGroup></ZoneGroups>"#
+            ))
+            .unwrap();
+            fsonos_core::topology::validate(&zgs).unwrap();
+            let mut state = HouseholdState::default();
+            state.apply_topology(&zgs);
+            state
+        })
+        .collect();
+
+    let all = fsonos_core::rooms::resolve_targets(&houses, "all", Default::default()).unwrap();
+    assert_eq!(all.targets.len(), 2, "one logical room per household");
+    for generation in [1, 2] {
+        let primary = PlayerId(format!("RINCON_S{generation}_A"));
+        let room = resolve_room(&houses, &format!("Lounge@S{generation}")).unwrap();
+        assert_eq!(room.player.id, primary);
+        assert_eq!(room.coordinator.id, primary);
+        assert_eq!(room.room.players.len(), 3);
+        assert!(!room.room.is_degraded());
+        for member in ['A', 'B', 'C'] {
+            let by_player =
+                resolve_room(&houses, &format!("RINCON_S{generation}_{member}")).unwrap();
+            assert_eq!(by_player.player.id, primary);
+            assert_eq!(by_player.room, room.room);
+        }
+    }
+}
+
+#[test]
 fn ambiguous_names_offer_qualified_candidates() {
     // Two households of the same generation: labels fall back to the ids.
     let mut a = household(ZGS_S1);
