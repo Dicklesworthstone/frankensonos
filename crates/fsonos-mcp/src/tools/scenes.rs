@@ -5,7 +5,7 @@ use fastmcp::prelude::*;
 use fastmcp::{CompleteResult, FinalCallToolResult};
 use fsonos_api::surface::scenes::{
     SceneApplyDto, SceneApplyRequest, SceneDefinition, SceneDeleteRequest, SceneDeletedDto,
-    SceneDto, SceneSaveRequest,
+    SceneDto, SceneRecallRequest, SceneSaveRequest,
 };
 use serde::{Deserialize as _, Serialize};
 
@@ -228,6 +228,21 @@ impl Backend {
         name: &str,
         req: &SceneApplyRequest,
     ) -> McpResult<FinalCallToolResult> {
+        self.apply_scene_reviewed(
+            name,
+            &SceneRecallRequest {
+                fade_secs: req.fade_secs,
+                expected_revision: None,
+            },
+        )
+    }
+
+    /// Apply the same admitted scene through the daemon or a local surface.
+    pub fn apply_scene_reviewed(
+        &self,
+        name: &str,
+        req: &SceneRecallRequest,
+    ) -> McpResult<FinalCallToolResult> {
         // A scene that starts the DJ needs the daemon's DJ to keep it going.
         let path = format!("/scenes/{}/apply", segment(name));
         let body = serde_json::to_value(req).map_err(|error| {
@@ -244,7 +259,7 @@ impl Backend {
                 .and_then(|daemon| daemon.call("POST", &path, Some(&body)))
             {
                 Some(answer) => from_daemon::<SceneApplyDto>(answer, "POST", &path)?,
-                None => self.surface.apply_scene_with(&self.client, name, req)?,
+                None => self.surface.apply_scene_reviewed(&self.client, name, req)?,
             };
             complete = applied.complete && applied.failed.is_empty();
             Ok((apply_text(&applied), applied))
@@ -258,7 +273,12 @@ impl Backend {
         respond(|| {
             let path = format!("/scenes/{}", segment(name));
             let scene = self.read(&path, || self.surface.scene(&self.client, name))?;
-            Ok((scene_line(&scene), scene))
+            let mut summary = scene_line(&scene);
+            if !scene.revision.is_empty() {
+                summary.push_str("\nRevision: ");
+                summary.push_str(&scene.revision);
+            }
+            Ok((summary, scene))
         })
     }
 
@@ -331,15 +351,22 @@ async fn save_scene(
 }
 
 #[tool(
-    description = "Put the house in the saved scene `name` (case ignored; list_scenes names them). Only the needed steps are sent: regroup, volumes and mutes, sources and playback. A captured queue reference recalls its saved occurrence, elapsed time and known play mode only on the original unchanged queue; changed queues and known speaker restarts fail that step without playing a different source. A queue_backup reconstructs its saved contents on the original player; this replaces the current queue and can retain bounded queue-content undo after a complete verified recall on unchanged groups. A line_in source selects its exact saved input only inside the original household, with readiness checks before writes and source identity checks at dispatch. A sonos_playlist reloads its current native contents on every recall, with household and title checks. A tracks or sonos_playlist_tracks source reloads its exact saved sequence, including duplicate occurrences, without a catalog lookup. Native selections use their original household and full speaker-owned metadata, without a Spotify favorite or sign-in. Artist and show sources resolve to up to ten tracks or episodes before scene writes, with fresh permissions and destination checks. Paused scenes load silently. These catalog sources replace queue contents and share the same complete-proof queue undo. Every replacement in a scene must be eligible; partial scenes, regrouping, DJ changes and uncertain results remain whole-action barriers. An incomplete apply retains the complete receipt and sets the MCP tool-error flag. An uncertain or partial apply must not be retried automatically: inspect the current house and queue before deciding to apply again. Volumes stay within your caps. undo_last can attempt to restore prior speaker state. Rooms no longer in the house are skipped; a step that fails is reported and independent groups still run. With `fade_secs` (1-60) the volumes ramp to the scene's over that long instead of jumping; the call answers when the fade is done."
+    description = "Put the house in the saved scene `name` (case ignored; list_scenes names them). Pass expected_revision from get_scene to apply only the reviewed definition. CONFIG_CHANGED means the stored scene changed or was removed before recall. Only the needed steps are sent: regroup, volumes and mutes, sources and playback. A captured queue reference recalls its saved occurrence, elapsed time and known play mode only on the original unchanged queue; changed queues and known speaker restarts fail that step without playing a different source. A queue_backup reconstructs its saved contents on the original player; this replaces the current queue and can retain bounded queue-content undo after a complete verified recall on unchanged groups. A line_in source selects its exact saved input only inside the original household, with readiness checks before writes and source identity checks at dispatch. A sonos_playlist reloads its current native contents on every recall, with household and title checks. A tracks or sonos_playlist_tracks source reloads its exact saved sequence, including duplicate occurrences, without a catalog lookup. Native selections use their original household and full speaker-owned metadata, without a Spotify favorite or sign-in. Artist and show sources resolve to up to ten tracks or episodes before scene writes, with fresh permissions and destination checks. Paused scenes load silently. These catalog sources replace queue contents and share the same complete-proof queue undo. Every replacement in a scene must be eligible; partial scenes, regrouping, DJ changes and uncertain results remain whole-action barriers. An incomplete apply retains the complete receipt and sets the MCP tool-error flag. An uncertain or partial apply must not be retried automatically: inspect the current house and queue before deciding to apply again. Volumes stay within your caps. undo_last can attempt to restore prior speaker state. Rooms no longer in the house are skipped; a step that fails is reported and independent groups still run. With `fade_secs` (1-60) the volumes ramp to the scene's over that long instead of jumping; the call answers when the fade is done."
 )]
 async fn apply_scene(
     ctx: &McpContext,
     name: String,
     fade_secs: Option<u32>,
+    expected_revision: Option<String>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
     with_backend_off_thread(ctx, move |b| {
-        b.apply_scene(&name, &SceneApplyRequest { fade_secs })
+        b.apply_scene_reviewed(
+            &name,
+            &SceneRecallRequest {
+                fade_secs,
+                expected_revision,
+            },
+        )
     })
     .await
 }
@@ -487,9 +514,13 @@ mod tests {
     fn get_scene_shows_one_scene() {
         let b = backend(Client::McpStdio, &[evening()]);
         let got = b.get_scene("Evening").unwrap();
+        let revision = got.structured_content.as_ref().unwrap()["revision"]
+            .as_str()
+            .unwrap();
+        assert!(!revision.is_empty());
         assert_eq!(
             text(&got),
-            "Evening: Kitchen + Office: favorite Night Radio, playing"
+            format!("Evening: Kitchen + Office: favorite Night Radio, playing\nRevision: {revision}")
         );
         let unknown = error_text(b.get_scene("Morning"));
         assert!(unknown.starts_with("UNKNOWN_SCENE: "), "{unknown}");

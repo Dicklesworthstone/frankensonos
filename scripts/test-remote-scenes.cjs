@@ -211,7 +211,7 @@ test('queue scene apply sends once and changed recall references retire the revi
   assert.equal(await f.control.confirm(reviewed), true);
   assert.equal(await f.control.confirm(reviewed), false);
   assert.equal(f.writes.length, 1);
-  assert.deepEqual(f.writes[0].body, {});
+  assert.deepEqual(f.writes[0].body, { expected_revision: queueRow().revision });
 
   const g = fixture([queueRow()]); await g.control.refresh();
   g.control.review('apply', 'Evening'); const stale = g.control.state.pending;

@@ -14,8 +14,8 @@ use clap::{Args, Subcommand};
 use fsonos_api::Failure;
 use fsonos_api::surface::Surface;
 use fsonos_api::surface::scenes::{
-    SceneApplyDto, SceneApplyRequest, SceneDefinition, SceneDeleteRequest, SceneDeletedDto,
-    SceneDto, SceneGroupDto, SceneSaveRequest,
+    SceneApplyDto, SceneDefinition, SceneDeleteRequest, SceneDeletedDto, SceneDto, SceneGroupDto,
+    SceneRecallRequest, SceneSaveRequest,
 };
 use fsonos_core::policy::Client;
 use std::fmt::Write as _;
@@ -70,6 +70,9 @@ enum SceneAction {
         /// (`10`, `10s` or `1m`; at most 60 s).
         #[arg(long, value_parser = crate::parse_fade)]
         fade: Option<u32>,
+        /// Recall only this exact revision from scene show/list.
+        #[arg(long, value_name = "REVISION")]
+        expected_revision: Option<String>,
     },
     /// Every saved scene.
     List,
@@ -120,13 +123,20 @@ pub fn run(global: &GlobalArgs, args: &SceneArgs) -> anyhow::Result<()> {
                 format!("saved scene {}", show_text(scene))
             })
         }
-        SceneAction::Apply { name, fade } => {
-            let req = SceneApplyRequest { fade_secs: *fade };
+        SceneAction::Apply {
+            name,
+            fade,
+            expected_revision,
+        } => {
+            let req = SceneRecallRequest {
+                fade_secs: *fade,
+                expected_revision: expected_revision.clone(),
+            };
             // A DJ the scene starts keeps the group's queue going only in
             // the daemon.
             let applied: SceneApplyDto = match Daemon::find(global, global.daemon)? {
                 Some(daemon) => daemon.post(&format!("/scenes/{}/apply", pct(name)), &req)?,
-                None => s()?.apply_scene_with(&cli, name, &req)?,
+                None => s()?.apply_scene_reviewed(&cli, name, &req)?,
             };
             crate::emit(global.json, &applied, apply_text)?;
             if applied.complete {

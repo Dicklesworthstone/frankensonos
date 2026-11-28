@@ -15,6 +15,7 @@ exact value:
 fsonos scene save Evening --from evening.toml --expected-revision <revision>
 fsonos scene save Evening --expected-revision <revision>
 fsonos scene save Evening --backup-queues --expected-revision <revision>
+fsonos scene apply Evening --fade 15s --expected-revision <revision>
 fsonos scene rm Evening --expected-revision <revision>
 ```
 
@@ -93,6 +94,12 @@ the caller has not reviewed. An uncertain reply still requires observation
 before another mutation.
 
 ## Reviewed recall
+
+CLI `scene apply` and MCP `apply_scene` accept the same revision as HTTP.
+Read `scene show` or `get_scene` to obtain it. MCP includes it in the text
+reply for clients using the older protocol era, as well as in structured
+content. Both direct and daemon-backed invocations use the admitted scene.
+A scheduled Apply scene routine continues to resolve its saved name at run time.
 
 Both browser remotes carry the saved scene's revision through confirmation to
 `POST /scenes/{name}/apply`. A changed or removed scene returns

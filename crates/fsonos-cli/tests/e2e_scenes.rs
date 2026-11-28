@@ -117,7 +117,19 @@ fn apply_and_undo(s: &mut Scenario) {
         s.check(step, "cli", "the house changes", run.ok(), &run.stderr);
     }
     let changed = kitchen(s);
-    let run = s.cli("apply", &["--json", "scene", "apply", "Evening"]);
+    let shown = json_out(&s.cli("review", &["--json", "scene", "show", "Evening"]));
+    let revision = shown["revision"].as_str().unwrap();
+    let run = s.cli(
+        "apply",
+        &[
+            "--json",
+            "scene",
+            "apply",
+            "Evening",
+            "--expected-revision",
+            revision,
+        ],
+    );
     let applied = json_out(&run);
     let now = kitchen(s);
     s.check(
@@ -337,7 +349,13 @@ fn over_mcp(s: &mut Scenario) {
             && lines[0].contains(STREAM),
         &listed,
     );
-    let applied = call(&mut mcp, "apply_scene", &json!({ "name": "evening" }));
+    let shown = text(&call(&mut mcp, "get_scene", &json!({ "name": "Evening" })));
+    let (_, revision) = shown.rsplit_once("\nRevision: ").unwrap();
+    let applied = call(
+        &mut mcp,
+        "apply_scene",
+        &json!({ "name": "evening", "expected_revision": revision }),
+    );
     s.check(
         "mcp-apply",
         "mcp",

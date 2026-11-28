@@ -442,6 +442,12 @@ fn stdio_scene_revisions_preserve_competing_edits_on_the_selected_daemon() {
     }
     failure(
         &mut session,
+        "apply_scene",
+        json!({"name": SCENE, "fade_secs": 1, "expected_revision": revision}),
+        "CONFIG_CHANGED",
+    );
+    failure(
+        &mut session,
         "delete_scene",
         json!({"name": SCENE, "expected_revision": revision}),
         "CONFIG_CHANGED",
@@ -537,6 +543,7 @@ fn cli_scene_revisions_work_for_capture_authoring_and_removal_in_both_modes() {
                 "--expected-revision",
                 revision,
             ],
+            vec!["scene", "apply", SCENE, "--expected-revision", revision],
             vec!["scene", "rm", SCENE, "--expected-revision", revision],
         ] {
             let refused = reviewed_cli(&mut fixture, "reviewed-conflict", direct, &args);
