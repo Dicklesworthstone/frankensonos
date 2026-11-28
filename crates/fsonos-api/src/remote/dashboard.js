@@ -514,23 +514,29 @@
   $('dj-start-stop').addEventListener('click', () => review(session.state.dj?.running ? 'stop' : 'start'));
   function openSearch() {
     if (!$('search-dialog').open) $('search-dialog').showModal();
-    $('search-scope').textContent = controller.state.selected ? `Search your cached library and favorites for ${controller.state.selected}.` : 'Select a group first to search its household.';
     $('search-input').focus(); renderSearch();
   }
   for (const id of ['open-library', 'open-library-nav']) $(id).addEventListener('click', openSearch);
   $('close-search').addEventListener('click', () => $('search-dialog').close());
-  $('search-form').addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(searchTimer); void session.search($('search-input').value); });
-  $('search-input').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { searchTimer = null; if (active && $('search-dialog').open) void session.search($('search-input').value); }, 300); });
+  const searchCollection = () => session.search($('search-input').value, $('search-favorites').checked);
+  $('search-favorites').addEventListener('change', () => { clearTimeout(searchTimer); void searchCollection(); });
+  $('search-form').addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(searchTimer); void searchCollection(); });
+  $('search-input').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { searchTimer = null; if (active && $('search-dialog').open) void searchCollection(); }, 300); });
   function renderSearch() {
     if (!$('search-dialog').open) return;
-    const s = session.state; $('search-results').replaceChildren();
+    const s = session.state, available = !!controller.selected()?.fresh, favorites = $('search-favorites');
+    favorites.disabled = !available;
+    const zone = s.query && s.searchZone != null ? s.searchZone : (available && favorites.checked ? controller.state.selected : '');
+    $('search-scope').textContent = zone ? `Cached music and favorites for ${zone}.`
+      : available ? 'Searching cached music.' : 'Search cached music now. Select an available group to play it.';
+    $('search-results').replaceChildren();
     if (s.searching) $('search-results').append(el('p', 'empty', 'Searching your collection…'));
     else if (s.searchError) $('search-results').append(el('p', 'empty', s.searchError));
     else if (!s.hits.length) $('search-results').append(el('p', 'empty', s.query ? 'No matches. Try an artist, title or a few different words.' : 'Your tracks, albums, playlists and household favorites, in one place.'));
     for (const h of s.hits) {
-      const b = el('button', 'search-result'); b.disabled = !h.playable;
+      const b = el('button', 'search-result'); b.disabled = !h.playable || !available || (!demo && !controller.canControl());
       const copy = el('div'); copy.append(el('strong', '', h.title), el('small', '', h.subtitle)); b.append(icon('library'), copy, el('span', 'hit-kind', h.kind), icon('arrow'));
-      b.addEventListener('click', () => { $('search-dialog').close(); review('play', { hit: h }); }); $('search-results').append(b);
+      b.addEventListener('click', () => { if (!controller.selected()?.fresh || (!demo && !controller.canControl())) return; $('search-dialog').close(); review('play', { hit: h }); }); $('search-results').append(b);
     }
   }
   async function history() {

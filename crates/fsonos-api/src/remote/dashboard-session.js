@@ -132,7 +132,7 @@ const DashboardSession = (() => {
   function model({ call, controller, changed = () => {}, demo = false, now = () => performance.now() }) {
     let version = 0, catalogVersion = 0, intent = 0, searchVersion = 0, disposed = false, active = true;
     const state = { target: '', dj: null, djAt: 0, loading: false, error: '', moods: [], scenes: [], catalogError: '',
-      pending: null, result: null, query: '', hits: [], searching: false, searchError: '' };
+      pending: null, result: null, query: '', hits: [], searching: false, searchError: '', searchZone: null };
     const emit = () => { if (!disposed) { try { changed(state); } catch (_) { /* View only. */ } } };
     const selection = () => controller.selected();
     const ready = () => active && !disposed && (demo || controller.canControl());
@@ -150,7 +150,13 @@ const DashboardSession = (() => {
       if (!active || disposed) return false;
       const item = selection(), target = controller.state.selected, v = ++version;
       if (!item) { state.target = ''; state.dj = null; state.loading = false; cancel(); emit(); return false; }
-      if (state.target !== target) { state.dj = null; state.hits = []; state.query = ''; ++searchVersion; state.searching = false; cancel(); }
+      if (state.target !== target) {
+        state.dj = null;
+        if (state.searchZone !== '') {
+          state.hits = []; state.query = ''; state.searchZone = null; ++searchVersion; state.searching = false;
+        }
+        cancel();
+      }
       state.target = target; state.loading = true; state.error = ''; emit();
       const current = () => active && !disposed && v === version && target === controller.state.selected;
       try {
@@ -171,16 +177,23 @@ const DashboardSession = (() => {
       state.catalogError = values.filter((r) => r.status === 'rejected').map((r) => C.problem(r.reason)).join(' ');
       emit();
     }
-    async function search(query) {
+    function searchUrl(q, zone) {
+      return '/library/search?' + new URLSearchParams({ q, ...(zone ? { zone } : {}), limit: 8 });
+    }
+    async function search(query, includeFavorites = true) {
       if (!active || disposed) return false;
-      const q = query.trim(), v = ++searchVersion, target = controller.state.selected;
+      const q = query.trim(), v = ++searchVersion;
+      const zone = includeFavorites && selection()?.fresh ? controller.state.selected : '';
+      state.searchZone = zone;
+      if (state.pending?.hit) cancel();
       state.query = q; state.hits = []; state.searchError = ''; state.searching = false;
-      if (!q || q.length > 512 || !target) { emit(); return false; }
+      if (!q || q.length > 512) { emit(); return false; }
       state.searching = true; emit();
       try {
-        const value = hits(await call(`/library/search?${new URLSearchParams({ q, zone: target, limit: 8 })}`));
-        if (disposed || !active || v !== searchVersion || target !== controller.state.selected) return false;
-        state.hits = value; return true;
+        const value = hits(await call(searchUrl(q, zone)));
+        if (disposed || !active || v !== searchVersion || (zone && zone !== controller.state.selected)) return false;
+        state.hits = zone ? value : value.filter(hit => hit.kind !== 'favorite');
+        return true;
       } catch (e) { if (v === searchVersion && active) state.searchError = C.problem(e); return false; }
       finally { if (v === searchVersion && active) { state.searching = false; emit(); } }
     }
@@ -217,8 +230,8 @@ const DashboardSession = (() => {
         }
       } else if (kind === 'play') {
         const hit = state.hits.find((h) => h === args.hit);
-        if (!hit?.playable) return null;
-        r.hit = hit; r.query = state.query; r.title = `Play ${hit.title}`;
+        if (!hit?.playable || (state.searchZone && state.searchZone !== target)) return null;
+        r.hit = hit; r.query = state.query; r.searchZone = state.searchZone; r.title = `Play ${hit.title}`;
         r.detail = `${hit.kind === 'album' || hit.kind === 'playlist' ? 'Replaces this group’s queue.' : 'Replaces the current source.'} The speaker renders it; this browser does not stream the audio.`;
         r.url = hit.favorite ? '/play/favorite' : '/play';
         if (hit.favorite) r.body.favorite = hit.favorite; else { r.body.source_uri = hit.source_uri; r.body.title = hit.title; }
@@ -407,7 +420,7 @@ const DashboardSession = (() => {
               fail('The cached library selection changed. Refresh its listing and review again.');
             }
           } else if (r.hit) {
-            const results = hits(await call(`/library/search?${new URLSearchParams({ q: r.query, zone: target, limit: 8 })}`));
+            const results = hits(await call(searchUrl(r.query, r.searchZone)));
             valid(check);
             if (!results.some((h) => stable(h) === stable(r.hit))) fail('That library result changed. Search again.');
           }
@@ -454,7 +467,7 @@ const DashboardSession = (() => {
               : item?.zone.members.includes(room)))) cancel();
       },
       catalogChanged(change = null) {
-        if (disposed || change?.favorites === false
+        if (disposed || state.searchZone === '' || change?.favorites === false
             || change?.household && selection()?.zone.household !== change.household) return;
         ++searchVersion; state.hits = []; state.searching = false;
         if (state.pending?.hit?.favorite) cancel();

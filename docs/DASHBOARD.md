@@ -69,6 +69,8 @@ household's favorites, and plays the exact reviewed result rather than a new
 first-ranked match. These workflows share one mutation lane with transport and
 volume, retaining native policy and action logging.
 
+Collection search can read the cached library before any speaker is reachable. Clear **Include selected household’s Sonos favorites** to search the cache alone while a group is selected. A cached result stays available when a group comes online. Confirming playback checks the original search scope and the selected group.
+
 ## Find a previous listen
 
 Under **In recent rotation**, expand **Recently played · find music again** to

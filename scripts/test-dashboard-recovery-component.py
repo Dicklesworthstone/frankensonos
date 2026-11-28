@@ -81,12 +81,13 @@ def host(script, demo=False):
     ids = set(re.findall(r"\$\('([^']+)'\)", script))
     ids.update(['art', 'dock-art', 'like', 'dislike', 'skip-work', 'open-library', 'open-library-nav'])
     review = {'review-title','review-target','review-description','review-details','review-buttons','close-review'}
-    search = {'search-scope','search-results','search-input','search-form','close-search'}
+    search = {'search-favorites','search-scope','search-results','search-input','search-form','close-search'}
     buttons = {'play','previous','next','refresh','theme','microphone','motion','dj-start-stop','dj-clear','volume-down','volume-up',
                'like','dislike','skip-work','open-library','open-library-nav','close-review','close-search','history-refresh','immerse','nav-immerse','exit-immerse'}
     def node(key):
         if key == 'theme': return '<button id="theme"><svg><use></use></svg></button>'
         if key == 'play-icon': return '<svg id="play-icon"><use></use></svg>'
+        if key == 'search-favorites': return '<input type="checkbox" id="search-favorites" checked>'
         if key == 'search-input': return '<input id="search-input">'
         if key == 'search-form': return '<form id="search-form"></form>'
         if key == 'mood-duration': return '<select id="mood-duration"><option value="">Until cleared</option></select>'

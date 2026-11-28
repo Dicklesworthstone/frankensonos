@@ -409,3 +409,46 @@ test('dashboard recalls a frozen native selection once and rejects later selecti
     assert.deepEqual(f.writes(), changed ? [] : [{ url: '/scenes/Dinner/apply', body: {} }]);
   }
 });
+
+test('a cache search started without speakers survives discovery and rechecks only its original scope', async () => {
+  const f = fixture();
+  f.data.zones = [];
+  await f.controller.refresh();
+  f.data.hits.push({ title: 'Wrong household', kind: 'favorite', favorite: 'FV:2/4' });
+  assert.equal(await f.session.search('A song'), true);
+  const found = f.session.state.hits[0];
+  assert.equal(f.session.state.hits.length, 1);
+  assert.equal(f.session.review('play', { hit: found }), null);
+  f.session.catalogChanged({ favorites: true });
+  f.data.zones = [zone()];
+  await f.controller.refresh(); f.controller.select('Studio@S2'); await f.session.load();
+  assert.equal(f.session.state.hits[0], found);
+  const review = f.session.review('play', { hit: found });
+  assert.ok(review);
+  assert.equal(await f.session.confirm(review), true);
+  assert.deepEqual(f.writes(), [{ url: '/play', body: { zone: 'Studio@S2', source_uri: found.source_uri, title: found.title } }]);
+  const searches = f.calls.filter(row => row.url.startsWith('/library/search'));
+  assert.equal(searches.length, 2);
+  assert.ok(searches.every(row => !new URL(row.url, 'http://fixture').searchParams.has('zone')));
+});
+
+test('cache-only search supersedes a late household result and refuses a changed cached song', async () => {
+  const f = await fixture().ready(), gate = deferred();
+  f.setHook(url => url.startsWith('/library/search?') && url.includes('zone=') ? gate.promise : undefined);
+  const first = f.session.search('station');
+  await f.session.search('A song', false);
+  const hit = f.session.state.hits[0], review = f.session.review('play', { hit });
+  gate.resolve([{ kind: 'favorite', title: 'Old station', favorite: 'FV:2/4' }]);
+  assert.equal(await first, false); assert.equal(f.session.state.hits[0], hit);
+  f.data.hits = [];
+  assert.equal(await f.session.confirm(review), false); assert.deepEqual(f.writes(), []);
+});
+
+test('an unreachable selected group falls back to a cache-only search', async () => {
+  const f = await fixture().ready();
+  f.controller.invalidate(['Studio@S2']);
+  assert.equal(await f.session.search('A song'), true);
+  assert.equal(f.session.state.searchZone, '');
+  assert.equal(f.session.review('play', { hit: f.session.state.hits[0] }), null);
+  assert.deepEqual(f.writes(), []);
+});
