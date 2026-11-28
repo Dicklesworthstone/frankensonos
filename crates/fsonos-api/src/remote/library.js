@@ -174,7 +174,7 @@ const LibraryRemote = (() => {
     let disposed = false;
     const selection = Q?.basket();
     const state = { open: false, zones: [], target: '', query: '', hits: [], view: 'search',
-      loaded: false, loading: false, writing: false, pending: null, message: '',
+      loaded: false, loading: false, writing: false, pending: null, message: '', cacheOnlySearch: false,
       page: null, browseKind: 'tracks', browseAlbum: null, browsePlaylist: null, selected: [],
       basket: Object.freeze([]), selectionNotice: '', trackDestination: 'group', trackTarget: '', result: null };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* View only. */ } } };
@@ -189,7 +189,7 @@ const LibraryRemote = (() => {
       state.selected = selection?.rows.length && state.page && text(state.page.revision) && state.browseKind === 'tracks'
         ? selection.indices(observation()) : [];
     }
-    const invalidate = (preserveSelection = false) => {
+    const invalidate = (preserveSelection = false, keepSearch = false) => {
       ++epoch;
       state.pending = null;
       state.selected = [];
@@ -198,8 +198,11 @@ const LibraryRemote = (() => {
         selection?.clear();
       }
       state.page = null;
-      state.hits = [];
-      state.loaded = false;
+      if (!(keepSearch && state.cacheOnlySearch && state.loaded)) {
+        state.hits = [];
+        state.loaded = false;
+        state.cacheOnlySearch = false;
+      }
       state.loading = false;
       syncSelection();
     };
@@ -209,7 +212,7 @@ const LibraryRemote = (() => {
       if (disposed || state.writing) return false;
       state.open = true;
       const previous = destination();
-      invalidate(true);
+      invalidate(true, true);
       const version = epoch;
       state.loading = true;
       state.message = '';
@@ -234,11 +237,11 @@ const LibraryRemote = (() => {
     }
 
     function target(value) {
-      if (disposed || state.writing || !state.zones.some((zone) => zone.target === value)) return false;
+      if (disposed || state.writing || (value !== '' && !state.zones.some((zone) => zone.target === value))) return false;
       // Cached browsing is independent of the destination. Keep its observed
       // page, but consume any review and invalidate an outstanding read.
       const cached = state.view === 'browse' && state.loaded ? state.page : null;
-      invalidate(true);
+      invalidate(true, true);
       if (cached) { state.page = cached; state.hits = cached.hits; state.loaded = true; syncSelection(); }
       state.target = value;
       state.message = '';
@@ -262,8 +265,9 @@ const LibraryRemote = (() => {
       const q = state.query.trim();
       invalidate(preserveSelection);
       state.view = view;
-      if (!zone || (view === 'search' && (!q || q.length > MAX_QUERY))) {
-        state.message = !zone ? 'Choose the destination group first.'
+      state.cacheOnlySearch = view === 'search' && !zone;
+      if ((view === 'history' && !zone) || (view === 'search' && (!q || q.length > MAX_QUERY))) {
+        state.message = view === 'history' ? 'Choose a group to read its listening history.'
           : `Enter 1 to ${MAX_QUERY} characters to search your library.`;
         publish();
         return false;
@@ -275,9 +279,9 @@ const LibraryRemote = (() => {
       try {
         const hits = view === 'history'
           ? historyOf(await call('libraryHistory', { query: { zone: zone.target, limit: LIMIT } }))
-          : hitsOf(await call('librarySearch', { query: { q, zone: zone.target, limit: LIMIT } }));
+          : hitsOf(await call('librarySearch', { query: { q, ...(zone ? { zone: zone.target } : {}), limit: LIMIT } }));
         if (!current(version)) return false;
-        state.hits = hits;
+        state.hits = state.cacheOnlySearch ? hits.filter(hit => hit.kind !== 'favorite') : hits;
         state.loaded = true;
         return true;
       } catch (error) {
@@ -533,6 +537,7 @@ const LibraryRemote = (() => {
         : { zone: zone.target, source_uri: hit.source, title: hit.title };
       if (action !== 'play') body.next = action === 'next';
       state.pending = Object.freeze({ hit, zone, action, version: epoch,
+        cachedQuery: state.cacheOnlySearch ? state.query.trim() : null,
         album: state.view === 'browse' ? state.browseAlbum : null,
         albumRevision: state.browseAlbum ? state.page.revision : null,
         albumQuery: state.view === 'browse' && state.browseAlbum ? Object.freeze({
@@ -594,6 +599,13 @@ const LibraryRemote = (() => {
           state.zones = zones;
           state.target = '';
           throw new Error('The destination group changed. Choose it again and search again.');
+        }
+        if (pending.cachedQuery) {
+          const hits = hitsOf(await call('librarySearch', { query: { q: pending.cachedQuery, limit: LIMIT } }));
+          if (!current(version)) return false;
+          if (!hits.some(hit => JSON.stringify(hit) === JSON.stringify(pending.hit))) {
+            throw new Error('The cached search result changed. Search again before choosing music.');
+          }
         }
         if (pending.albumQuery) {
           const value = await call('libraryBrowse', { query: pending.albumQuery });
@@ -675,7 +687,7 @@ const LibraryRemote = (() => {
 
     return { state, refreshRooms, target, query, search, recent, browse, openAlbum, openPlaylist, refresh, filter,
       catalogChanged(change = null) {
-        if (disposed || state.view !== 'search' || change?.favorites === false
+        if (disposed || state.view !== 'search' || state.cacheOnlySearch || change?.favorites === false
             || change?.household && destination()?.household !== change.household) return;
         invalidate(true); state.message = 'The household favorites changed. Search again for current results.'; publish();
       },
@@ -756,13 +768,13 @@ const LibraryRemote = (() => {
       const active = document.activeElement;
       const focus = results.contains(active) ? active.getAttribute('data-library-focus') : null;
       body.setAttribute('aria-busy', String(state.loading || state.writing));
-      destination.replaceChildren(el('option', { value: '', text: 'Choose a group…', disabled: true }));
+      destination.replaceChildren(el('option', { value: '', text: 'No group · cached library only' }));
       for (const zone of state.zones) destination.append(el('option', { value: zone.target, text: zone.label }));
       destination.value = state.target;
       destination.disabled = state.writing || state.loading || !state.zones.length;
       input.disabled = state.writing || (state.loading && !state.target);
       if (input.value !== state.query) input.value = state.query;
-      search.disabled = state.writing || state.loading || !state.target || !state.query.trim();
+      search.disabled = state.writing || state.loading || !state.query.trim();
       rooms.disabled = state.writing || state.loading;
       recent.disabled = state.writing || state.loading || !state.target;
       for (const [kind, button] of browseButtons) {
@@ -783,7 +795,9 @@ const LibraryRemote = (() => {
       back.textContent = state.browsePlaylist ? 'Back to playlists' : 'Back to albums';
       recent.setAttribute('aria-pressed', String(state.view === 'history'));
       search.setAttribute('aria-pressed', String(state.view === 'search'));
-      status.textContent = [state.selectionNotice, state.message || (state.loading ? 'Reading…' : '')].filter(Boolean).join(' ');
+      const scope = state.cacheOnlySearch && state.loaded ? (state.target ? 'Showing cached library matches.'
+        : 'Showing cached library matches. Choose a group to play or queue music.') : '';
+      status.textContent = [state.selectionNotice, state.message || (state.loading ? 'Reading…' : scope)].filter(Boolean).join(' ');
       results.replaceChildren();
       if (Q && !state.pending && (state.basket.length || state.loaded && state.view === 'browse' && state.browseKind === 'tracks')) {
         const choose = action => { reviewFocus = `selected-${action}`; void control.chooseTracks(action); };

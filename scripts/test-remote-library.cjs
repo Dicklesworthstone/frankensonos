@@ -45,8 +45,11 @@ test('initialization is lazy and never picks a destination for the user', async 
   assert.equal(f.control.state.zones.length, 2);
   assert.equal(f.control.state.zones[0].target, 'Room@S1');
   f.control.query('music');
-  assert.equal(await f.control.search(), false);
-  assert.equal(f.calls.length, 1);
+  assert.equal(await f.control.search(), true);
+  assert.deepEqual(f.calls[1], ['librarySearch', { query: { q: 'music', limit: LIMIT } }]);
+  assert.deepEqual(f.control.state.hits.map(hit => hit.kind), ['track', 'album', 'playlist']);
+  assert.equal(f.control.choose(0, 'play'), false);
+  assert.deepEqual(f.writes(), []);
 });
 test('search binds the query and favorites to the explicitly qualified group', async () => {
   const f = fixture(); await ready(f);
@@ -490,4 +493,40 @@ test('native favorite queueing crosses a real HTTP socket with the exact public 
   assert.deepEqual(writes, [{ method: 'POST', path: '/queue', query: {},
     body: '{"zone":"Room@S1","favorite":"FV:2/17","next":true}', contentType: 'application/json' }]);
   assert.deepEqual(requests.find((request) => request.path === '/favorites').query, { zone: 'Room@S1' });
+});
+
+test('cached search survives discovery and checks the original result before playback', async () => {
+  let zones = [], results = [track, album];
+  const f = fixture(async name => name === 'zones' ? zones : name === 'librarySearch' ? results : undefined);
+  await f.control.refreshRooms(); f.control.query('Test');
+  assert.equal(await f.control.search(), true);
+  const hit = f.control.state.hits[0];
+  f.control.catalogChanged({ favorites: true });
+  assert.equal(f.control.state.hits[0], hit);
+  assert.equal(f.control.choose(0, 'play'), false);
+  zones = houses; await f.control.refreshRooms();
+  assert.equal(f.control.target('Room@S2'), true);
+  assert.equal(f.control.choose(0, 'play', hit), true);
+  results = [album];
+  assert.equal(await f.control.confirm(), false);
+  assert.match(f.control.state.message, /cached search result changed/);
+  assert.deepEqual(f.writes(), []);
+  results = [track, album];
+  assert.equal(f.control.choose(0, 'append', hit), false);
+  f.control.target(''); await f.control.search(); f.control.target('Room@S2');
+  assert.equal(f.control.choose(0, 'append'), true);
+  assert.equal(await f.control.confirm(), true);
+  assert.equal(f.writes().length, 1);
+  assert.ok(f.calls.filter(([name]) => name === 'librarySearch').every(([, args]) => !('zone' in args.query)));
+});
+
+test('leaving a household retires its favorite results and a late household search', async () => {
+  const gate = later(); let wait = false;
+  const f = fixture(name => name === 'librarySearch' && wait ? gate.promise : undefined);
+  await ready(f); const old = f.control.state.hits[3];
+  wait = true; const reading = f.control.search();
+  f.control.target(''); gate.resolve([favorite]);
+  assert.equal(await reading, false); assert.deepEqual(f.control.state.hits, []);
+  f.control.target('Room@S1'); assert.equal(f.control.choose(0, 'play', old), false);
+  assert.deepEqual(f.writes(), []);
 });

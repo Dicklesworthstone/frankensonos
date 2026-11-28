@@ -84,6 +84,8 @@ separate, explicit action.
 
 ## From the phone remote
 
+In the phone remote’s **Find music**, **Search library** works with no speakers online. Leave the destination at **No group · cached library only** to search across saved tracks, albums and playlists. Selecting a group keeps the displayed cached matches available for playback review. Searching again with a selected group also includes that household’s favorites. Choosing **No group** again returns to the cache. Room-specific listening history requires a destination.
+
 Open **Find music**, then **Browse tracks**, **Browse albums**, or **Browse
 playlists**. You can read the cache even before choosing a destination group.
 The search box also filters a browse listing: enter words, then press Enter or
