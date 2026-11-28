@@ -1,7 +1,7 @@
 // Recorded listening is separate from the action log and from current playback.
 'use strict';
 const ListeningHistoryRemote = (() => {
-  const routes = { listeningHistory: ['GET', '/history'] };
+  const routes = { listeningHistory: ['GET', '/history/page'] };
   const limits = Object.freeze([20, 100, 500]);
   const text = (v, max = 65536) => typeof v === 'string' && v.length <= max;
   const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -22,6 +22,17 @@ const ListeningHistoryRemote = (() => {
     })); // Keep repeated listens and the daemon's order, including clock changes.
   }
 
+  function pageOf(value, limit, before) {
+    if (!object(value)) throw new Error('The listening history page is unreadable.');
+    const rows = playsOf(value.items, limit), next = value.next_before;
+    if (next !== null && (typeof next !== 'string' || !/^[1-9][0-9]{0,18}$/.test(next)
+        || BigInt(next) > 9223372036854775807n || rows.length !== limit
+        || (before !== null && BigInt(next) >= BigInt(before)))) {
+      throw new Error('The listening history continuation is unreadable. Refresh the newest plays.');
+    }
+    return { rows, next };
+  }
+
   function visible(rows, query, room = '') {
     const needle = String(query).trim().toLocaleLowerCase();
     return rows.filter((row) => (!room || row.room === room) && (!needle
@@ -40,21 +51,22 @@ const ListeningHistoryRemote = (() => {
   function model({ call, changed = () => {}, now = Date.now }) {
     let epoch = 0, disposed = false, active = null;
     const state = { open: false, loading: false, loaded: false, stale: false, rows: Object.freeze([]),
-      limit: 20, query: '', room: '', observedAt: null, error: '' };
+      limit: 20, query: '', room: '', before: null, next: null, observedAt: null, error: '' };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* View only. */ } } };
     const current = (v) => !disposed && state.open && epoch === v;
     function invalidate() { ++epoch; active?.abort(); active = null; state.loading = false; }
 
-    async function refresh() {
+    async function read(before) {
       if (disposed) return false;
       invalidate(); state.open = true;
       const version = epoch, limit = state.limit, controller = new AbortController();
       active = controller;
       state.loading = true; state.stale = state.loaded; state.error = ''; publish();
       try {
-        const rows = playsOf(await call('listeningHistory', { query: { limit }, signal: controller.signal }), limit);
+        const query = before === null ? { limit } : { limit, before };
+        const { rows, next } = pageOf(await call('listeningHistory', { query, signal: controller.signal }), limit, before);
         if (!current(version)) return false;
-        state.rows = rows; state.loaded = true; state.stale = false; state.observedAt = now();
+        state.before = before; state.next = next; state.rows = rows; state.loaded = true; state.stale = false; state.observedAt = now();
         return true;
       } catch (error) {
         if (current(version)) state.error = message(error);
@@ -63,10 +75,15 @@ const ListeningHistoryRemote = (() => {
         if (current(version)) { active = null; state.loading = false; publish(); }
       }
     }
+    function refresh() { return read(null); }
+    async function older() {
+      if (disposed || !state.open || state.loading || !state.loaded || state.next === null) return false;
+      return read(state.next);
+    }
     function window(limit) {
       if (disposed || !limits.includes(limit)) return false;
       invalidate(); state.limit = limit; state.rows = Object.freeze([]); state.loaded = false;
-      state.stale = false; state.observedAt = null; state.error = ''; publish(); return true;
+      state.before = state.next = null; state.stale = false; state.observedAt = null; state.error = ''; publish(); return true;
     }
     function search(query, room = state.room) {
       if (disposed || !text(query, 2048) || !text(room)) return false;
@@ -81,7 +98,7 @@ const ListeningHistoryRemote = (() => {
       return !disposed && state.open && state.loaded && !state.loading && !state.stale
         && visible(state.rows, state.query, state.room).includes(row) ? row : null;
     }
-    return { state, refresh, window, search, close, dispose, pick };
+    return { state, refresh, older, window, search, close, dispose, pick };
   }
 
   function panel({ call, el, source = null, onreplay = null, document: doc = document }) {
@@ -89,14 +106,15 @@ const ListeningHistoryRemote = (() => {
       placeholder: 'Title, artist, room or source' });
     const room = el('select', { 'aria-label': 'Recorded room label' });
     const limit = el('select', { 'aria-label': 'Number of recent plays' },
-      ...limits.map((n) => el('option', { value: n, text: `Newest ${n} plays` })));
+      ...limits.map((n) => el('option', { value: n, text: `${n} plays` })));
     const refresh = el('button', { type: 'button', text: 'Refresh listening history' });
+    const older = el('button', { type: 'button', text: 'Older plays' });
     const status = el('p', { role: 'status', 'aria-live': 'polite' });
     const error = el('p', { role: 'alert' });
     const list = el('ol', { class: 'listening-history-list', 'aria-label': 'Recorded listening' });
     const body = el('div', { class: 'listening-history-body' },
       el('p', { text: 'Find music the daemon recorded, separately from the action log. This recent window is not your complete listening history. Repeated plays remain separate.' }),
-      el('div', { class: 'row' }, el('label', {}, 'Window ', limit), refresh),
+      el('div', { class: 'row' }, el('label', {}, 'Page size ', limit), refresh, older),
       el('div', { class: 'row' }, el('label', {}, 'Find in loaded plays ', search), el('label', {}, 'Recorded room label ', room)),
       el('p', { class: 'by', text: 'Times use this browser’s local time. A recorded room label does not identify its household or today’s group. It never chooses a playback destination.' }),
       el('p', { class: 'by', text: 'Replay uses only the recorded source: a track is not automatically expanded into its album or whole work. Choose Play now, Queue next or Queue at end in the source editor, then review the current destination. Old streams may no longer be reachable.' }),
@@ -108,6 +126,8 @@ const ListeningHistoryRemote = (() => {
     function render(state) {
       body.setAttribute('aria-busy', String(state.loading));
       limit.value = String(state.limit); refresh.disabled = state.loading;
+      older.disabled = state.loading || state.next === null;
+      refresh.textContent = state.before === null ? 'Refresh listening history' : 'Back to newest plays';
       if (rows !== state.rows) {
         rows = state.rows;
         const labels = [...new Set(rows.map((r) => r.room).filter(Boolean))];
@@ -118,7 +138,7 @@ const ListeningHistoryRemote = (() => {
       room.value = state.room; error.textContent = state.error;
       const shown = visible(state.rows, state.query, state.room);
       status.textContent = state.loading ? 'Reading recorded listening…' : !state.loaded ? 'Open or refresh to read recorded listening.'
-        : `${state.stale ? 'Stale snapshot' : 'Observed'} ${new Date(state.observedAt).toLocaleString()}. ${shown.length} shown of ${state.rows.length} loaded; requested newest ${state.limit}.`;
+        : `${state.stale ? 'Stale snapshot' : 'Observed'} ${new Date(state.observedAt).toLocaleString()}. ${shown.length} shown of ${state.rows.length} on this ${state.before === null ? 'newest' : 'older'} page.`;
       list.replaceChildren();
       for (const row of shown) {
         const when = new Date(row.played_at * 1000);
@@ -140,7 +160,7 @@ const ListeningHistoryRemote = (() => {
         list.append(entry);
       }
       if (state.loaded && !shown.length) list.append(el('li', { text: state.rows.length
-        ? 'No loaded plays match these filters. A larger window may include more music.'
+        ? 'No plays on this page match the filters.'
         : 'No recorded plays returned. Playback that was not recorded will not appear here.' }));
     }
     control = model({ call, changed: render });
@@ -148,6 +168,7 @@ const ListeningHistoryRemote = (() => {
     room.addEventListener('change', () => control.search(search.value, room.value));
     limit.addEventListener('change', () => { if (control.window(Number(limit.value))) void control.refresh(); });
     refresh.addEventListener('click', () => { void control.refresh(); });
+    older.addEventListener('click', () => { void control.older(); });
     details.addEventListener('toggle', (event) => {
       if (event.target !== details) return;
       if (details.open && !doc.hidden) void control.refresh(); else control.close();
@@ -171,7 +192,7 @@ const ListeningHistoryRemote = (() => {
       return node;
     }
     return panel({ document: doc, el: element, source, onreplay: replay,
-      call: (_, { query, signal }) => call('/history?' + new URLSearchParams(query), undefined, { signal }),
+      call: (_, { query, signal }) => call('/history/page?' + new URLSearchParams(query), undefined, { signal }),
     });
   }
   return { routes, limits, playsOf, visible, replayOf, model, panel, dashboard };

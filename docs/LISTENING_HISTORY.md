@@ -11,6 +11,21 @@ form. Available titles and artist credits are retained so streams and music
 outside the cached library can still be named. A record is evidence of an
 observed play, not proof that the complete track was heard.
 
+## Browse older recorded plays
+
+The recorded-listening panel in both browser remotes offers pages of 20, 100
+or 500 plays. **Older plays** reads the next page, keeping its filter and room
+label. **Back to newest plays** reloads the latest window. Search applies to
+the displayed page. Choosing a result still opens the playback or queue review.
+
+HTTP clients can read `GET /history/page?limit=20` and pass the response's
+`next_before` string as `before` for the next request. Keep the same optional
+`zone` selector throughout. Each response contains `items` and a null cursor
+at the end. Recording order distinguishes repeats and equal timestamps. New
+plays inserted between reads stay ahead of the cursor. Pruned plays disappear
+from later pages. Use cursors with the same daemon database. The original
+`GET /history` still returns a JSON array.
+
 ## Startup and event recovery
 
 The history follower subscribes before reading the current live snapshot. It

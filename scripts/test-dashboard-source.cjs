@@ -556,7 +556,7 @@ test('dashboard searches recorded listens and queues the picked occurrence in th
   const panel = history.dashboard({ document: f.doc, source: player.source, replay: value => f.source.offer(value),
     call: async (url, body, options) => {
       assert.equal(body, undefined); assert.equal(options.signal.aborted, false); reads.push(url);
-      return [row, { ...row, played_at: 100 }, { ...row, title: 'Morning', artist: 'Trio', source_uri: 'local:unavailable' }];
+      return { items: [row, { ...row, played_at: 100 }, { ...row, title: 'Morning', artist: 'Trio', source_uri: 'local:unavailable' }], next_before: null };
     },
   });
   const all = (node, predicate) => typeof node !== 'object' ? []
@@ -564,7 +564,7 @@ test('dashboard searches recorded listens and queues the picked occurrence in th
   assert.deepEqual(reads, []);
   const details = panel.node.children[0]; details.open = true; details.fire('toggle');
   await settled(() => panel.model.state.loaded);
-  assert.deepEqual(reads, ['/history?limit=20']);
+  assert.deepEqual(reads, ['/history/page?limit=20']);
   const search = all(details, n => n.attributes.type === 'search')[0];
   search.value = 'quartet'; search.fire('input');
   const buttons = all(details, n => n.tag === 'button' && n.textContent === 'Review replay or queue');

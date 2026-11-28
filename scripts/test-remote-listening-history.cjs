@@ -8,13 +8,13 @@ const play = (extra = {}) => ({ source_uri: 'spotify:track:000000000000000000000
 const delayed = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const fixture = (call = async () => [play()]) => {
   const calls = [];
-  const m = history.model({ now: () => 1234, call: (...args) => { calls.push(args); return call(...args); } });
+  const m = history.model({ now: () => 1234, call: async (...args) => { calls.push(args); return { items: await call(...args), next_before: null }; } });
   return { m, calls };
 };
 
 test('lazy read-only model uses the public history route and an explicit bounded window', async () => {
   const { m, calls } = fixture();
-  assert.deepEqual(history.routes, { listeningHistory: ['GET', '/history'] });
+  assert.deepEqual(history.routes, { listeningHistory: ['GET', '/history/page'] });
   assert.equal(calls.length, 0);
   assert.equal(await m.refresh(), true);
   assert.equal(calls[0][0], 'listeningHistory');
@@ -101,7 +101,7 @@ test('invalid windows and filters send nothing and do not discard good state', a
 });
 
 test('presentation errors cannot turn a successful read into an application failure', async () => {
-  const m = history.model({ call: async () => [play()], changed: () => { throw new Error('view failed'); } });
+  const m = history.model({ call: async () => ({ items: [play()], next_before: null }), changed: () => { throw new Error('view failed'); } });
   assert.equal(await m.refresh(), true); assert.equal(m.state.loaded, true);
 });
 
@@ -109,7 +109,7 @@ test('real loopback HTTP returns exact literal records and sends only GET histor
   const seen = [];
   const expected = [play({ title: 'Étude <&> 夜' }), play({ title: 'Étude <&> 夜' })];
   const server = http.createServer((req, res) => {
-    seen.push([req.method, req.url]); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(expected));
+    seen.push([req.method, req.url]); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ items: expected, next_before: null }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
@@ -118,7 +118,7 @@ test('real loopback HTTP returns exact literal records and sends only GET histor
     return (await fetch(`http://127.0.0.1:${server.address().port}${path}?${new URLSearchParams(query)}`, { method, signal })).json();
   } });
   m.window(100); assert.equal(await m.refresh(), true); assert.deepEqual(m.state.rows, expected);
-  assert.deepEqual(seen, [['GET', '/history?limit=100']]); m.dispose();
+  assert.deepEqual(seen, [['GET', '/history/page?limit=100']]); m.dispose();
 });
 
 const sourcePlayer = require('../crates/fsonos-api/src/remote/source-player.js');
@@ -299,7 +299,7 @@ test('real HTTP history-to-queue flow keeps literal source and selected househol
     const body = text ? JSON.parse(text) : null;
     seen.push([req.method, req.url, body]);
     let answer;
-    if (req.url.startsWith('/history')) answer = [row];
+    if (req.url.startsWith('/history/page?')) answer = { items: [row], next_before: null };
     else if (req.url === '/zones') answer = groups();
     else if (req.url.endsWith('/state')) answer = { zone: groups()[1], transport_state: 'stopped' };
     else if (req.method === 'GET') answer = { zone: 'Study', total: 0, revision: 'empty', items: [] };
@@ -322,4 +322,37 @@ test('real HTTP history-to-queue flow keeps literal source and selected househol
   p.edit('target', 'Study@S2'); p.edit('mode', 'end'); await p.review(); await p.confirm(p.state.pending);
   assert.deepEqual(seen.filter(([method]) => method !== 'GET'), [['POST', '/queue', { zone: 'Study@S2', source_uri: row.source_uri, title: row.title, next: false }]]);
   assert.match(p.state.result.detail, /did not start/);
+});
+
+test('older pages preserve exact occurrence ordering, text cursors, filters and replay identity', async () => {
+  const before = '9007199254740995', calls = [];
+  const m = history.model({ call: async (_, { query }) => {
+    calls.push(query);
+    return query.before ? { items: [play({ title: 'Older', played_at: 300 })], next_before: null }
+      : { items: Array.from({ length: 20 }, () => play({ title: 'Newer', played_at: 100 })), next_before: before };
+  } });
+  await m.refresh(); const previous = m.state.rows[0]; m.search('Older');
+  assert.equal(await m.older(), true); assert.deepEqual(calls[1], { limit: 20, before });
+  assert.equal(m.state.query, 'Older'); assert.equal(m.pick(previous), null);
+  assert.equal(m.pick(m.state.rows[0])?.title, 'Older');
+  assert.equal(await m.older(), false); assert.equal(calls.length, 2);
+  await m.refresh(); assert.deepEqual(calls[2], { limit: 20 }); assert.equal(m.state.before, null);
+});
+
+test('a late continuation cannot replace a refreshed first page', async () => {
+  const gate = delayed(), full = { items: Array(20).fill(play()), next_before: '33' };
+  const m = history.model({ call: async (_, { query }) => query.before ? gate.promise : full });
+  await m.refresh(); const pending = m.older(); assert.equal(await m.older(), false);
+  await m.refresh(); gate.resolve({ items: [], next_before: null });
+  assert.equal(await pending, false); assert.equal(m.state.rows.length, 20); assert.equal(m.state.next, '33');
+});
+
+test('malformed, increasing and repeated page cursors cannot perpetuate a scan', async () => {
+  for (const bad of [undefined, 3, '0', '11', '12', '9x', '9223372036854775808']) {
+    const full = Array(20).fill(play());
+    const m = history.model({ call: async (_, { query }) => ({ items: full, next_before: query.before ? bad : '11' }) });
+    assert.equal(await m.refresh(), true); const previous = m.state.rows;
+    assert.equal(await m.older(), false); assert.equal(m.state.rows, previous); assert.equal(m.state.stale, true);
+    assert.equal(m.pick(previous[0]), null);
+  }
 });

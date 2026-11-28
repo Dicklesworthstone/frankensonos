@@ -74,10 +74,13 @@ window.fetch=async(url,init)=>{
     if(f.lost)throw new Error('Fixture lost reply');
   }
   else if(url.startsWith('/library/search')) data=[f.hit];
-  else if(url.startsWith('/history')) data=[
+  else if(url.startsWith('/history')) {
+    const items=[
     {title:'First quartet', artist:'Fixture ensemble', source_uri:'spotify:track:0123456789ABCDEFGHIJKL', played_at:100, room:'Old room'},
     {title:'Second quartet', artist:'Fixture ensemble', source_uri:'spotify:track:1234567890ABCDEFGHIJKL', played_at:90, room:'Old room'},
-  ];
+    ];
+    data=url.startsWith('/history/page?') ? {items,next_before:null} : items;
+  }
   else if(init.method==='POST'){
     const body=JSON.parse(init.body); f.writes.push({url,body});
     const target=f.zones.findIndex(z=>z.members.some(member=>`${member}@${z.household}`===body.zone));

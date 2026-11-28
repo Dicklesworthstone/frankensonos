@@ -107,8 +107,11 @@
       return fixtureHits.filter((h) => `${h.title} ${h.subtitle}`.toLowerCase().includes(q));
     }
     if (url.endsWith('/eq')) return { room: decodeURIComponent(url.split('/')[2]).split('@')[0], bass: 0, treble: 0, loudness: true };
-    if (url.startsWith('/history')) return ['The Space Between', 'Soft Landing', 'Weightless', 'Another Morning'].map((name, i) => ({ title: name,
+    if (url.startsWith('/history')) {
+      const items = ['The Space Between', 'Soft Landing', 'Weightless', 'Another Morning'].map((name, i) => ({ title: name,
       artist: ['Canopy', 'Mira Sol', 'Northlight Ensemble', 'Adrian Vale'][i], room: ['Studio', 'Terrace', 'Reading room', 'Studio'][i], source_uri: `spotify:track:${String(i + 1).padStart(22, '0')}`, played_at: Math.floor(Date.now() / 1000) - (i + 1) * 420 }));
+      return url.startsWith('/history/page?') ? { items, next_before: null } : items;
+    }
     throw new Error('No preview fixture for this request.');
   }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
