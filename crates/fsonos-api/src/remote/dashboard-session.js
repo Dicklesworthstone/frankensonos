@@ -233,7 +233,9 @@ const DashboardSession = (() => {
         const hit = state.hits.find((h) => h === args.hit);
         if (!hit?.playable || (state.searchZone && state.searchZone !== target)) return null;
         r.hit = hit; r.query = state.query; r.searchZone = state.searchZone; r.title = `Play ${hit.title}`;
-        r.detail = `${hit.kind === 'album' || hit.kind === 'playlist' ? 'Replaces this group’s queue.' : 'Replaces the current source.'} The speaker renders it; this browser does not stream the audio.`;
+        r.detail = hit.kind === 'artist'
+          ? 'Replaces this group’s queue with up to 10 tracks by this artist and starts the first track. Requires Spotify sign-in.'
+          : `${hit.kind === 'album' || hit.kind === 'playlist' ? 'Replaces this group’s queue.' : 'Replaces the current source.'} The speaker renders it; this browser does not stream the audio.`;
         r.url = hit.favorite ? '/play/favorite' : '/play';
         if (hit.favorite) r.body.favorite = hit.favorite; else { r.body.source_uri = hit.source_uri; r.body.title = hit.title; }
       } else return null;

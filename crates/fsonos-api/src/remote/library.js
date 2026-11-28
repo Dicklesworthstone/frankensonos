@@ -859,7 +859,12 @@ const LibraryRemote = (() => {
             : 'Replaces current playback and may replace the group’s queue.';
         results.append(el('div', { class: 'library-review', role: 'group', 'aria-label': 'Review music action' },
           el('strong', { text: `${label}: ${pending.hit.title || 'Untitled'}` }),
-          el('p', { text: `Destination: ${pending.zone.label}` }), el('p', { text: warning }),
+          el('p', { text: `Destination: ${pending.zone.label}` }),
+          el('p', { text: pending.hit.kind === 'artist'
+            ? (pending.action === 'play'
+              ? 'Replaces this group’s queue with up to 10 tracks by this artist and starts the first track. Requires Spotify sign-in.'
+              : 'Adds up to 10 tracks by this artist. Playback stays as it is. Requires Spotify sign-in.')
+            : warning }),
           pending.hit.position ? el('p', { text: `Playlist position ${pending.hit.position}. Uses the selected track's exact source.` }) : null,
           pending.hit.disc != null && pending.hit.track != null ? el('p', { text: `Disc ${pending.hit.disc}, track ${pending.hit.track}. Source: ${pending.hit.source}` }) : null,
           pending.hit.explicitKnown === false ? el('p', { text: 'Artist or explicit-content metadata may be unavailable for this catalog track.' }) : null,

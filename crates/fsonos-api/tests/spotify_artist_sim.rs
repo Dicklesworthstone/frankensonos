@@ -5,10 +5,10 @@
 use fsonos_api::plan::plan_play;
 use fsonos_api::source::{ArtistSelection, ArtistSelectionKind, SpotifySources};
 use fsonos_api::surface::queue::QueueAddRequest;
-use fsonos_api::{ErrorCode, Failure, PlayRequest, Surface};
+use fsonos_api::{ErrorCode, Failure, PlayRequest, SearchPlayRequest, SearchRequest, Surface};
 use fsonos_core::clock::SystemClock;
 use fsonos_core::policy::{Client, Policy};
-use fsonos_core::store::{ActionFilter, MemStore};
+use fsonos_core::store::{ActionFilter, LibraryEntry, MemStore, Store};
 use fsonos_core::{HouseholdState, control, inventory, resolve_room};
 use fsonos_proto::content::{BrowseFlag, QUEUE, browse, browse_all};
 use fsonos_proto::control as soap;
@@ -273,6 +273,49 @@ fn assert_artist_play_history_and_undo(
         TransportState::Playing
     );
     assert_eq!(rig.volumes(), [25, 25, 60]);
+}
+
+#[test]
+fn cached_artist_search_plays_the_ranked_artist_through_the_guarded_catalog_path() {
+    let rig = Rig::new(2);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut store = MemStore::default();
+    let mut entry = LibraryEntry::default();
+    entry.track.source_uri = TRACKS[0].into();
+    entry.track.title = "Overture".into();
+    entry.track.artist = Some("Test Ensemble; Guest Player".into());
+    entry.artist_id = Some(ARTIST.strip_prefix("spotify:artist:").unwrap().into());
+    store.upsert_library(&[entry]).unwrap();
+    let surface = rig
+        .with_catalog(Catalog::ready(&calls), capped_policy())
+        .with_action_log(Box::new(store), "test");
+    let query = "Test Ensemble";
+    let hits = surface
+        .search_library(
+            &Client::Cli,
+            &SearchRequest {
+                query: query.into(),
+                zone: None,
+                limit: Some(1),
+            },
+        )
+        .unwrap();
+    assert_eq!(hits[0].kind, "artist");
+    assert_eq!(hits[0].source_uri.as_deref(), Some(ARTIST));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let result = surface
+        .search_and_play(
+            &Client::Cli,
+            &SearchPlayRequest {
+                zone: "Member".into(),
+                query: query.into(),
+                pick: None,
+            },
+        )
+        .unwrap();
+    assert!(result.changed);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.queue(), selection().tracks);
 }
 
 #[test]

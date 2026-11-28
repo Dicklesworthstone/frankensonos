@@ -88,7 +88,9 @@ fn top(query: &str) -> Vec<String> {
                 source_uri.trim_start_matches("spotify:track:").to_string()
             }
             HitSource::Favorite { id } => id,
-            HitSource::Album { source_uri } | HitSource::Playlist { source_uri } => source_uri,
+            HitSource::Album { source_uri }
+            | HitSource::Playlist { source_uri }
+            | HitSource::Artist { source_uri } => source_uri,
         })
         .collect()
 }
@@ -273,4 +275,58 @@ fn a_playlist_is_found_by_its_name() {
     assert!(hits.len() > 1);
     // Without playlists, search is as before.
     assert!(search(&library(), &[], "sunday morning", 5).is_empty());
+}
+
+#[test]
+fn artist_names_rank_as_destinations_and_keep_distinct_provider_identities() {
+    let mut first = entry("a", "Nocturne", "Dvořák; Guest Player", "Live");
+    first.artist_id = Some("0000000000000000000001".into());
+    // Explicit library search also covers cached tracks outside the DJ pool.
+    first.candidate = Some(false);
+    let mut other = first.clone();
+    other.artist_id = Some("0000000000000000000002".into());
+    other.track.title = "Overture".into();
+    let library = [first.clone(), first, other];
+
+    let hits = search(&library, &[], "dvorak", 2);
+    assert_eq!(hits.len(), 2);
+    for (index, hit) in hits.iter().enumerate() {
+        assert_eq!(hit.title, "Dvořák");
+        assert_eq!(
+            hit.subtitle.as_deref(),
+            Some(["Nocturne", "Overture"][index])
+        );
+        assert_eq!(
+            hit.source,
+            HitSource::Artist {
+                source_uri: format!("spotify:artist:{:022}", index + 1)
+            }
+        );
+    }
+    assert!(
+        search(&library, &[], "guest player", 5)
+            .iter()
+            .all(|hit| matches!(hit.source, HitSource::Library { .. }))
+    );
+}
+
+#[test]
+fn artist_hits_require_a_named_lead_and_a_complete_spotify_id() {
+    let mut lib = Vec::new();
+    for (id, names) in [
+        (None, "Performer"),
+        (Some("short"), "Performer"),
+        (Some("!000000000000000000001"), "Performer"),
+        (Some("0000000000000000000001"), "; Performer"),
+    ] {
+        let mut row = entry("test", "Performance", names, "Collection");
+        row.artist_id = id.map(str::to_owned);
+        lib.push(row);
+    }
+    let hits = search(&lib, &[], "Performer", 10);
+    assert!(!hits.is_empty());
+    assert!(
+        hits.iter()
+            .all(|hit| !matches!(hit.source, HitSource::Artist { .. }))
+    );
 }

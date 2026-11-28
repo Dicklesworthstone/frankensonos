@@ -170,17 +170,16 @@ pub struct RoomDto {
 /// One library search result: `search_library` and `GET /library/search`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HitDto {
-    /// `track`, `album` or `playlist` (play it with `play` and
-    /// `source_uri`; an album or playlist replaces the group's queue) or
+    /// `track`, `album`, `playlist` or `artist` (use `play` with `source_uri`;
+    /// albums, playlists and resolved artist selections replace the group queue) or
     /// `favorite` (play it with `play_favorite` and `favorite`, in the same
     /// household).
     pub kind: String,
     pub title: String,
-    /// The artists of a track or album, or a favorite's description.
+    /// Track or album artists, an example track by the artist, or a favorite description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
-    /// `spotify:track:<id>`, `spotify:album:<id>` or `spotify:playlist:<id>`,
-    /// for `play`.
+    /// Canonical Spotify track, album, playlist or artist URI for `play`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_uri: Option<String>,
     /// `FV:2/<n>`, for `play_favorite`.
@@ -195,6 +194,7 @@ impl From<&Hit> for HitDto {
         let (kind, source_uri, favorite) = match &hit.source {
             HitSource::Library { source_uri } => ("track", Some(source_uri.clone()), None),
             HitSource::Favorite { id } => ("favorite", None, Some(id.clone())),
+            HitSource::Artist { source_uri } => ("artist", Some(source_uri.clone()), None),
             HitSource::Album { source_uri } => ("album", Some(source_uri.clone()), None),
             HitSource::Playlist { source_uri } => ("playlist", Some(source_uri.clone()), None),
         };

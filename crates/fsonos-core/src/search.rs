@@ -1,5 +1,5 @@
 //! Library search: rank the owner's cached Spotify library (its tracks,
-//! saved albums and playlists) and the Sonos favorites against what a person
+//! artists, saved albums and playlists) and the Sonos favorites against what a person
 //! or agent typed ("goldberg gould", "bwv 988", "dvorak 9", "abbey road",
 //! "sunday morning").
 //!
@@ -12,12 +12,13 @@
 //! are ignored. A saved album is a result of its own (its title, then its
 //! artists), after the tracks and favorites it ties with, so a query naming
 //! an album rather than a track plays the album; so is each playlist in the
-//! owner's list (by its name), after everything else it ties with. Pure:
-//! the caller supplies the library, playlists and favorites.
+//! owner's list (by its name). A lead artist with a cached Spotify ID is a
+//! result of its own, after existing results it ties with. The caller supplies
+//! the library, playlists and favorites.
 
 use crate::favorites::Favorite;
 use crate::store::{LibraryEntry, LibraryOrigin};
-use fsonos_types::text::normalize;
+use fsonos_types::text::{ARTIST_SEPARATOR, normalize};
 use std::collections::HashSet;
 
 /// Where a result came from, and how to play it.
@@ -31,6 +32,8 @@ pub enum HitSource {
     Album { source_uri: String },
     /// A playlist in the owner's list: its `spotify:playlist:<id>` URI.
     Playlist { source_uri: String },
+    /// A credited lead artist with a known `spotify:artist:<id>` identity.
+    Artist { source_uri: String },
 }
 
 /// One ranked result.
@@ -38,7 +41,7 @@ pub enum HitSource {
 pub struct Hit {
     pub source: HitSource,
     pub title: String,
-    /// Artists for a track or album, the description for a favorite.
+    /// Artists for a track or album, an example track for an artist, or a favorite description.
     pub subtitle: Option<String>,
     pub score: u32,
 }
@@ -57,7 +60,7 @@ struct Doc<'a> {
 }
 
 /// The best `limit` results for `query`, best first. Ties keep library
-/// order, then favorites.
+/// order, then favorites, saved albums and credited lead artists.
 #[must_use]
 pub fn search(
     library: &[LibraryEntry],
@@ -69,7 +72,7 @@ pub fn search(
 }
 
 /// [`search`] over the owner's playlists too (`spotify:playlist:<id>`,
-/// name), which come last in a tie.
+/// name), which come after saved albums and before artists in a tie.
 #[must_use]
 pub fn search_all(
     library: &[LibraryEntry],
@@ -104,6 +107,32 @@ pub fn search_all(
             ],
         })
     });
+    let mut artists_seen = HashSet::new();
+    let artists = library.iter().filter_map(|entry| {
+        let id = entry.artist_id.as_deref()?;
+        let title = entry
+            .track
+            .artist
+            .as_deref()?
+            .split(ARTIST_SEPARATOR)
+            .next()?
+            .trim();
+        if title.is_empty()
+            || id.len() != 22
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+            || !artists_seen.insert(id)
+        {
+            return None;
+        }
+        Some(Doc {
+            source: HitSource::Artist {
+                source_uri: format!("spotify:artist:{id}"),
+            },
+            title,
+            subtitle: Some(&entry.track.title),
+            fields: vec![(normalize(title), 4)],
+        })
+    });
     let docs = library
         .iter()
         .map(|e| Doc {
@@ -136,7 +165,8 @@ pub fn search_all(
             title: name,
             subtitle: None,
             fields: vec![(normalize(name), 4)],
-        }));
+        }))
+        .chain(artists);
     let mut hits: Vec<Hit> = docs
         .filter_map(|doc| {
             let mut score = 0;

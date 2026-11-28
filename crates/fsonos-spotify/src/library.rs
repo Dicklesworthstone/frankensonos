@@ -176,7 +176,10 @@ impl LibraryItem {
         if self.release_year.is_none() {
             self.release_year = other.release_year;
         }
-        if self.artist_id.is_none() {
+        if self.artists.is_empty() && self.artist_id.is_none() {
+            self.artists.clone_from(&other.artists);
+        }
+        if self.artist_id.is_none() && self.artists.first() == other.artists.first() {
             self.artist_id.clone_from(&other.artist_id);
         }
         self.taste_pm = match (self.taste_pm, other.taste_pm) {
@@ -230,8 +233,7 @@ pub fn merge_duplicates(items: &[LibraryItem]) -> Vec<LibraryItem> {
     merged
 }
 
-/// Joins multiple artists into [`Track::artist`] for the library cache.
-pub const ARTIST_SEPARATOR: &str = "; ";
+pub use fsonos_types::text::ARTIST_SEPARATOR;
 
 /// A full read of the owner's library as a sans-I/O state machine: GET
 /// [`Self::next_url`] with the bearer token, feed each 2xx body to
@@ -568,6 +570,22 @@ mod tests {
         assert_eq!(read.next_url(), Some(CHOPIN_REST));
         read.ingest(chopin_rest_page(Some(CHOPIN_REST)).as_bytes())
             .unwrap_err();
+    }
+
+    #[test]
+    fn duplicate_tracks_do_not_pair_a_retained_lead_name_with_another_artists_id() {
+        let mut first = item("spotify:track:a", Origin::LikedTrack);
+        first.artists = vec!["First lead".into()];
+        first.artist_id = None;
+        let mut later = first.clone();
+        later.artists = vec!["Other lead".into()];
+        later.artist_id = Some("0000000000000000000001".into());
+        first.absorb(&later);
+        assert_eq!(first.artist_id, None);
+        first.artists.clear();
+        first.absorb(&later);
+        assert_eq!(first.artists, later.artists);
+        assert_eq!(first.artist_id, later.artist_id);
     }
 
     #[test]

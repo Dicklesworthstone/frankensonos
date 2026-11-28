@@ -1,6 +1,9 @@
 //! Text normalization shared by every crate that matches names: library
 //! search, the DJ's composer and work matching, room and favorite names.
 
+/// Separator used to store an ordered list of artist credits in [`crate::Track::artist`].
+pub const ARTIST_SEPARATOR: &str = "; ";
+
 /// Lowercase, fold common Latin diacritics to ASCII, and collapse every run of
 /// non-alphanumerics to one space: `"Dvořák: Symphony No. 9, Op.95"` →
 /// `"dvorak symphony no 9 op 95"`.

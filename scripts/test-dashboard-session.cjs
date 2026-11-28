@@ -280,7 +280,7 @@ for (const kind of ['track', 'album', 'playlist', 'artist', 'episode', 'show']) 
   assert.equal(f.session.state.hits[0].playable,true);assert.equal(f.writes().length,0);
   const review=f.session.review('play',{hit:f.session.state.hits[0]});
   assert.ok(review);assert.equal(f.writes().length,0);
-  assert.match(review.detail,kind==='album'||kind==='playlist'?/Replaces this group’s queue/:/Replaces the current source/);
+  assert.match(review.detail,['album','playlist','artist'].includes(kind)?/Replaces this group’s queue/:/Replaces the current source/);
   assert.equal(await f.session.confirm(review),true);assert.equal(await f.session.confirm(review),false);
   assert.deepEqual(f.writes(),[{url:'/play',body:{zone:'Studio@S2',source_uri,title:`A ${kind}`}}]);
 });
@@ -473,4 +473,17 @@ test('an unreachable selected group falls back to a cache-only search', async ()
   assert.equal(f.session.state.searchZone, '');
   assert.equal(f.session.review('play', { hit: f.session.state.hits[0] }), null);
   assert.deepEqual(f.writes(), []);
+});
+
+test('an artist search reviews queue replacement and retains the chosen Spotify identity', async () => {
+  const f = await fixture().ready();
+  const artist = id => ({ kind: 'artist', title: 'Ensemble', subtitle: 'Overture',
+    source_uri: `spotify:artist:${id.padStart(22, '0')}` });
+  f.data.hits = [artist('1'), artist('2')];
+  await f.session.search('Ensemble', false);
+  const review = f.session.review('play', { hit: f.session.state.hits[1] });
+  assert.match(review.detail, /[Rr]eplaces.*queue.*up to 10 tracks/);
+  assert.equal(await f.session.confirm(review), true);
+  assert.deepEqual(f.writes(), [{ url: '/play', body: {
+    zone: 'Studio@S2', source_uri: artist('2').source_uri, title: 'Ensemble' } }]);
 });

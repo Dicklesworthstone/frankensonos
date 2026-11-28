@@ -74,6 +74,7 @@ impl Surface {
 
         match &hit.source {
             HitSource::Library { source_uri }
+            | HitSource::Artist { source_uri }
             | HitSource::Album { source_uri }
             | HitSource::Playlist { source_uri } => {
                 let play = PlayRequest {

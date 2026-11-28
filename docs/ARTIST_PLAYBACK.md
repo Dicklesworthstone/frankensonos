@@ -11,6 +11,17 @@ episode page, in Spotify's returned order. It does not promise newest or
 unplayed ordering. Episodes remain separate from the music library and the
 DJ's selection pool.
 
+## Find an artist in the cached library
+
+Search by name on either web remote, with `GET /library/search?q=…`, or with
+the `search_library` MCP tool. A result with `kind: "artist"` carries the
+lead artist’s Spotify URI and the title of one cached track. Different artists
+who share a name keep separate results. Searching works without a speaker or
+Spotify sign-in. An artist can be known from a cached track outside the DJ pool,
+including a retired track. Playing or queueing an artist uses Spotify sign-in to choose
+up to ten tracks, including tracks outside the local library. Guest credits
+and older rows without an artist ID can still match their individual tracks.
+
 ## Use it
 
 Complete `fsonos setup` for the owner's Spotify app and sign-in. The destination
