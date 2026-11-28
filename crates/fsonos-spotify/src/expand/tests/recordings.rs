@@ -616,3 +616,63 @@ fn repeated_tempos_and_a_disc_boundary_keep_distinct_numbered_movements_together
         assert_eq!(uris(&expanded), expected);
     }
 }
+
+#[test]
+fn act_and_scene_restarts_stay_inside_their_own_performance() {
+    // Each act/scene starts its numbering again. The second take starts
+    // with a *different* label, so only the backwards act identifies it.
+    let album: Vec<_> = [
+        ("Act I, Scene I", "No. 1 Prelude"),
+        ("Act I, Scene I", "No. 2 Chorus"),
+        ("Act I, Scene II", "No. 1 Prelude"),
+        ("Act I, Scene II", "No. 2 Ballet"),
+        ("Act II, Scene I", "No. 1 Prelude"),
+        ("Act II, Scene I", "No. 2 Finale"),
+        ("Act I, Scene I", "No. 1 Introduction"),
+        ("Act I, Scene I", "No. 2 Chorus"),
+        ("Act I, Scene II", "No. 1 Prelude"),
+        ("Act I, Scene II", "No. 2 Ballet"),
+        ("Act II, Scene I", "No. 1 Prelude"),
+        ("Act II, Scene I", "No. 2 Finale"),
+    ]
+    .into_iter()
+    .zip(0u32..)
+    .map(|((section, movement), index)| AlbumTrack {
+        // The recording boundary and disc boundary deliberately differ.
+        disc_number: index / 4 + 1,
+        track_number: index % 4 + 1,
+        source_uri: format!("spotify:track:TestOpera{index}"),
+        title: format!("The Magic Flute, {section}: {movement}"),
+        duration_secs: Some(120),
+        explicit: Some(false),
+    })
+    .collect();
+
+    let saved: Vec<_> = album
+        .iter()
+        .rev()
+        .map(|track| LibraryItem {
+            origin: Origin::SavedAlbum,
+            ..item(track)
+        })
+        .collect();
+    let works = works_of(&saved);
+    assert_eq!(works.len(), 2);
+    for (work, take) in works.iter().zip(album.chunks_exact(6)) {
+        let expected: Vec<_> = take.iter().map(|t| t.source_uri.as_str()).collect();
+        assert_eq!(uris(work), expected);
+        assert_eq!(work.completeness, Completeness::Complete);
+        for track in take {
+            let full = expand_work(&one(track), &album).unwrap();
+            assert_eq!(uris(&full), expected);
+        }
+    }
+
+    // Relinking can change the URI. A matching No. 1 Prelude at a stale
+    // position in a different scene cannot authorize that performance.
+    let mut held = one(&album[2]);
+    held.movements[0].track.source_uri = "spotify:track:TestRelinked".into();
+    assert!(expand_work(&held, &album).is_some());
+    held.movements[0].track_number = Some(1);
+    assert!(expand_work(&held, &album).is_none());
+}

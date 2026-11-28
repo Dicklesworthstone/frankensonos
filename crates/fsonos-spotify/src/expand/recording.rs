@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use fsonos_core::store::AlbumTrack;
 
-use crate::classical::{ClassicalTrack, normalize, split_title};
+use crate::classical::{ClassicalTrack, normalize, recording_title};
 use crate::works::{Completeness, RecordingOrder, Work, build};
 
 /// Rebuild from the album's positions rather than appending the missing
@@ -86,11 +86,11 @@ fn select<'a>(work: &Work, album: &'a [AlbumTrack]) -> Option<Vec<&'a AlbumTrack
     let mut runs: Vec<Vec<&AlbumTrack>> = Vec::new();
     let mut order = RecordingOrder::default();
     for track in ordered {
-        let parts = split_title(&track.title);
+        let (parts, section) = recording_title(&track.title);
         if normalize(parts.work) != title {
             continue;
         }
-        let restarts = order.push(parts.movement, &track.title);
+        let restarts = order.push(parts, section);
         if runs.is_empty() || restarts {
             runs.push(Vec::new());
         }
@@ -123,18 +123,22 @@ fn anchor<'a>(held: &ClassicalTrack, tracks: &[&'a AlbumTrack]) -> Option<&'a Al
     }
     let disc = held.disc_number.filter(|&number| number > 0)?;
     let number = held.track_number.filter(|&number| number > 0)?;
-    let held_part = normalize(
-        split_title(&held.track.title)
-            .movement
-            .unwrap_or(&held.track.title),
-    );
+    // A relink can change the URI. Match the movement within its act/scene;
+    // a whole-piece track still needs its original full title at this position.
+    let label = |title: &str| {
+        let (parts, section) = recording_title(title);
+        (
+            normalize(section),
+            normalize(parts.movement.unwrap_or(title)),
+        )
+    };
+    let held_part = label(&held.track.title);
     let mut positioned = tracks.iter().copied().filter(|track| {
         (track.disc_number, track.track_number) == (disc, number)
             && if first.is_some() {
                 track.source_uri == held.track.source_uri
             } else {
-                let parts = split_title(&track.title);
-                normalize(parts.movement.unwrap_or(&track.title)) == held_part
+                label(&track.title) == held_part
             }
     });
     let first = positioned.next()?;

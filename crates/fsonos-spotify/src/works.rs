@@ -15,7 +15,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::classical::{ClassicalTrack, EnergyBasis, Period, bare_title, normalize};
+use crate::classical::{
+    ClassicalTrack, EnergyBasis, Period, TitleParts, normalize, recording_title,
+};
 use crate::library::Origin;
 
 /// Whether a work holds every one of its movements.
@@ -178,6 +180,9 @@ pub fn group_works(tracks: &[ClassicalTrack]) -> Vec<Work> {
 /// same boundaries as album expansion. Repeated numerals alone can be sections
 /// of one movement (`III. Sequentia: No. 1 …`, `III. … No. 2 …`).
 fn split_recordings(mut group: Vec<&ClassicalTrack>) -> Vec<Vec<&ClassicalTrack>> {
+    if group.len() == 1 {
+        return vec![group];
+    }
     let positioned = group.iter().all(|t| t.track_number.is_some());
     if positioned {
         group.sort_by_key(|t| (t.disc_number.unwrap_or(1), t.track_number));
@@ -189,7 +194,8 @@ fn split_recordings(mut group: Vec<&ClassicalTrack>) -> Vec<Vec<&ClassicalTrack>
     let mut works: Vec<Vec<&ClassicalTrack>> = Vec::new();
     let mut order = RecordingOrder::default();
     for track in group {
-        let restart = order.push(track.movement.as_deref(), &track.track.title);
+        let (parts, section) = recording_title(&track.track.title);
+        let restart = order.push(parts, section);
         if restart || works.is_empty() {
             works.push(Vec::new());
         }
@@ -203,23 +209,67 @@ fn split_recordings(mut group: Vec<&ClassicalTrack>) -> Vec<Vec<&ClassicalTrack>
 #[derive(Default)]
 pub(crate) struct RecordingOrder {
     last: Option<u32>,
-    seen: HashSet<String>,
+    section: Section,
+    seen: HashSet<(String, String)>,
+}
+
+/// An opera can number its pieces afresh in successive acts or scenes.
+/// Compare only coordinates present in both titles.
+#[derive(Clone, Copy, Default)]
+struct Section {
+    act: Option<u32>,
+    scene: Option<u32>,
+}
+
+impl Section {
+    fn parse(label: &str) -> Self {
+        let mut section = Self::default();
+        let mut words = label.split_whitespace();
+        while let Some(word) = words.next() {
+            let number = match word {
+                "act" | "akt" | "acte" | "atto" => &mut section.act,
+                "scene" => &mut section.scene,
+                _ => continue,
+            };
+            *number = words
+                .next()
+                .and_then(|word| movement_number(&word.to_ascii_uppercase()));
+        }
+        section
+    }
+
+    fn change_to(self, next: Self) -> Option<std::cmp::Ordering> {
+        if self.act != next.act {
+            return self.act.zip(next.act).map(|(a, b)| a.cmp(&b));
+        }
+        self.scene.zip(next.scene).map(|(a, b)| a.cmp(&b))
+    }
 }
 
 impl RecordingOrder {
-    /// Observe one full movement title and report whether it starts a new take.
-    /// Distinct sections with the same numeral stay together; an exact repeated
-    /// movement or a strict numeral decrease starts another recording.
-    pub(crate) fn push(&mut self, movement: Option<&str>, title: &str) -> bool {
-        let label = normalize(movement.unwrap_or_else(|| bare_title(title)));
-        let number = movement.and_then(movement_number);
-        let restarts = matches!((self.last, number), (Some(prev), Some(now)) if now < prev)
-            || self.seen.contains(&label);
+    /// A later act may restart numbering. An earlier act, a numbering reset
+    /// within a section, or a repeated label in the same section starts a take.
+    pub(crate) fn push(&mut self, parts: TitleParts<'_>, section: &str) -> bool {
+        let label = (
+            normalize(section),
+            normalize(parts.movement.unwrap_or(parts.work)),
+        );
+        let section = Section::parse(&label.0);
+        let number = parts.movement.and_then(movement_number);
+        let change = self.section.change_to(section);
+        let restarts = match change {
+            Some(std::cmp::Ordering::Less) => false,
+            Some(std::cmp::Ordering::Greater) => true,
+            _ => matches!((self.last, number), (Some(prev), Some(now)) if now < prev),
+        } || self.seen.contains(&label);
         if restarts {
             self.seen.clear();
+        }
+        if restarts || change.is_some_and(|order| !order.is_eq()) {
             self.last = None;
         }
         self.seen.insert(label);
+        self.section = section;
         self.last = number.or(self.last);
         restarts
     }

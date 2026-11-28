@@ -340,6 +340,12 @@ pub struct TitleParts<'a> {
 /// every recording of it — shares one work string.
 #[must_use]
 pub fn split_title(title: &str) -> TitleParts<'_> {
+    recording_title(title).0
+}
+
+/// Keep the act/scene suffix alongside the work key. Numbering and labels
+/// may start over at each act within a single recording.
+pub(crate) fn recording_title(title: &str) -> (TitleParts<'_>, &str) {
     let rest = bare_title(title);
     let (work, movement) = match split_colon(rest) {
         Some((work, movement)) if !work.is_empty() && !movement.is_empty() => {
@@ -352,10 +358,14 @@ pub fn split_title(title: &str) -> TitleParts<'_> {
             _ => (rest, None),
         },
     };
-    TitleParts {
-        work: trim_act(work),
-        movement,
-    }
+    let name = trim_act(work);
+    (
+        TitleParts {
+            work: name,
+            movement,
+        },
+        &work[name.len()..],
+    )
 }
 
 /// Remove version notes and a recognized composer prefix without erasing
