@@ -155,11 +155,25 @@ the complete receipt before exiting nonzero for an incomplete preview; MCP
 retains structured results and sets `isError`. HTTP returns the receipt with
 status 200 once the groups have been resolved, including per-group failures.
 
-The phone and dashboard's **DJ across rooms** panel has **Preview current DJs**.
-It previews twelve works per group using saved directions and deadlines;
-unsaved direction edits in the form are not used. Each group shows its works,
-reasons and any failure. The preview neither takes a playback command lane nor
-creates a command-recovery requirement.
+In **DJ across rooms** on the phone or dashboard, **Preview current DJs** uses
+each group's saved direction. When you enter a new direction or choose
+**Return to programs**, **Preview proposed DJs** shows twelve works per group
+under that change. Both previews show reasons and any group failures.
+
+To try a timed change from the CLI, run
+`fsonos dj rehearse upstairs --across-rooms --mood calm --for 30m --hours 2`.
+The proposed session starts at the rehearsal's virtual start time. A work
+already selected plays whole across the deadline. The first selection at or
+after expiry uses the automatic program then in effect. Filters supplied
+without a pinned mood follow each program change during the session.
+`--as-session` previews a replacement with no deadline. On its own it previews
+clearing saved steering. Existing fixed mood/filter previews keep their
+original behavior when both new options are omitted.
+
+Single-group and room-set HTTP requests accept `as_session` and `for_secs`.
+MCP takes `as_session` and `for_minutes`. A duration implies a proposed
+session and requires a mood or filters, with the same bounds as a live start.
+The preview leaves the queue and saved session untouched.
 
 Planning reads a separate accepted library/preferences/feedback snapshot and
 retains each group's direction for the run. It sends no speaker requests and

@@ -15,6 +15,22 @@ for (const dashboard of [false, true]) test(`current room-set preview uses a rea
   assert.equal(h.control.state.pending, null);
 });
 
+for (const dashboard of [false, true]) test(`preview proposed steering and its expiry without changing a room (${dashboard ? 'dashboard' : 'phone'})`, async () => {
+  const h = fixture({ dashboard }); await h.open('steer');
+  h.control.editDirection('include_artists', 'Earth, Wind & Fire'); h.control.editDirection('minutes', '90');
+  assert.equal(await h.control.previewProposed(), true, h.control.state.message);
+  assert.deepEqual(h.calls.find(row => row.name === 'djTargetsRehearse').args.body, {
+    zone: target, works: 12, seed: 1, as_session: true, mood: 'focus',
+    constraints: { include_artists: ['Earth, Wind & Fire'] }, for_secs: 5400 });
+  assert.equal(h.control.state.rehearsal.proposed, true);
+  h.control.edit('action', 'clear');
+  assert.equal(h.control.state.rehearsal, null);
+  assert.equal(await h.control.previewProposed(), true, h.control.state.message);
+  assert.deepEqual(h.calls.filter(row => row.name === 'djTargetsRehearse').at(-1).args.body,
+    { zone: target, works: 12, seed: 1, as_session: true });
+  assert.equal(h.executions, 0); assert.equal(h.writes().length, 0); assert.equal(h.control.state.pending, null);
+});
+
 test('a partial preview retains successful groups and its failed group prefix', async () => {
   const h = fixture(); await h.open();
   h.custom = (name, args) => {

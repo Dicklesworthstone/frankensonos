@@ -148,19 +148,28 @@ const DjTargetsRemote = (() => {
     };
     const canReview = () => live() && !busy() && !state.recovery && available();
     const canPreview = () => live() && !busy() && !state.recovery && readable();
-    async function previewCurrent() {
+    async function preview(proposed) {
       if (!canPreview()) return false;
       retire(); const version = epoch, abort = new AbortController(); reader = abort; state.reading = true;
-      state.message = 'Planning the current DJ directions across these groups…'; publish();
+      state.message = proposed ? 'Planning the proposed DJ direction…' : 'Planning the current DJ directions across these groups…'; publish();
       try {
         const zone = state.input.trim();
         if (!zone || [...zone].length > 128 || /[\p{Cc}]/u.test(zone)) fail('Enter a room, saved alias, all@household, or everywhere.');
+        const body = { zone, works: 12, seed: 1 };
+        if (proposed) {
+          const command = request(state);
+          if (!command.clear && !command.constraints) fail('Choose a new direction or Return to programs to preview a change.');
+          body.as_session = true;
+          if (command.mood) body.mood = command.mood;
+          if (command.constraints) body.constraints = command.constraints;
+          if (command.for_secs) body.for_secs = command.for_secs;
+        }
         const valid = () => { validFor(version, abort); if (!readable()) fail('Reopen the current room set to preview its music.'); };
         const view = resolution(await call('djTargetsResolve', { query: { target: zone }, signal: abort.signal }), zone); valid();
-        const body = { zone, works: 12, seed: 1 };
         const result = await call('djTargetsRehearse', { body, signal: abort.signal }); valid();
-        state.rehearsal = rehearsalOf(result, view, body);
-        state.message = 'Preview uses each group’s saved direction and its deadlines. Unsaved direction edits above are not used. Nothing was played, queued or saved.';
+        state.rehearsal = Object.freeze({ ...rehearsalOf(result, view, body), proposed });
+        state.message = proposed ? 'Preview used the proposed session. No room or saved direction was changed.'
+          : 'Preview uses each group’s saved direction and its deadlines. Unsaved direction edits above are not used. Nothing was played, queued or saved.';
         return true;
       } catch (error) { if (version === epoch && live()) state.message = problem(error); return false; }
       finally { if (reader === abort) { reader = null; state.reading = false; publish(); } }
@@ -304,7 +313,7 @@ const DjTargetsRemote = (() => {
       try { if (P.playback(value, entry.group).signature === entry.playback.signature) return; } catch (_) { /* Invalidates below. */ }
       invalidate(value.zone, 'Playback changed in an affected group. Review its current source and DJ again.');
     }
-    return { state, busy, canReview, canConfirm, canPreview, previewCurrent, edit, editDirection, refresh, review, confirm, observeResult, invalidate, observePlayback,
+    return { state, busy, canReview, canConfirm, canPreview, previewCurrent: () => preview(false), previewProposed: () => preview(true), edit, editDirection, refresh, review, confirm, observeResult, invalidate, observePlayback,
       open(target = '') { if (disposed) return false; state.open = true; if (!state.input && target) state.input = target; publish(); return true; },
       close() { state.open = false; retire(); publish(); },
       cancel() { if (!state.writing) { retire(); state.message = ''; publish(); } },

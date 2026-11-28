@@ -34,6 +34,7 @@ const DjTargetsPanel = (() => {
     const refresh = button('Refresh rooms and moods', () => { void control.refresh(); });
     const review = el('button', { type: 'submit', text: 'Review affected groups' });
     const previewCurrent = button('Preview current DJs', () => { void control.previewCurrent(); });
+    const previewProposed = button('Preview proposed DJs', () => { void control.previewProposed(); });
     const direction = D.editor({ draft: D.draft(), el, idPrefix: `${id}-filters`, open: false,
       change: (key, value) => control.editDirection(key, value),
       note: 'Use one entry per line. A new duration begins when this command saves the direction; leave it blank to keep the direction until cleared. Existing group deadlines are replaced. Use the single-group editor to preserve one group’s deadline.' });
@@ -44,7 +45,7 @@ const DjTargetsPanel = (() => {
       field('Known targets (suggestions only)', suggestions), field('DJ target', input), refresh,
       field('Action', action), modeField, directionFields,
       el('p', { class: 'dj-targets-help', text: 'Read every affected group before confirming. Names are qualified by household, and the daemon binds the command to the reviewed player identities.' }), review,
-      previewCurrent, el('p', { text: 'Preview current DJs plans 12 works per group using its saved direction and deadlines. Unsaved direction edits above are not used.' }));
+      previewCurrent, previewProposed, el('p', { text: 'Preview current DJs plans 12 works per group using its saved direction and deadlines. Unsaved direction edits above are not used.' }));
     const rehearsal = el('section', { class: 'dj-targets-rehearsal', hidden: true, 'aria-label': 'Music preview across rooms' });
     const preview = el('section', { class: 'dj-targets-review', tabindex: -1, hidden: true, 'aria-label': 'Review DJ command' });
     const result = el('section', { class: 'dj-targets-result', role: 'status', 'aria-live': 'polite', hidden: true });
@@ -99,12 +100,16 @@ const DjTargetsPanel = (() => {
       refresh.disabled = state.reading || state.writing;
       review.disabled = !control.canReview() || !state.input.trim();
       previewCurrent.disabled = !control.canPreview() || !state.input.trim();
+      previewProposed.hidden = !directed && state.action !== 'clear';
+      previewProposed.disabled = previewProposed.hidden || previewCurrent.disabled;
       message.textContent = state.message;
       if (shownRehearsal !== state.rehearsal) {
         shownRehearsal = state.rehearsal; rehearsal.replaceChildren(); rehearsal.hidden = !shownRehearsal;
         if (shownRehearsal) {
           rehearsal.append(el('h3', { text: `${shownRehearsal.complete ? 'Music preview' : 'Incomplete music preview'} · ${shownRehearsal.target}` }),
-            el('p', { text: 'These hypothetical picks share repeat avoidance across groups. Each uses its saved direction; music already queued is counted as heard. Live choices can differ.' }));
+            el('p', { text: shownRehearsal.proposed
+              ? 'Proposed session from the start of this preview. Any expiry returns each group to its automatic program.'
+              : 'These hypothetical picks share repeat avoidance across groups. Each uses its saved direction; music already queued is counted as heard. Live choices can differ.' }));
           for (const entry of shownRehearsal.entries) {
             const card = el('article', { class: 'dj-targets-group' }, el('h4', { text: entry.group.target }),
               el('p', { text: `Rooms: ${entry.group.members.map(room => room.room).join(' + ')}` }));
