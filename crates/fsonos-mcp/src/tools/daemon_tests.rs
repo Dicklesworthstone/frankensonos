@@ -137,6 +137,74 @@ fn archive_pages_keep_64_bit_cursors_and_read_only_the_selected_daemon() {
 }
 
 #[test]
+fn archive_search_forwards_literal_text_and_keeps_the_full_cursor() {
+    let page = json!({"items": [{"source_uri": "fixture:matching", "played_at": 20}], "next_before": "9007199254740993"});
+    let (backend, reply) = fixture(Some(Ok(page.clone())));
+    let result = backend
+        .search_listening_history_page(
+            Some("Room / &@S2"),
+            Some("  Björk & 100%_ /+  "),
+            Some("9007199254740995"),
+            1,
+        )
+        .unwrap();
+    assert_eq!(result.structured_content, Some(page.clone()));
+    assert_eq!(serde_json::from_str::<Value>(&text(&result)).unwrap(), page);
+    assert_eq!(
+        *reply.calls.lock().unwrap(),
+        [json!([
+            "GET",
+            "/history/page?limit=1&zone=Room%20%2F%20%26%40S2&before=9007199254740995&query=Bj%C3%B6rk%20%26%20100%25_%20%2F%2B",
+            null
+        ])]
+    );
+}
+
+#[test]
+fn archive_search_validates_before_forwarding_and_does_not_hide_daemon_failures() {
+    let empty = json!({"items": [], "next_before": null});
+    let (backend, reply) = fixture(Some(Ok(empty.clone())));
+    for query in [
+        "x".repeat(201),
+        "é".repeat(201),
+        "two\nlines".into(),
+        "with\ttab".into(),
+    ] {
+        assert!(
+            backend
+                .search_listening_history_page(None, Some(&query), None, 20)
+                .is_err()
+        );
+    }
+    assert!(reply.calls.lock().unwrap().is_empty());
+    let query = "é".repeat(200);
+    assert!(
+        backend
+            .search_listening_history_page(None, Some(&query), None, 20)
+            .is_ok()
+    );
+    let cleared = backend
+        .search_listening_history_page(None, Some(" \n\t "), None, 20)
+        .unwrap();
+    assert_eq!(cleared.structured_content, Some(empty));
+    assert_eq!(
+        reply.calls.lock().unwrap()[1],
+        json!(["GET", "/history/page?limit=20", null])
+    );
+
+    let (backend, reply) = fixture(Some(Err(Failure::new(
+        ErrorCode::NotReady,
+        "selected daemon unavailable",
+    ))));
+    assert!(
+        backend
+            .search_listening_history_page(Some("Room@S2"), Some("artist"), None, 20)
+            .is_err()
+    );
+    assert_eq!(reply.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn ordinary_controls_forward_exact_requests_and_preserve_cap_notes() {
     let answer = json!({"done":"daemon acted", "changed":true,
         "notes":[{"code":"VOLUME_CLAMPED", "detail":"Room lowered first"}]});

@@ -1,7 +1,7 @@
 // Recorded listening is separate from the action log and from current playback.
 'use strict';
 const ListeningHistoryRemote = (() => {
-  const routes = { listeningHistory: ['GET', '/history/page'] };
+  const routes = { listeningHistory: ['GET', '/history/page'], listeningGroups: ['GET', '/zones'] };
   const limits = Object.freeze([20, 100, 500]);
   const text = (v, max = 65536) => typeof v === 'string' && v.length <= max;
   const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -33,10 +33,22 @@ const ListeningHistoryRemote = (() => {
     return { rows, next };
   }
 
-  function visible(rows, query, room = '') {
-    const needle = String(query).trim().toLocaleLowerCase();
-    return rows.filter((row) => (!room || row.room === room) && (!needle
-      || [row.title, row.artist, row.room, row.source_uri].some((s) => s?.toLocaleLowerCase().includes(needle))));
+  function groupsOf(value) {
+    if (!Array.isArray(value)) throw new Error('The current group list is unreadable. Search all recorded groups or refresh groups.');
+    const seen = new Set();
+    return Object.freeze(value.map((group) => {
+      if (!object(group) || !text(group.household, 2048) || !group.household.trim()
+          || !text(group.coordinator_room, 2048) || !group.coordinator_room.trim()
+          || !Array.isArray(group.members) || !group.members.length
+          || !group.members.every(member => text(member, 2048) && member.trim())
+          || !group.members.includes(group.coordinator_room)) {
+        throw new Error('The current group list is incomplete. Search all recorded groups or refresh groups.');
+      }
+      const target = `${group.coordinator_room}@${group.household}`;
+      if (seen.has(target)) throw new Error('The current group list is ambiguous. Refresh groups.');
+      seen.add(target);
+      return Object.freeze({ target, label: `${group.members.join(' + ')} (${group.household})` });
+    }));
   }
 
   function replayOf(row, parseSource) {
@@ -50,8 +62,10 @@ const ListeningHistoryRemote = (() => {
 
   function model({ call, changed = () => {}, now = Date.now }) {
     let epoch = 0, disposed = false, active = null;
+    let groupEpoch = 0, activeGroups = null;
     const state = { open: false, loading: false, loaded: false, stale: false, rows: Object.freeze([]),
-      limit: 20, query: '', room: '', before: null, next: null, observedAt: null, error: '' };
+      limit: 20, query: '', room: '', observedQuery: '', observedRoom: '', before: null, next: null,
+      observedAt: null, error: '', groups: Object.freeze([]), groupsLoading: false, groupsError: '' };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* View only. */ } } };
     const current = (v) => !disposed && state.open && epoch === v;
     function invalidate() { ++epoch; active?.abort(); active = null; state.loading = false; }
@@ -59,14 +73,23 @@ const ListeningHistoryRemote = (() => {
     async function read(before) {
       if (disposed) return false;
       invalidate(); state.open = true;
-      const version = epoch, limit = state.limit, controller = new AbortController();
+      if ([...state.query.trim()].length > 200) {
+        state.stale = state.loaded;
+        state.error = 'Use at most 200 characters to search recorded listening.'; publish(); return false;
+      }
+      const version = epoch, limit = state.limit, filter = state.query.trim(), room = state.room,
+        controller = new AbortController();
       active = controller;
       state.loading = true; state.stale = state.loaded; state.error = ''; publish();
       try {
+        if (!current(version)) return false;
         const query = before === null ? { limit } : { limit, before };
+        if (filter) query.query = filter;
+        if (room) query.zone = room;
         const { rows, next } = pageOf(await call('listeningHistory', { query, signal: controller.signal }), limit, before);
         if (!current(version)) return false;
         state.before = before; state.next = next; state.rows = rows; state.loaded = true; state.stale = false; state.observedAt = now();
+        state.observedQuery = filter; state.observedRoom = room;
         return true;
       } catch (error) {
         if (current(version)) state.error = message(error);
@@ -77,8 +100,27 @@ const ListeningHistoryRemote = (() => {
     }
     function refresh() { return read(null); }
     async function older() {
-      if (disposed || !state.open || state.loading || !state.loaded || state.next === null) return false;
+      if (disposed || !state.open || state.loading || !state.loaded || state.stale || state.next === null) return false;
       return read(state.next);
+    }
+    async function refreshGroups() {
+      if (disposed || !state.open) return false;
+      const version = ++groupEpoch, controller = new AbortController();
+      activeGroups?.abort(); activeGroups = controller;
+      const currentGroups = () => !disposed && state.open && groupEpoch === version;
+      state.groupsLoading = true; state.groupsError = ''; publish();
+      try {
+        if (!currentGroups()) return false;
+        const groups = groupsOf(await call('listeningGroups', { signal: controller.signal }));
+        if (!currentGroups()) return false;
+        state.groups = groups;
+        return true;
+      } catch (error) {
+        if (currentGroups()) state.groupsError = `${message(error)} Search all recorded groups to include offline players.`;
+        return false;
+      } finally {
+        if (currentGroups()) { activeGroups = null; state.groupsLoading = false; publish(); }
+      }
     }
     function window(limit) {
       if (disposed || !limits.includes(limit)) return false;
@@ -86,61 +128,71 @@ const ListeningHistoryRemote = (() => {
       state.before = state.next = null; state.stale = false; state.observedAt = null; state.error = ''; publish(); return true;
     }
     function search(query, room = state.room) {
-      if (disposed || !text(query, 2048) || !text(room)) return false;
-      state.query = query; state.room = room; publish(); return true;
+      if (disposed || !text(query, 2048) || !text(room, 4096)) return false;
+      if (query !== state.query || room !== state.room) {
+        invalidate(); state.stale = state.loaded; state.error = '';
+      }
+      state.query = query; state.room = room;
+      const valid = [...query.trim()].length <= 200;
+      if (!valid) state.error = 'Use at most 200 characters to search recorded listening.';
+      publish(); return valid;
     }
     function close() {
       if (disposed) return;
+      ++groupEpoch; activeGroups?.abort(); activeGroups = null; state.groupsLoading = false;
       invalidate(); state.open = false; state.stale = state.loaded; publish();
     }
     function dispose() { close(); disposed = true; }
     function pick(row) {
       return !disposed && state.open && state.loaded && !state.loading && !state.stale
-        && visible(state.rows, state.query, state.room).includes(row) ? row : null;
+        && state.rows.includes(row) ? row : null;
     }
-    return { state, refresh, older, window, search, close, dispose, pick };
+    return { state, refresh, refreshGroups, older, window, search, close, dispose, pick };
   }
 
   function panel({ call, el, source = null, onreplay = null, document: doc = document }) {
-    const search = el('input', { type: 'search', maxlength: 2048, 'aria-label': 'Find in loaded listening history',
-      placeholder: 'Title, artist, room or source' });
-    const room = el('select', { 'aria-label': 'Recorded room label' });
-    const limit = el('select', { 'aria-label': 'Number of recent plays' },
+    const search = el('input', { type: 'search', maxlength: 400, 'aria-label': 'Search recorded listening',
+      placeholder: 'Title, artist or source · up to 200 characters' });
+    const room = el('select', { 'aria-label': 'History recorded under current group' });
+    const groupsRefresh = el('button', { type: 'button', text: 'Refresh groups' });
+    const groupsStatus = el('p', { class: 'by', role: 'status' });
+    const limit = el('select', { 'aria-label': 'Recorded plays per page' },
       ...limits.map((n) => el('option', { value: n, text: `${n} plays` })));
-    const refresh = el('button', { type: 'button', text: 'Refresh listening history' });
+    const refresh = el('button', { type: 'button', text: 'Search listening history' });
     const older = el('button', { type: 'button', text: 'Older plays' });
     const status = el('p', { role: 'status', 'aria-live': 'polite' });
     const error = el('p', { role: 'alert' });
     const list = el('ol', { class: 'listening-history-list', 'aria-label': 'Recorded listening' });
     const body = el('div', { class: 'listening-history-body' },
-      el('p', { text: 'Find music the daemon recorded, separately from the action log. This recent window is not your complete listening history. Repeated plays remain separate.' }),
-      el('div', { class: 'row' }, el('label', {}, 'Page size ', limit), refresh, older),
-      el('div', { class: 'row' }, el('label', {}, 'Find in loaded plays ', search), el('label', {}, 'Recorded room label ', room)),
-      el('p', { class: 'by', text: 'Times use this browser’s local time. A recorded room label does not identify its household or today’s group. It never chooses a playback destination.' }),
+      el('p', { text: 'Search all listening retained by the daemon, separately from the action log. Titles, artists and source links match literal text without case sensitivity. Older plays continues through matching records; repeated listens remain separate.' }),
+      el('div', { class: 'row' }, el('label', {}, 'Find recorded music ', search), refresh),
+      el('div', { class: 'row' }, el('label', {}, 'Recorded under current group ', room), groupsRefresh), groupsStatus,
+      el('div', { class: 'row' }, el('label', {}, 'Page size ', limit), older),
+      el('p', { class: 'by', text: 'A group filter finds records under its current coordinator. All recorded groups includes offline players and older group arrangements. Times use this browser’s local time. This filter never chooses a playback destination.' }),
       el('p', { class: 'by', text: 'Replay uses only the recorded source: a track is not automatically expanded into its album or whole work. Choose Play now, Queue next or Queue at end in the source editor, then review the current destination. Old streams may no longer be reachable.' }),
       status, error, list);
-    const details = el('details', { class: 'listening-history' }, el('summary', { text: 'Recently played · find music again' }), body);
+    const details = el('details', { class: 'listening-history' }, el('summary', { text: 'Listening history · find music again' }), body);
     // The studio already categorizes music-library tools into Music & DJ.
     const node = el('section', { class: 'scenes', 'aria-label': 'Music library listening history' }, details);
-    let control, rows = null;
+    let control;
     function render(state) {
       body.setAttribute('aria-busy', String(state.loading));
       limit.value = String(state.limit); refresh.disabled = state.loading;
-      older.disabled = state.loading || state.next === null;
-      refresh.textContent = state.before === null ? 'Refresh listening history' : 'Back to newest plays';
-      if (rows !== state.rows) {
-        rows = state.rows;
-        const labels = [...new Set(rows.map((r) => r.room).filter(Boolean))];
-        if (state.room && !labels.includes(state.room)) labels.push(state.room);
-        room.replaceChildren(el('option', { value: '', text: 'All recorded labels' }),
-          ...labels.map((label) => el('option', { value: label, text: label })));
-      }
+      older.disabled = state.loading || state.stale || state.next === null;
+      refresh.textContent = state.before === null || state.stale ? 'Search listening history' : 'Back to newest matches';
+      room.replaceChildren(el('option', { value: '', text: 'All recorded groups' }),
+        ...state.groups.map(group => el('option', { value: group.target, text: group.label })),
+        ...(state.room && !state.groups.some(group => group.target === state.room)
+          ? [el('option', { value: state.room, text: `${state.room} · not in current group list` })] : []));
+      groupsRefresh.disabled = state.groupsLoading;
+      groupsStatus.textContent = state.groupsError || (state.groupsLoading ? 'Reading current groups…' : '');
       room.value = state.room; error.textContent = state.error;
-      const shown = visible(state.rows, state.query, state.room);
+      const scope = state.observedRoom || 'all recorded groups';
+      const filter = state.observedQuery ? `matching “${state.observedQuery}”` : 'with no text filter';
       status.textContent = state.loading ? 'Reading recorded listening…' : !state.loaded ? 'Open or refresh to read recorded listening.'
-        : `${state.stale ? 'Stale snapshot' : 'Observed'} ${new Date(state.observedAt).toLocaleString()}. ${shown.length} shown of ${state.rows.length} on this ${state.before === null ? 'newest' : 'older'} page.`;
+        : `${state.stale ? 'Previous snapshot' : 'Observed'} ${new Date(state.observedAt).toLocaleString()}. ${state.rows.length} records from ${scope}, ${filter}, on this ${state.before === null ? 'newest' : 'older'} page.${state.stale ? ' Search again to apply the current filters and choose music.' : ''}`;
       list.replaceChildren();
-      for (const row of shown) {
+      for (const row of state.rows) {
         const when = new Date(row.played_at * 1000);
         const entry = el('li', {}, el('strong', { text: row.title || '(Title unavailable)' }),
           el('p', { class: 'by', text: [row.artist, row.room || 'Room no longer identified'].filter(Boolean).join(' · ')}),
@@ -159,19 +211,24 @@ const ListeningHistoryRemote = (() => {
         }
         list.append(entry);
       }
-      if (state.loaded && !shown.length) list.append(el('li', { text: state.rows.length
-        ? 'No plays on this page match the filters.'
+      if (state.loaded && !state.rows.length) list.append(el('li', { text: state.observedQuery || state.observedRoom
+        ? 'No matching recorded plays returned. Broaden the search or choose all recorded groups.'
         : 'No recorded plays returned. Playback that was not recorded will not appear here.' }));
     }
     control = model({ call, changed: render });
     search.addEventListener('input', () => control.search(search.value));
-    room.addEventListener('change', () => control.search(search.value, room.value));
-    limit.addEventListener('change', () => { if (control.window(Number(limit.value))) void control.refresh(); });
-    refresh.addEventListener('click', () => { void control.refresh(); });
+    const submit = () => { if (control.search(search.value, room.value)) void control.refresh(); };
+    search.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit(); }
+    });
+    room.addEventListener('change', submit);
+    groupsRefresh.addEventListener('click', () => { void control.refreshGroups(); });
+    limit.addEventListener('change', () => { if (control.window(Number(limit.value))) submit(); });
+    refresh.addEventListener('click', submit);
     older.addEventListener('click', () => { void control.older(); });
     details.addEventListener('toggle', (event) => {
       if (event.target !== details) return;
-      if (details.open && !doc.hidden) void control.refresh(); else control.close();
+      if (details.open && !doc.hidden) { submit(); void control.refreshGroups(); } else control.close();
     });
     function suspend() { details.open = false; control.close(); }
     const closeWhenHidden = () => { if (doc.hidden) suspend(); };
@@ -192,10 +249,10 @@ const ListeningHistoryRemote = (() => {
       return node;
     }
     return panel({ document: doc, el: element, source, onreplay: replay,
-      call: (_, { query, signal }) => call('/history/page?' + new URLSearchParams(query), undefined, { signal }),
+      call: (name, { query, signal }) => call(routes[name][1] + (query ? '?' + new URLSearchParams(query) : ''), undefined, { signal }),
     });
   }
-  return { routes, limits, playsOf, visible, replayOf, model, panel, dashboard };
+  return { routes, limits, playsOf, groupsOf, replayOf, model, panel, dashboard };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ListeningHistoryRemote;
 else if (typeof ROUTES !== 'undefined') {

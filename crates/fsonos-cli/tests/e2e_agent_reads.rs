@@ -120,6 +120,20 @@ fn an_agent_reads_the_house_searches_and_plays() {
         &json!({ "zone": "Living Room", "limit": 1 }),
     );
     let document: Value = serde_json::from_str(&text(&page)).unwrap();
+    let query = document["items"][0]["source_uri"]
+        .as_str()
+        .unwrap()
+        .to_ascii_uppercase();
+    let searched = call(
+        &mut mcp,
+        "listening_history_page",
+        &json!({ "zone": "Living Room", "query": query, "limit": 1 }),
+    );
+    let searched: Value = serde_json::from_str(&text(&searched)).unwrap();
+    assert_eq!(
+        searched["items"], document["items"],
+        "archive source search ignores case"
+    );
     drop(mcp);
     let cli = s.cli(
         "history-page",
@@ -145,6 +159,25 @@ fn an_agent_reads_the_house_searches_and_plays() {
                 .is_some_and(|items| items.len() == 1)
             && direct.get("next_before").is_some(),
         format!("{direct}; {page}"),
+    );
+    let cli_search = s.cli(
+        "history-search",
+        &[
+            "--direct",
+            "--json",
+            "history",
+            "Living Room",
+            "--query",
+            &query,
+            "--limit",
+            "1",
+        ],
+    );
+    assert!(cli_search.ok(), "{cli_search:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&cli_search.stdout).unwrap(),
+        searched,
+        "--query alone selects the archive page shape in direct mode"
     );
     let terminal = s.cli(
         "history-end",
@@ -192,6 +225,40 @@ fn an_agent_reads_the_house_searches_and_plays() {
     assert_eq!(
         serde_json::from_str::<Value>(&remote.stdout).unwrap(),
         direct
+    );
+    let remote_search = s.cli(
+        "remote-history-search",
+        &[
+            "--daemon",
+            "--json",
+            "history",
+            "Living Room",
+            "--query",
+            &query,
+            "--limit",
+            "1",
+        ],
+    );
+    assert!(remote_search.ok(), "{remote_search:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&remote_search.stdout).unwrap(),
+        searched,
+        "selected-daemon search agrees with standalone MCP and direct CLI"
+    );
+    let unmatched = s.cli(
+        "remote-history-unmatched",
+        &[
+            "--daemon",
+            "--json",
+            "history",
+            "--query",
+            "no such recorded source",
+        ],
+    );
+    assert!(unmatched.ok(), "{unmatched:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&unmatched.stdout).unwrap(),
+        json!({"items": [], "next_before": null})
     );
     assert_eq!(daemon.interrupt(Duration::from_secs(10)), Some(0));
     s.finish();

@@ -14,7 +14,7 @@ const fixture = (call = async () => [play()]) => {
 
 test('lazy read-only model uses the public history route and an explicit bounded window', async () => {
   const { m, calls } = fixture();
-  assert.deepEqual(history.routes, { listeningHistory: ['GET', '/history/page'] });
+  assert.deepEqual(history.routes, { listeningHistory: ['GET', '/history/page'], listeningGroups: ['GET', '/zones'] });
   assert.equal(calls.length, 0);
   assert.equal(await m.refresh(), true);
   assert.equal(calls[0][0], 'listeningHistory');
@@ -50,13 +50,15 @@ test('malformed and oversized snapshots fail as a whole', () => {
   assert.throws(() => history.playsOf([], 1000));
 });
 
-test('literal title artist source and room filtering is local and does not collapse households', () => {
-  const rows = history.playsOf([play(), play({ room: 'Hall', title: 'Björk / 夜' }), play({ room: null })], 20);
-  assert.equal(history.visible(rows, 'wind & fire').length, 3);
-  assert.equal(history.visible(rows, '夜', 'Hall').length, 1);
-  assert.equal(history.visible(rows, '0000000001').length, 3);
-  assert.equal(history.visible(rows, '', 'Study').length, 1);
-  assert.equal(history.visible(rows, 'no such title').length, 0);
+test('current groups retain household-qualified targets independently of recorded room labels', () => {
+  const choices = history.groupsOf(groups());
+  assert.deepEqual(choices, [
+    { target: 'Study@S1', label: 'Study + Hall (S1)' },
+    { target: 'Study@S2', label: 'Study (S2)' },
+  ]);
+  assert.ok(Object.isFrozen(choices)); assert.ok(Object.isFrozen(choices[0]));
+  for (const value of [null, {}, [null], [{ household: 'S1', coordinator_room: 'Study', members: [] }],
+    [groups()[0], groups()[0]], [{ ...groups()[0], members: ['Other'] }]]) assert.throws(() => history.groupsOf(value));
 });
 
 test('window changes discard older results, including a late reply ignoring abort', async () => {
@@ -328,15 +330,16 @@ test('older pages preserve exact occurrence ordering, text cursors, filters and 
   const before = '9007199254740995', calls = [];
   const m = history.model({ call: async (_, { query }) => {
     calls.push(query);
-    return query.before ? { items: [play({ title: 'Older', played_at: 300 })], next_before: null }
-      : { items: Array.from({ length: 20 }, () => play({ title: 'Newer', played_at: 100 })), next_before: before };
+    return query.before ? { items: [play({ title: 'Older match', played_at: 300 })], next_before: null }
+      : { items: Array.from({ length: 20 }, () => play({ title: 'Newest match', played_at: 100 })), next_before: before };
   } });
-  await m.refresh(); const previous = m.state.rows[0]; m.search('Older');
-  assert.equal(await m.older(), true); assert.deepEqual(calls[1], { limit: 20, before });
-  assert.equal(m.state.query, 'Older'); assert.equal(m.pick(previous), null);
-  assert.equal(m.pick(m.state.rows[0])?.title, 'Older');
+  m.search('  match  ', 'Study@S2'); await m.refresh(); const previous = m.state.rows[0];
+  assert.deepEqual(calls[0], { limit: 20, query: 'match', zone: 'Study@S2' });
+  assert.equal(await m.older(), true); assert.deepEqual(calls[1], { limit: 20, before, query: 'match', zone: 'Study@S2' });
+  assert.equal(m.state.query, '  match  '); assert.equal(m.pick(previous), null);
+  assert.equal(m.pick(m.state.rows[0])?.title, 'Older match');
   assert.equal(await m.older(), false); assert.equal(calls.length, 2);
-  await m.refresh(); assert.deepEqual(calls[2], { limit: 20 }); assert.equal(m.state.before, null);
+  await m.refresh(); assert.deepEqual(calls[2], { limit: 20, query: 'match', zone: 'Study@S2' }); assert.equal(m.state.before, null);
 });
 
 test('a late continuation cannot replace a refreshed first page', async () => {
@@ -355,4 +358,172 @@ test('malformed, increasing and repeated page cursors cannot perpetuate a scan',
     assert.equal(await m.older(), false); assert.equal(m.state.rows, previous); assert.equal(m.state.stale, true);
     assert.equal(m.pick(previous[0]), null);
   }
+});
+
+test('literal archive search reaches an older match beyond the initial 500 records over HTTP', async t => {
+  const needle = 'Étude %_ & 夜', calls = [];
+  const archive = Array.from({ length: 900 }, (_, i) => play({ title: i === 850 ? needle : `Other recording ${i}` }));
+  const server = http.createServer((req, res) => {
+    calls.push([req.method, req.url]);
+    const q = new URL(req.url, 'http://fixture.invalid').searchParams;
+    const matching = archive.filter(row => !q.get('query') || row.title.toLowerCase().includes(q.get('query').toLowerCase()));
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ items: matching.slice(0, Number(q.get('limit'))), next_before: matching.length > 20 ? '881' : null }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const m = history.model({ call: async (name, { query, signal }) => {
+    const [method, route] = history.routes[name];
+    return (await fetch(`http://127.0.0.1:${server.address().port}${route}?${new URLSearchParams(query)}`, { method, signal })).json();
+  } });
+  await m.refresh(); assert.ok(m.state.rows.every(row => row.title !== needle));
+  const initial = m.state.rows;
+  assert.equal(m.search('  ' + needle + '  '), true);
+  assert.equal(m.pick(initial[0]), null); assert.equal(await m.older(), false);
+  assert.equal(calls.length, 1, 'typing does not scan or send a command');
+  assert.equal(await m.refresh(), true);
+  assert.equal(m.state.rows.length, 1); assert.equal(m.pick(m.state.rows[0]).title, needle);
+  const sent = new URL(calls[1][1], 'http://fixture.invalid');
+  assert.equal(sent.searchParams.get('query'), needle); assert.equal(sent.searchParams.has('before'), false);
+  assert.equal(calls.length, 2); assert.ok(calls.every(([method]) => method === 'GET'));
+});
+
+for (const change of ['query', 'group']) test(`${change} edits retire prior continuation, replay and late replies`, async () => {
+  const gate = delayed(), calls = [];
+  const m = history.model({ call: async (_, args) => {
+    calls.push(args);
+    if (args.query.before) return gate.promise;
+    return { items: Array(20).fill(play({ title: args.query.query || 'Initial' })), next_before: '100' };
+  } });
+  m.search('First', 'Study@S1'); await m.refresh(); const first = m.state.rows[0];
+  const continuation = m.older();
+  m.search(change === 'query' ? 'Second' : 'First', change === 'group' ? 'Study@S2' : 'Study@S1');
+  assert.equal(calls[1].signal.aborted, true); assert.equal(m.pick(first), null);
+  assert.equal(await m.older(), false); assert.equal(calls.length, 2);
+  assert.equal(await m.refresh(), true);
+  assert.deepEqual(calls[2].query, { limit: 20, query: change === 'query' ? 'Second' : 'First', zone: change === 'group' ? 'Study@S2' : 'Study@S1' });
+  gate.resolve({ items: [play({ title: 'Obsolete continuation' })], next_before: null });
+  assert.equal(await continuation, false);
+  assert.equal(m.state.rows[0].title, change === 'query' ? 'Second' : 'First');
+  assert.equal(m.state.observedRoom, change === 'group' ? 'Study@S2' : 'Study@S1');
+});
+
+test('a failed new search retains the observed scope and draft without enabling stale replay', async () => {
+  const calls = []; let fail = false;
+  const m = history.model({ call: async (_, { query }) => {
+    calls.push(query); if (fail) throw new Error('daemon unavailable');
+    return { items: [play({ title: query.query })], next_before: null };
+  } });
+  m.search('Before', 'Study@S1'); await m.refresh(); const previous = m.state.rows;
+  m.search('After', 'Study@S2'); fail = true; assert.equal(await m.refresh(), false);
+  assert.equal(m.state.rows, previous); assert.equal(m.state.query, 'After'); assert.equal(m.state.room, 'Study@S2');
+  assert.equal(m.state.observedQuery, 'Before'); assert.equal(m.state.observedRoom, 'Study@S1');
+  assert.equal(m.pick(previous[0]), null); assert.equal(await m.older(), false);
+  fail = false; assert.equal(await m.refresh(), true);
+  assert.equal(m.state.observedQuery, 'After'); assert.equal(m.state.observedRoom, 'Study@S2');
+  assert.equal(m.pick(m.state.rows[0]).title, 'After');
+  m.search('', ''); await m.refresh(); assert.deepEqual(calls.at(-1), { limit: 20 });
+});
+
+test('archive filters respect the 200 Unicode-character limit and never guess a room from a row', async () => {
+  const { m, calls } = fixture(); await m.refresh();
+  assert.equal(m.search('😀'.repeat(200), 'Study@S2'), true); await m.refresh();
+  assert.deepEqual(calls.at(-1)[1].query, { limit: 20, query: '😀'.repeat(200), zone: 'Study@S2' });
+  const count = calls.length;
+  assert.equal(m.search('😀'.repeat(201), 'Study@S1'), false); assert.match(m.state.error, /200/);
+  assert.equal(m.state.query, '😀'.repeat(201)); assert.equal(m.state.room, 'Study@S1');
+  assert.equal(await m.refresh(), false, 'an invalid retained draft cannot submit the previous query');
+  assert.equal(m.pick(m.state.rows[0]), null); assert.equal(calls.length, count);
+  m.search('  ', ''); await m.refresh(); assert.deepEqual(calls.at(-1)[1].query, { limit: 20 });
+});
+
+test('offline group reads leave archive search available and preserve an explicit selected scope', async () => {
+  let offline = false;
+  const m = history.model({ call: async name => {
+    if (name === 'listeningGroups') { if (offline) throw new Error('no live inventory'); return groups(); }
+    return { items: [play({ room: null })], next_before: null };
+  } });
+  assert.equal(await m.refreshGroups(), false, 'closed views are lazy');
+  await m.refresh(); assert.equal(await m.refreshGroups(), true);
+  m.search('old music', 'Study@S2'); await m.refresh(); offline = true;
+  assert.equal(await m.refreshGroups(), false); assert.equal(m.state.room, 'Study@S2');
+  assert.match(m.state.groupsError, /offline players/); assert.equal(m.state.observedRoom, 'Study@S2');
+  m.search('old music', ''); assert.equal(await m.refresh(), true);
+  assert.equal(m.pick(m.state.rows[0]).room, null); assert.equal(m.state.observedRoom, '');
+});
+
+for (const end of ['close', 'dispose']) test(`${end} fences group-list reads independently of archive reads`, async () => {
+  const gate = delayed(), calls = [];
+  const m = history.model({ call: async (name, args) => {
+    calls.push([name, args]);
+    return name === 'listeningGroups' ? gate.promise : { items: [], next_before: null };
+  } });
+  await m.refresh(); const pending = m.refreshGroups(); m[end]();
+  assert.equal(calls.at(-1)[1].signal.aborted, true);
+  gate.resolve(groups()); assert.equal(await pending, false);
+  assert.deepEqual(m.state.groups, []); assert.equal(m.state.groupsLoading, false);
+});
+
+function historyDocument() {
+  const nodes = [];
+  class Element {
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attributes = new Map();
+      this.events = new Map(); this.value = ''; this.open = false; this._text = ''; nodes.push(this); }
+    set textContent(value) { this._text = String(value); this.children = []; }
+    get textContent() { return this._text + this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this._text = ''; this.children = [...children]; }
+    setAttribute(key, value) { this.attributes.set(key, String(value)); if (key === 'disabled') this.disabled = true; }
+    getAttribute(key) { return this.attributes.get(key) ?? null; }
+    addEventListener(key, fn) { const list = this.events.get(key) || []; list.push(fn); this.events.set(key, list); }
+    fire(key, extra = {}) { for (const fn of this.events.get(key) || []) fn({ target: this, preventDefault() {}, ...extra }); }
+    click() { if (!this.disabled) this.fire('click'); }
+  }
+  const doc = { hidden: false, createElement: tag => new Element(tag), addEventListener() {}, removeEventListener() {} };
+  const el = (tag, attrs = {}, ...children) => {
+    const node = doc.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value === false) continue;
+      if (key === 'text') node.textContent = value;
+      else if (key === 'onclick') node.addEventListener('click', value);
+      else node.setAttribute(key, value === true ? '' : value);
+    }
+    node.append(...children); return node;
+  };
+  return { doc, el, nodes,
+    labeled: name => nodes.find(node => node.getAttribute('aria-label') === name),
+    button: name => nodes.find(node => node.tagName === 'BUTTON' && node.textContent === name),
+    details: () => nodes.find(node => node.tagName === 'DETAILS' && node.getAttribute('class') === 'listening-history') };
+}
+
+for (const surface of ['phone', 'dashboard']) test(`${surface} archive controls submit filters to the daemon and retain offline scope`, async () => {
+  const ui = historyDocument(), calls = []; let liveGroups = groups();
+  const read = async (path, options = {}) => {
+    calls.push([path, options]);
+    return path === '/zones' ? liveGroups : { items: [play({ title: 'Server matched title' })], next_before: null };
+  };
+  const panel = surface === 'dashboard' ? history.dashboard({ document: ui.doc, call: read })
+    : history.panel({ document: ui.doc, el: ui.el, call: (name, options) =>
+      read(history.routes[name][1] + (options.query ? '?' + new URLSearchParams(options.query) : ''), options) });
+  assert.equal(calls.length, 0);
+  ui.details().open = true; ui.details().fire('toggle'); await tick();
+  assert.equal(calls.length, 2); assert.ok(calls.some(([path]) => path === '/zones'));
+  const query = ui.labeled('Search recorded listening'), group = ui.labeled('History recorded under current group');
+  assert.deepEqual(group.children.map(option => option.getAttribute('value')), ['', 'Study@S1', 'Study@S2']);
+  query.value = '  Étude %_ & 夜  '; query.fire('input');
+  assert.equal(calls.length, 2); assert.equal(panel.model.state.stale, true);
+  query.fire('keydown', { key: 'Enter', isComposing: false }); await tick();
+  let sent = new URL(calls.at(-1)[0], 'http://fixture.invalid');
+  assert.equal(sent.searchParams.get('query'), 'Étude %_ & 夜'); assert.equal(sent.searchParams.has('before'), false);
+  group.value = 'Study@S2'; group.fire('change'); await tick();
+  sent = new URL(calls.at(-1)[0], 'http://fixture.invalid');
+  assert.equal(sent.searchParams.get('zone'), 'Study@S2'); assert.equal(sent.searchParams.get('query'), 'Étude %_ & 夜');
+  assert.equal(panel.model.state.observedRoom, 'Study@S2');
+  liveGroups = []; ui.button('Refresh groups').click(); await tick();
+  assert.equal(group.value, 'Study@S2');
+  assert.match(group.children.at(-1).textContent, /Study@S2.*not in current group list/);
+  const count = calls.length; query.value = 'x'.repeat(201); query.fire('input');
+  ui.button('Search listening history').click(); await tick(); assert.equal(calls.length, count);
+  assert.match(panel.model.state.error, /200/); assert.equal(panel.model.state.stale, true);
+  panel.dispose();
 });

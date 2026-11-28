@@ -200,6 +200,21 @@ existing `asupersync` dependency build before project code is checked. Browser
 regressions run successfully under Node; that does not substitute for Rust or
 physical-speaker acceptance.
 
+### Search recorded listening
+
+The phone and dashboard’s **Recently played** panel searches all retained
+listening history by title, artist or source URI, then pages through older
+matches. Group filters retain the household-qualified target and use its
+current coordinator; **All recorded groups** also includes offline players
+and earlier group arrangements. Choosing a result still opens the existing
+playback or queue review.
+
+The same search is available through `fsonos history --query "Brahms"`,
+HTTP `GET /history/page?query=Brahms`, and MCP `listening_history_page` with
+its optional `query` argument. Keep the query and group when continuing with
+`next_before`. Plain `fsonos history` and `GET /history` retain their output.
+See [Listening history](docs/LISTENING_HISTORY.md).
+
 ## Quick tour
 
 ```bash

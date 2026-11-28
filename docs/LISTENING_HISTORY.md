@@ -11,28 +11,80 @@ form. Available titles and artist credits are retained so streams and music
 outside the cached library can still be named. A record is evidence of an
 observed play, not proof that the complete track was heard.
 
-## Browse older recorded plays
+## Search and browse older recorded plays
 
-The recorded-listening panel in both browser remotes offers pages of 20, 100
-or 500 plays. **Older plays** reads the next page, keeping its filter and room
-label. **Back to newest plays** reloads the latest window. Search applies to
-the displayed page. Choosing a result still opens the playback or queue review.
+The **Listening history** panel in both browser remotes searches all listening
+retained by the daemon. Enter a title, artist or source URI and choose **Search
+listening history**, or press Enter. A match can be older than the most recent
+500 plays; the browser sends the query to the daemon instead of downloading
+every intervening page.
 
-HTTP clients can read `GET /history/page?limit=20` and pass the response's
-`next_before` string as `before` for the next request. Keep the same optional
-`zone` selector throughout. Each response contains `items` and a null cursor
-at the end. Recording order distinguishes repeats and equal timestamps. New
-plays inserted between reads stay ahead of the cursor. Pruned plays disappear
-from later pages. Use cursors with the same daemon database. The original
-`GET /history` still returns a JSON array.
+Search matches a literal substring without case sensitivity, including Unicode
+letters. Percent signs and underscores are ordinary text, not wildcards.
+Surrounding whitespace is removed, and a blank query removes the text filter.
+The trimmed query may contain at most 200 characters and no control characters.
+Matching uses the names displayed in history, including available library
+metadata and retained names for sources outside that library. An unnamed
+source can still be found by its URI. Metadata can change between reads.
 
-For a command-line page, run `fsonos history --page --limit 100`. To continue,
-pass its cursor to `fsonos history --before <cursor> --limit 100`. Add the
-same room name to both commands to follow that group. With `--json`, a paged
-request returns `items` and `next_before`. Plain `fsonos history` keeps its
-existing output. MCP clients can call `listening_history_page` with the
-same optional `zone` and `limit`, then pass `next_before` back as the
-string argument `before`. A null cursor finishes the archive.
+Choose 20, 100 or 500 plays per page. **Older plays** requests the next page
+of matches with the same query and group. **Back to newest matches** starts
+again at the newest matching record. Each action requests one API page; the
+browser does not silently scan or prefetch the full archive.
+
+The **Recorded under current group** selector uses current groups from
+`GET /zones`, with a household-qualified room such as `Kitchen@S2`.
+It finds records under that group's **current coordinator**, including when
+the selected room is a group member. It does not reconstruct past membership.
+**All recorded groups** includes offline players and earlier group arrangements.
+If group discovery fails, archive-wide searching remains available. A selected
+group that disappears stays visible instead of silently changing the scope.
+
+Editing text marks previous results as stale until the next search. Selecting
+another group starts a new first-page search. Failed reads retain the draft and
+identify the previous results' original query and group; stale rows cannot
+initiate replay. A fresh result opens the existing playback or queue review.
+The history filter never chooses the playback destination or starts music.
+
+### HTTP, CLI and MCP
+
+HTTP clients can read `GET /history/page?query=Quartet&limit=20` and pass the
+response's `next_before` string as `before` for the next request. Keep the
+same `query` and optional `zone` selector throughout:
+
+```text
+GET /history/page?zone=Kitchen%40S2&query=Quartet&limit=20
+GET /history/page?zone=Kitchen%40S2&query=Quartet&limit=20&before=<next_before>
+```
+
+Each response contains `items` and `next_before`; a null cursor marks the end
+of the matches. The limit is 1–500, default 20. Restart without `before` when
+changing filters. Keep cursors as strings to preserve integer precision.
+
+Recording order distinguishes repeated listens and equal timestamps. New plays
+inserted between reads stay ahead of the cursor. Pruned records disappear from
+later pages. Use cursors with the same daemon database; a cursor is a recording
+position, not a retained snapshot. The original `GET /history` still returns
+its recent-play JSON array and does not acquire search or pagination semantics.
+
+For a command-line page, use `--page`. Supplying `--query` also selects paged
+output automatically; it can be combined with `--page` for clarity:
+
+```sh
+fsonos history --page --limit 100
+fsonos history 'Kitchen@S2' --page --query 'Quartet' --limit 100
+fsonos history 'Kitchen@S2' --page --query 'Quartet' --before <cursor> --limit 100
+```
+
+Keep the same room and query on continuation. With `--json`, paged requests
+return `items` and `next_before`. Plain `fsonos history` keeps its existing
+output.
+
+MCP clients can call `listening_history_page` with optional `query`, `zone`
+and `limit`, then pass `next_before` back as the string argument `before`.
+Keep the same filters until the cursor is null. `recent_plays` retains its
+existing recent-window contract. Search and pagination are reads. They do not
+start music or change playback, queues, the library or listening history.
 
 ## Startup and event recovery
 
@@ -120,6 +172,24 @@ cargo test -p fsonos-api --test history_playback_status_sim
 The renderer-status regressions were not executed in the implementation
 environment: compilation of the unchanged `asupersync` dependency was
 terminated by `SIGKILL`, then the executor became unavailable.
+
+Archive search and replay are covered by
+`scripts/test-remote-listening-history.cjs` and
+`scripts/test-dashboard-source.cjs`. Their 77 and 78 tests passed before the
+executor outage, including localhost HTTP search beyond the initial 500 plays,
+query/group changes, late replies, offline groups, Unicode limits, both browser
+control panels and reviewed source playback. The additional HTTP API regressions
+in `crates/fsonos-api/tests/http_api.rs` cover deep matches, coordinator filtering,
+duplicate cursors, Unicode and literal wildcard characters, unnamed sources,
+invalid input and compatibility of the recent-history endpoint. Those Rust
+tests have not executed: dependency fetching was blocked, followed by the
+executor becoming unavailable.
+
+```sh
+node scripts/test-remote-listening-history.cjs
+node scripts/test-dashboard-source.cjs
+cargo test -p fsonos-api --test http_api history_search
+```
 
 These are software regressions; they do not substitute for live checks on the
 owner's physical speakers.

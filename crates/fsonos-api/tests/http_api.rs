@@ -1252,6 +1252,171 @@ fn history_pages_keep_duplicates_and_apply_the_same_coordinator_filter() {
 }
 
 #[test]
+fn history_search_queries_validate_before_speaker_io() {
+    let api = Api::start("", &Client::LoopbackHttp);
+    for query in [
+        format!("query={}", "x".repeat(201)),
+        "query=first%0Asecond".into(),
+        "query=first%09second".into(),
+        "query=%00".into(),
+        "query=%7F".into(),
+        "query=first%C2%85second".into(),
+    ] {
+        let (status, error) = api.get(&format!("/history/page?zone=Kitchen&{query}"));
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (422, Some("INVALID_ARGUMENT")),
+            "{query}: {error}"
+        );
+    }
+    let path = format!("/history/page?query={}", "%F0%9F%8E%B5".repeat(200));
+    let (status, page) = api.get(&path);
+    assert_eq!(
+        (status, page),
+        (200, json!({"items": [], "next_before": null})),
+        "the query limit counts Unicode characters"
+    );
+    assert!(
+        api.actions().is_empty(),
+        "history validation and empty reads do not contact speakers"
+    );
+}
+
+fn history_search_api() -> Api {
+    use fsonos_core::store::{MemStore, PlayName, Store};
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut store = MemStore::default();
+    let named_uri = "custom:old-catalog-item";
+    for (zone, at) in [
+        ("RINCON_LIV", 10),
+        ("offline-group", 15),
+        ("RINCON_LIV", 10),
+    ] {
+        store.record_play(zone, named_uri, at).unwrap();
+    }
+    store
+        .name_play(
+            &PlayName {
+                source_uri: named_uri.into(),
+                title: "100% Étude _ Night".into(),
+                artist: Some("Ångström Quartet".into()),
+            },
+            20,
+        )
+        .unwrap();
+    let unnamed_uri = "custom:only-known-by-uri%literal";
+    store.record_play("RINCON_LIV", unnamed_uri, 5).unwrap();
+    for index in 0..600 {
+        store
+            .record_play("RINCON_LIV", &format!("custom:recent-{index}"), 1_000 + index)
+            .unwrap();
+    }
+    let surface = Surface::new(
+        Box::new(Canned {
+            out_args: "",
+            sent: Arc::clone(&sent),
+        }),
+        Box::new(|_| Ok(house())),
+        Policy::default(),
+        Box::new(SystemClock),
+    )
+    .with_action_log(Box::new(store), "history-search-test");
+    let web = WebPolicy::for_listener("127.0.0.1:0".parse().unwrap(), &[]);
+    let app = fsonos_api::app(
+        &Arc::new(surface),
+        &fsonos_api::Identity::fixed(Client::LoopbackHttp),
+        &web,
+    );
+    Api::serve(app, sent, &web)
+}
+
+#[test]
+fn history_search_pages_find_deep_matches_without_changing_recent_history() {
+    let api = history_search_api();
+    let named_uri = "custom:old-catalog-item";
+    let unnamed_uri = "custom:only-known-by-uri%literal";
+    let (status, recent) = api.get("/history?limit=500");
+    assert_eq!(status, 200);
+    assert_eq!(recent.as_array().unwrap().len(), 500);
+    assert!(
+        recent
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["source_uri"] != named_uri)
+    );
+    let (status, unfiltered) = api.get("/history/page?limit=500");
+    assert_eq!(status, 200);
+    assert_eq!(unfiltered["items"], recent);
+    assert!(unfiltered["next_before"].is_string());
+
+    let path = "/history/page?zone=Kitchen&query=quArTeT&limit=1";
+    let (status, first) = api.get(path);
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(
+        first["items"],
+        json!([{
+            "source_uri": named_uri, "played_at": 10, "title": "100% Étude _ Night",
+            "artist": "Ångström Quartet", "room": "Living Room"
+        }])
+    );
+    let cursor = first["next_before"].as_str().unwrap();
+    let (status, second) = api.get(&format!("{path}&before={cursor}"));
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(
+        second["items"], first["items"],
+        "repeated listens and equal timestamps stay separate"
+    );
+    assert!(second["next_before"].is_null());
+
+    for query in ["quArTeT", "%C3%89TUDE", "%C3%A5NGSTR%C3%96M", "%5F"] {
+        let (status, page) = api.get(&format!("/history/page?query={query}&limit=20"));
+        assert_eq!(status, 200, "{query}: {page}");
+        let rows = page["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{query}: {page}");
+        assert!(rows.iter().all(|row| row["source_uri"] == named_uri));
+        assert!(
+            rows[1]["room"].is_null(),
+            "all groups includes the offline coordinator"
+        );
+        assert!(page["next_before"].is_null());
+    }
+    let (status, literal) = api.get("/history/page?query=%25&limit=20");
+    assert_eq!(status, 200);
+    assert_eq!(
+        literal["items"].as_array().unwrap().len(),
+        4,
+        "percent is literal, not a wildcard"
+    );
+    let (status, unknown) = api.get("/history/page?query=only-known-by-uri&limit=20");
+    assert_eq!(status, 200);
+    let rows = unknown["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["source_uri"], unnamed_uri);
+    assert_eq!(rows[0]["played_at"], 5);
+    assert_eq!(rows[0]["room"], "Living Room");
+    assert!(rows[0]["title"].is_null());
+    assert!(rows[0]["artist"].is_null());
+    assert!(unknown["next_before"].is_null());
+
+    assert_eq!(
+        api.get("/history/page?query=%20%20&limit=500"),
+        (200, unfiltered),
+        "blank text is an unfiltered page"
+    );
+    assert_eq!(
+        api.get("/history?limit=500"),
+        (200, recent),
+        "legacy recent history remains an array with its original contents"
+    );
+    assert!(
+        api.actions().is_empty(),
+        "searching and paging never contact speakers"
+    );
+}
+
+#[test]
 fn behind_serve_the_login_header_is_the_caller() {
     // Loopback callers may not pause; the tailnet user Ada may.
     let policy = Policy::from_toml(

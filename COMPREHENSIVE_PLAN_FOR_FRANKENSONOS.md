@@ -1049,6 +1049,18 @@ The §5 MCP tool list is nearly all writes. "Turn it down a bit in the kitchen",
   `POLICY_DENIED`, …), a `hint`, and `suggestions` such as the closest room
   names. The same codes appear in HTTP, MCP, and CLI exit codes.
 
+Stored listening history now supports archive-wide literal search by title,
+artist or source URI through `GET /history/page?query=...`, CLI
+`history --query`, MCP `listening_history_page`, and both browser remotes.
+Filtering precedes the page limit, retaining repeated listens and stable
+recording-id continuation through later insertions and pruning. Matching
+metadata is retained with the result; bounded archive and name batches avoid
+one metadata query per play. Group filters resolve the selected current
+coordinator; an unscoped search keeps offline and former groups available.
+Browser draft changes retire stale results and replay selection, while failed
+reads preserve the draft and visibly identify the previous observation.
+See [Listening history](docs/LISTENING_HISTORY.md).
+
 Native playback reads distinguish explicitly empty source URIs from omitted
 `CurrentURI` or `TrackURI` arguments. Missing identity or malformed supplied
 track counters fail the observation instead of becoming an empty source or
@@ -2261,6 +2273,12 @@ write. Ordered starts retain NORMAL through the final Play admission. An absent
 occurrence fails before source interruption; a later takeover or unreadable
 proof leaves an uncertain partial result without restarting completed writes.
 These observations do not lock another controller out between reads and writes.
+
+After queue source selection succeeds, later mode, seek, Play and silent-load
+confirmation failures retain an uncertain partial result. Core coordinator or
+address recovery cannot restart those completed writes. Initial source refusals
+keep their existing bounded recovery, and a confirmed ambiguous acknowledgement
+can still advance without replay.
 
 The daemon supervises its live inventory/event worker, DJ queue follower,
 listening-history follower and configured Spotify refresh watcher alongside

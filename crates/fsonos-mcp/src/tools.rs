@@ -537,7 +537,19 @@ impl Backend {
         before: Option<&str>,
         limit: u32,
     ) -> McpResult<FinalCallToolResult> {
+        self.search_listening_history_page(zone, None, before, limit)
+    }
+
+    /// Search the recording archive without changing the recent-plays contract.
+    pub fn search_listening_history_page(
+        &self,
+        zone: Option<&str>,
+        query: Option<&str>,
+        before: Option<&str>,
+        limit: u32,
+    ) -> McpResult<FinalCallToolResult> {
         respond(|| {
+            let query = fsonos_api::reads::history_search_query(query)?;
             let before = before
                 .map(|value| {
                     value
@@ -557,9 +569,12 @@ impl Backend {
             if let Some(cursor) = before {
                 let _ = write!(path, "&before={cursor}");
             }
+            if let Some(query) = query {
+                let _ = write!(path, "&query={}", segment(query));
+            }
             let page = self.read(&path, || {
                 self.surface
-                    .history_page(&self.client, zone, before, limit as usize)
+                    .search_history_page(&self.client, zone, query, before, limit as usize)
             })?;
             Ok((json_document(&page)?, page))
         })
@@ -935,17 +950,23 @@ async fn recent_plays(
 }
 
 #[tool(
-    description = "Read a page of recorded plays in newest recording order. Omit before for the first page. Pass its next_before string unchanged as before to continue with the same zone. Each page returns items and next_before; null means the end of the archive. Optional zone narrows to a room's group. Limit defaults to 20 and must be 1-500.",
+    description = "Read a page of recorded plays in newest recording order. Optional query searches title, artist and source URI using case-insensitive literal text (at most 200 characters; surrounding whitespace is ignored). Omit before for the first page. Pass its next_before string unchanged as before to continue with the same zone and query. Each page returns items and next_before; null means the end of the matching archive. Optional zone narrows to a room's group. Limit defaults to 20 and must be 1-500.",
     annotations(read_only, idempotent)
 )]
 async fn listening_history_page(
     ctx: &McpContext,
     zone: Option<String>,
+    query: Option<String>,
     before: Option<String>,
     limit: Option<u32>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
     with_backend_off_thread(ctx, move |b| {
-        b.listening_history_page(zone.as_deref(), before.as_deref(), limit.unwrap_or(20))
+        b.search_listening_history_page(
+            zone.as_deref(),
+            query.as_deref(),
+            before.as_deref(),
+            limit.unwrap_or(20),
+        )
     })
     .await
 }

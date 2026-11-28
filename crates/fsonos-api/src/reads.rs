@@ -217,6 +217,17 @@ pub struct PlayPageDto {
     pub next_before: Option<String>,
 }
 
+/// Validate an optional literal archive search before any store or daemon I/O.
+pub fn history_search_query(query: Option<&str>) -> Result<Option<&str>, crate::Failure> {
+    let query = query.map(str::trim).filter(|query| !query.is_empty());
+    if query.is_some_and(|query| query.chars().count() > 200 || query.chars().any(char::is_control)) {
+        return Err(crate::Failure::invalid(
+            "history query must contain at most 200 characters and no control characters",
+        ));
+    }
+    Ok(query)
+}
+
 /// One recorded play: `recent_plays` and `GET /history`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlayDto {
@@ -250,28 +261,10 @@ pub(crate) fn play_names(
 ) -> Result<std::collections::HashMap<String, Named>, fsonos_core::store::StoreError> {
     let wanted: std::collections::HashSet<&str> =
         plays.iter().map(|p| p.source_uri.as_str()).collect();
-    let mut names = std::collections::HashMap::new();
     if wanted.is_empty() {
-        return Ok(names);
+        return Ok(std::collections::HashMap::new());
     }
-    for entry in store.library()? {
-        if wanted.contains(entry.track.source_uri.as_str()) {
-            names.insert(
-                entry.track.source_uri.clone(),
-                (Some(entry.track.title.clone()), entry.track.artist.clone()),
-            );
-        }
-        if let Some(album) = entry.album_uri.as_deref().filter(|a| wanted.contains(a)) {
-            names
-                .entry(album.to_string())
-                .or_insert_with(|| (entry.track.album.clone(), entry.album_artists.clone()));
-        }
-    }
-    for (uri, name) in store.playlists()? {
-        if wanted.contains(uri.as_str()) {
-            names.entry(uri).or_insert((Some(name), None));
-        }
-    }
+    let mut names = catalog_play_names(store, |uri| wanted.contains(uri))?;
     let unnamed: Vec<&str> = wanted
         .iter()
         .filter(|uri| !names.contains_key(**uri))
@@ -282,6 +275,131 @@ pub(crate) fn play_names(
     }
     Ok(names)
 }
+
+fn catalog_play_names(
+    store: &dyn fsonos_core::store::Store,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<std::collections::HashMap<String, Named>, fsonos_core::store::StoreError> {
+    let mut names = std::collections::HashMap::new();
+    for entry in store.library()? {
+        if wanted(&entry.track.source_uri) {
+            names.insert(
+                entry.track.source_uri.clone(),
+                (Some(entry.track.title.clone()), entry.track.artist.clone()),
+            );
+        }
+        if let Some(album) = entry.album_uri.as_deref().filter(|a| wanted(a)) {
+            names
+                .entry(album.to_string())
+                .or_insert_with(|| (entry.track.album.clone(), entry.album_artists.clone()));
+        }
+    }
+    for (uri, name) in store.playlists()? {
+        if wanted(&uri) {
+            names.entry(uri).or_insert((Some(name), None));
+        }
+    }
+    Ok(names)
+}
+
+/// Matching recording occurrences and the names which established those matches.
+#[derive(Debug, Default)]
+pub(crate) struct HistorySearch {
+    pub rows: Vec<(i64, fsonos_core::store::PlayRecord)>,
+    /// Names from the same observation that matched these records. Rendering
+    /// must not reread a catalog which may have changed during the request.
+    pub names: std::collections::HashMap<String, Named>,
+}
+
+/// Filter before taking the page, retaining recording ids rather than offsets.
+/// Index catalog names once and match only sources encountered in bounded archive
+/// batches. Repeated listens never repeat metadata reads or normalization.
+pub(crate) fn search_play_history(
+    store: &dyn fsonos_core::store::Store,
+    zone: Option<&str>,
+    query: &str,
+    before: Option<i64>,
+    limit: usize,
+) -> Result<HistorySearch, fsonos_core::store::StoreError> {
+    const BATCH: usize = 500;
+    let needle = query.to_lowercase();
+    let matches = |uri: &str, title: Option<&str>, artist: Option<&str>| {
+        [Some(uri), title, artist]
+            .into_iter()
+            .flatten()
+            .any(|value| value.to_lowercase().contains(&needle))
+    };
+    let mut catalog = catalog_play_names(store, |_| true)?;
+    let mut names = std::collections::HashMap::new();
+    let mut sources = std::collections::HashMap::new();
+    let mut cursor = before;
+    let mut result = Vec::new();
+    while result.len() < limit {
+        let rows = store.play_history_page(zone, cursor, BATCH)?;
+        if rows.is_empty() {
+            break;
+        }
+        let unseen: std::collections::HashSet<&str> = rows
+            .iter()
+            .map(|(_, play)| play.source_uri.as_str())
+            .filter(|uri| !sources.contains_key(*uri))
+            .collect();
+        let mut uris = Vec::new();
+        for uri in &unseen {
+            if let Some(named) = catalog.remove(*uri) {
+                let matched = matches(uri, named.0.as_deref(), named.1.as_deref());
+                sources.insert((*uri).to_owned(), matched);
+                if matched {
+                    names.insert((*uri).to_owned(), named);
+                }
+            } else {
+                uris.push(*uri);
+            }
+        }
+        for heard in store.play_names(&uris)? {
+            let matched = matches(&heard.source_uri, Some(&heard.title), heard.artist.as_deref());
+            if matched {
+                names.insert(heard.source_uri.clone(), (Some(heard.title), heard.artist));
+            }
+            sources.insert(heard.source_uri, matched);
+        }
+        for uri in unseen {
+            sources
+                .entry(uri.to_owned())
+                .or_insert_with(|| matches(uri, None, None));
+        }
+        let complete = rows.len() < BATCH;
+        for (id, play) in rows {
+            if id <= 0 || cursor.is_some_and(|before| id >= before) {
+                return Err(fsonos_core::store::StoreError::Backend(
+                    "listening history returned a non-advancing cursor".into(),
+                ));
+            }
+            cursor = Some(id);
+            if sources.get(&play.source_uri) == Some(&true) {
+                result.push((id, play));
+                if result.len() == limit {
+                    break;
+                }
+            }
+        }
+        if complete {
+            break;
+        }
+    }
+    let wanted: std::collections::HashSet<&str> = result
+        .iter()
+        .map(|(_, play)| play.source_uri.as_str())
+        .collect();
+    names.retain(|uri, _| wanted.contains(uri.as_str()));
+    Ok(HistorySearch {
+        rows: result,
+        names,
+    })
+}
+
+#[cfg(test)]
+mod history_tests;
 
 #[cfg(test)]
 mod tests {

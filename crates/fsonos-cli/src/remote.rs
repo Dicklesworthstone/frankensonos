@@ -896,9 +896,11 @@ fn read(daemon: &Daemon, global: &GlobalArgs, command: &Command) -> anyhow::Resu
             zone,
             limit,
             page,
+            query,
             before,
         } => {
-            let paged = *page || before.is_some();
+            let paged = *page || before.is_some() || query.is_some();
+            let query = fsonos_api::reads::history_search_query(query.as_deref())?;
             let route = if paged { "/history/page" } else { "/history" };
             let mut path = format!("{route}?limit={limit}");
             if let Some(zone) = zone {
@@ -906,6 +908,9 @@ fn read(daemon: &Daemon, global: &GlobalArgs, command: &Command) -> anyhow::Resu
             }
             if let Some(cursor) = before {
                 let _ = write!(path, "&before={cursor}");
+            }
+            if let Some(query) = query {
+                let _ = write!(path, "&query={}", pct(query));
             }
             if paged {
                 let archive: fsonos_api::PlayPageDto = daemon.get(&path)?;

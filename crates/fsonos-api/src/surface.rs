@@ -1489,13 +1489,45 @@ impl Surface {
         before: Option<i64>,
         limit: usize,
     ) -> Result<crate::reads::PlayPageDto, Failure> {
+        self.search_history_page(client, zone, None, before, limit)
+    }
+
+    /// Search the retained archive by title, artist or source, then paginate
+    /// matching occurrences. Empty queries preserve ordinary archive browsing.
+    pub fn search_history_page(
+        &self,
+        client: &Client,
+        zone: Option<&str>,
+        query: Option<&str>,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<crate::reads::PlayPageDto, Failure> {
+        let query = crate::reads::history_search_query(query)?;
         let (households, key) = self.history_scope(client, zone)?;
         if !(1..=500).contains(&limit) || before.is_some_and(|id| id <= 0) {
-            return Err(Failure::invalid("history needs a positive cursor and a limit of 1 to 500"));
+            return Err(Failure::invalid(
+                "history needs a positive cursor and a limit of 1 to 500",
+            ));
         }
-        let mut rows = self
-            .with_store(|s| s.play_history_page(key.as_deref(), before, limit + 1))?
-            .unwrap_or_default();
+        let (mut rows, names) = if let Some(query) = query {
+            let found = self
+                .with_store(|s| {
+                    crate::reads::search_play_history(
+                        &*s,
+                        key.as_deref(),
+                        query,
+                        before,
+                        limit + 1,
+                    )
+                })?
+                .unwrap_or_default();
+            (found.rows, Some(found.names))
+        } else {
+            let rows = self
+                .with_store(|s| s.play_history_page(key.as_deref(), before, limit + 1))?
+                .unwrap_or_default();
+            (rows, None)
+        };
         let next_before = if rows.len() > limit {
             rows.truncate(limit);
             rows.last().map(|(id, _)| id.to_string())
@@ -1503,10 +1535,11 @@ impl Surface {
             None
         };
         let plays = rows.into_iter().map(|(_, play)| play).collect();
-        Ok(crate::reads::PlayPageDto {
-            items: self.describe_plays(&households, plays)?,
-            next_before,
-        })
+        let items = match names {
+            Some(names) => Self::describe_named_plays(&households, plays, &names),
+            None => self.describe_plays(&households, plays)?,
+        };
+        Ok(crate::reads::PlayPageDto { items, next_before })
     }
 
     fn history_scope(
@@ -1539,7 +1572,15 @@ impl Surface {
         let names = self
             .with_store(|s| crate::reads::play_names(&*s, &plays))?
             .unwrap_or_default();
-        Ok(plays
+        Ok(Self::describe_named_plays(households, plays, &names))
+    }
+
+    fn describe_named_plays(
+        households: &[HouseholdState],
+        plays: Vec<fsonos_core::store::PlayRecord>,
+        names: &std::collections::HashMap<String, crate::reads::Named>,
+    ) -> Vec<PlayDto> {
+        plays
             .into_iter()
             .map(|p| {
                 let (title, artist) = names.get(&p.source_uri).cloned().unwrap_or_default();
@@ -1553,7 +1594,7 @@ impl Surface {
                     played_at: p.played_at,
                 }
             })
-            .collect())
+            .collect()
     }
 
     /// Run `f` on the store, if the surface keeps one (with its action log).

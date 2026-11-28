@@ -547,7 +547,13 @@ fn house(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             &Op::get("/history/page", "listening_history_page", LOG, "Browse older recorded plays"),
             |s, c, req| {
                 answer(history_page_query(req).and_then(|q| {
-                    s.history_page(c, q.zone.as_deref(), q.before, q.limit.unwrap_or(20))
+                    s.search_history_page(
+                        c,
+                        q.zone.as_deref(),
+                        q.query.as_deref(),
+                        q.before,
+                        q.limit.unwrap_or(20),
+                    )
                 }))
             },
         )
@@ -1046,6 +1052,8 @@ fn history_query(req: &Request) -> Result<HistoryQuery, Failure> {
 struct HistoryPageQuery {
     zone: Option<String>,
     limit: Option<usize>,
+    /// Literal title, artist or source match across the retained archive (at most 200 characters).
+    query: Option<String>,
     /// Exclusive recording id from the preceding page.
     before: Option<i64>,
 }
@@ -1056,7 +1064,14 @@ fn history_page_query(req: &Request) -> Result<HistoryPageQuery, Failure> {
         .map(|value| value.parse::<i64>().ok().filter(|id| *id > 0)
             .ok_or_else(|| Failure::invalid("before must be a positive history cursor")))
         .transpose()?;
-    Ok(HistoryPageQuery { zone: window.zone, limit: window.limit, before })
+    let query = query_param(req, "query")?;
+    let query = crate::reads::history_search_query(query.as_deref())?.map(str::to_owned);
+    Ok(HistoryPageQuery {
+        zone: window.zone,
+        limit: window.limit,
+        query,
+        before,
+    })
 }
 
 /// `GET /zones/{room}/queue?offset=<n>&limit=<n>`.

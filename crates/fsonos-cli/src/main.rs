@@ -195,7 +195,11 @@ enum Command {
         /// Return a page of recorded plays and a cursor for older entries.
         #[arg(long)]
         page: bool,
-        /// Continue a history page before this cursor, keeping the same room filter.
+        /// Search recorded title, artist or source URI (case-insensitive literal text,
+        /// at most 200 characters). Implies --page; whitespace alone clears the filter.
+        #[arg(long)]
+        query: Option<String>,
+        /// Continue a history page before this cursor, keeping the same room and query.
         #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         before: Option<i64>,
     },
@@ -701,12 +705,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             zone,
             limit,
             page,
+            query,
             before,
         } => {
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            let paged = page || before.is_some() || query.is_some();
+            let query = fsonos_api::reads::history_search_query(query.as_deref())?;
             let direct = Direct::survey(global)?;
-            if page || before.is_some() {
-                let archive = direct.history_page(zone.as_deref(), before, limit)?;
+            if paged {
+                let archive = direct.history_page(zone.as_deref(), query, before, limit)?;
                 emit(global.json, &archive, direct::history_page_text)
             } else {
                 let plays = direct.history(zone.as_deref(), limit)?;
@@ -1570,6 +1577,7 @@ mod tests {
             parse(&["history"]),
             Command::History {
                 page: false,
+                query: None,
                 before: None,
                 ..
             }
@@ -1592,6 +1600,34 @@ mod tests {
         for value in ["0", "-1", "9223372036854775808", "bad"] {
             assert!(Cli::try_parse_from(["fsonos", "history", "--before", value]).is_err());
         }
+    }
+
+    #[test]
+    fn history_search_keeps_its_literal_query_and_continuation_together() {
+        let Command::History {
+            zone,
+            query,
+            before,
+            page,
+            ..
+        } = parse(&[
+            "history",
+            "Living Room",
+            "--query",
+            "  Björk & 100%_  ",
+            "--before",
+            "9007199254740995",
+        ])
+        else {
+            panic!("expected history")
+        };
+        assert_eq!(zone.as_deref(), Some("Living Room"));
+        assert_eq!(query.as_deref(), Some("  Björk & 100%_  "));
+        assert_eq!(before, Some(9_007_199_254_740_995));
+        assert!(
+            !page,
+            "a query selects archive mode without an extra --page flag"
+        );
     }
 
     /// One S2 household: `Den` coordinating `Kitchen`.

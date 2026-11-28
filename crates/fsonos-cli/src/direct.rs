@@ -238,10 +238,12 @@ impl Direct {
     pub fn history_page(
         &self,
         zone: Option<&str>,
+        query: Option<&str>,
         before: Option<i64>,
         limit: usize,
     ) -> Result<fsonos_api::PlayPageDto, Failure> {
-        self.surface.history_page(&Client::Cli, zone, before, limit)
+        self.surface
+            .search_history_page(&Client::Cli, zone, query, before, limit)
     }
 
     /// A page of the queue `zone`'s group plays from.

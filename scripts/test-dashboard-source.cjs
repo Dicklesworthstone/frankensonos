@@ -556,7 +556,10 @@ test('dashboard searches recorded listens and queues the picked occurrence in th
   const panel = history.dashboard({ document: f.doc, source: player.source, replay: value => f.source.offer(value),
     call: async (url, body, options) => {
       assert.equal(body, undefined); assert.equal(options.signal.aborted, false); reads.push(url);
-      return { items: [row, { ...row, played_at: 100 }, { ...row, title: 'Morning', artist: 'Trio', source_uri: 'local:unavailable' }], next_before: null };
+      if (url === '/zones') return ['S1', 'S2'].map(household => ({ household, coordinator_room: 'Den', members: ['Den'] }));
+      const query = new URL(url, 'http://fixture.invalid').searchParams.get('query');
+      const items = [row, { ...row, played_at: 100 }, { ...row, title: 'Morning', artist: 'Trio', source_uri: 'local:unavailable' }];
+      return { items: items.filter(item => !query || item.artist.toLowerCase().includes(query)), next_before: null };
     },
   });
   const all = (node, predicate) => typeof node !== 'object' ? []
@@ -564,12 +567,17 @@ test('dashboard searches recorded listens and queues the picked occurrence in th
   assert.deepEqual(reads, []);
   const details = panel.node.children[0]; details.open = true; details.fire('toggle');
   await settled(() => panel.model.state.loaded);
-  assert.deepEqual(reads, ['/history/page?limit=20']);
+  assert.deepEqual(reads, ['/history/page?limit=20', '/zones']);
   const search = all(details, n => n.attributes.type === 'search')[0];
   search.value = 'quartet'; search.fire('input');
+  assert.equal(reads.length, 2, 'typing retires the prior snapshot without scanning');
+  const scope = all(details, n => n.attributes['aria-label'] === 'History recorded under current group')[0];
+  scope.value = 'Den@S1'; scope.fire('change');
+  await settled(() => !panel.model.state.loading && !panel.model.state.stale);
+  assert.equal(reads.at(-1), '/history/page?limit=20&query=quartet&zone=Den%40S1');
   const buttons = all(details, n => n.tag === 'button' && n.textContent === 'Review replay or queue');
   assert.equal(buttons.length, 2, 'two listens to the same source stay distinct');
-  assert.equal(reads.length, 1, 'filtering only searches the observed window');
+  assert.equal(reads.length, 3, 'the daemon searches the archive once for the selected filters');
   buttons[1].fire('click');
   assert.equal(f.source.state.open, true); assert.equal(f.source.state.input, row.source_uri);
   assert.equal(f.source.state.target, 'Den@S2'); assert.equal(f.source.state.pending, null);

@@ -308,6 +308,37 @@ fn split_genres(joined: Option<String>) -> Vec<String> {
     })
 }
 
+/// History search reads metadata for a bounded archive batch at a time.
+/// Deduplicate repeated sources and keep each query below SQLite's bind limit.
+fn play_names_batch(
+    uris: &[&str],
+    mut query: impl FnMut(&str, &[SqliteValue]) -> Result<Vec<Row>, StoreError>,
+) -> Result<Vec<PlayName>, StoreError> {
+    let mut uris = uris.to_vec();
+    uris.sort_unstable();
+    uris.dedup();
+    let mut names = Vec::new();
+    for chunk in uris.chunks(400) {
+        let placeholders = (1..=chunk.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT source_uri, title, artist FROM play_names \
+             WHERE source_uri IN ({placeholders})"
+        );
+        let params = chunk.iter().map(|&uri| uri.into()).collect::<Vec<_>>();
+        for row in query(&sql, &params)? {
+            names.push(PlayName {
+                source_uri: text(&row, 0)?,
+                title: text(&row, 1)?,
+                artist: opt_text(&row, 2)?,
+            });
+        }
+    }
+    Ok(names)
+}
+
 /// Read bounded artist chunks while isolating optional cache failures.
 fn artist_genres_batch(
     artist_ids: &[&str],
@@ -1457,20 +1488,7 @@ impl Store for SqliteStore {
     }
 
     fn play_names(&self, uris: &[&str]) -> Result<Vec<PlayName>, StoreError> {
-        let mut names = Vec::new();
-        for uri in uris {
-            for r in self.query(
-                "SELECT title, artist FROM play_names WHERE source_uri = ?1",
-                &[(*uri).into()],
-            )? {
-                names.push(PlayName {
-                    source_uri: (*uri).to_string(),
-                    title: text(&r, 0)?,
-                    artist: opt_text(&r, 1)?,
-                });
-            }
-        }
-        Ok(names)
+        play_names_batch(uris, |sql, params| self.query(sql, params))
     }
 
     fn save_players(
@@ -3510,6 +3528,73 @@ mod tests {
         assert!(failed_chunk.cached.contains_key(&ids[804]));
         let empty = artist_genres_batch(&[], |_, _| panic!("empty batches need no query"));
         assert!(empty.cached.is_empty() && empty.failed.is_empty());
+    }
+
+    #[test]
+    fn listening_names_are_batched_without_losing_metadata_or_hiding_failures() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let uris = (0..805)
+            .map(|id| format!("https://example.invalid/track/{id:04}?title=it's%music"))
+            .collect::<Vec<_>>();
+        let rows = uris
+            .iter()
+            .map(|uri| {
+                vec![
+                    uri.as_str().into(),
+                    "ÉTUDE 100%".into(),
+                    "Björk".into(),
+                    1_000i64.into(),
+                ]
+            })
+            .collect::<Vec<Vec<SqliteValue>>>();
+        store
+            .in_transaction(|connection| {
+                connection.execute_many_with_params_in_transaction_sync(
+                    "INSERT INTO play_names (source_uri, title, artist, named_at) VALUES (?1, ?2, ?3, ?4)",
+                    &rows,
+                ).map(drop)
+            })
+            .unwrap();
+        let mut requested = uris.iter().map(String::as_str).collect::<Vec<_>>();
+        requested.extend([uris[0].as_str(), "https://example.invalid/missing"]);
+        let mut queries = 0;
+        let names = play_names_batch(&requested, |sql, params| {
+            queries += 1;
+            assert!(params.len() <= 400);
+            store.query(sql, params)
+        })
+        .unwrap();
+        assert_eq!(queries, 3, "metadata reads scale with batches, not plays");
+        assert_eq!(names.len(), 805);
+        let unique = names
+            .iter()
+            .map(|name| name.source_uri.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), 805, "repeated sources are named once");
+        assert!(names.iter().all(|name| name.title == "ÉTUDE 100%"
+            && name.artist.as_deref() == Some("Björk")));
+        assert!(store.play_names(&[]).unwrap().is_empty());
+        assert!(
+            play_names_batch(&[], |_, _| panic!("empty request needs no query"))
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut queries = 0;
+        let error = play_names_batch(&requested, |sql, params| {
+            queries += 1;
+            if queries == 2 {
+                Err(StoreError::Backend("history metadata unavailable".into()))
+            } else {
+                store.query(sql, params)
+            }
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("history metadata unavailable"));
+        assert_eq!(
+            queries, 2,
+            "failed reads cannot report a partial search as complete"
+        );
     }
 
     #[test]
