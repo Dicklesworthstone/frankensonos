@@ -98,16 +98,12 @@ pub(super) fn resolve(
             SceneSource::QueueBackup { backup } => Some(&backup.reference),
             _ => None,
         };
-        if let Some(queue) = queue
-            && (queue.coordinator != destination.primary
-                || queue
-                    .household
-                    .as_ref()
-                    .is_some_and(|id| households[house].id.as_ref() != Some(id)))
-        {
-            return Err(Failure::invalid(
-                "the captured queue no longer belongs to this scene coordinator and household",
-            ));
+        if let Some(queue) = queue {
+            // A bonded room can be led by its hidden member. Keep the saved
+            // physical owner; sharing a current group is not enough to move it.
+            queue
+                .check_room(households, &destination.primary)
+                .map_err(|error| Failure::invalid(error.to_string()))?;
         }
         selected.insert(index, saved.clone());
     }

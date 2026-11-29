@@ -1783,6 +1783,15 @@ Partial scenes, missing proof, changed groups and unproved content no-ops remain
 whole-action barriers. Existing `keep` scenes retain their original behavior.
 See `docs/SCENE_QUEUES.md` for the capture and apply contract.
 
+Bonded-room scene sources and joins now address their actual coordinator,
+including a hidden member, while fades and playback caps retain the complete
+logical-room audience. Captured queue bookmarks and backups can be edited
+and recalled on that original hidden owner. Saved player and household
+identity remain binding; changed leadership never substitutes another
+speaker's queue. S1/S2 simulator regressions cover capture, retained editing,
+recall, silence, policy and undo; their execution still awaits a successful
+build of the existing runtime dependency.
+
 Authored scenes also accept native saved Sonos playlists through
 `{kind: "sonos_playlist", name: "SQ:7"}`. Saving resolves and pins the actual
 household, exact native id and catalog title. Each recall stages the saved

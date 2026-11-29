@@ -58,7 +58,8 @@ the daemon. Queue contents, duplicate occurrences, the selected position,
 playback metadata and source identity remain intact without passing private
 fields through the browser. The destination must resolve to the same current
 room and household as the original saved group; choose a new source to move it.
-Captured queues also retain their saved physical player identity. Changing the saved
+Captured queues also retain their saved physical player identity, including a
+hidden member that coordinates a bonded room. Changing the saved
 playing setting changes future recall intent, not current playback. An omitted
 setting retains the original intent, including an unspecified one.
 

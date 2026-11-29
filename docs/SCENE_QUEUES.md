@@ -113,10 +113,19 @@ music routines.
 
 ## When recall succeeds
 
-The original speaker must still be the scene's resolved coordinator in its
+The original speaker must still coordinate the scene's resolved room in its
 original household, with the same queue revision. If a boot sequence was
 captured, it must still match. A replacement speaker with the same room name
 cannot inherit the reference.
+
+A bonded room can be coordinated by its hidden speaker. Capture, retained
+source editing and recall keep that physical queue owner while the scene
+continues to name the visible room. Source commands and rooms joining the
+group address the actual coordinator; volume caps and fades cover every
+affected logical room. Bookmarks and backups never substitute the visible
+speaker for a saved hidden owner. If leadership moves to the other speaker,
+the original-owner check still refuses recall instead of selecting that
+speaker's different queue.
 
 Recall selects the queue, restores the saved mode when known, seeks to the
 saved occurrence and elapsed position, and follows the group's saved playback

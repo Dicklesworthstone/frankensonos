@@ -7,7 +7,7 @@ use fsonos_core::clock::FakeClock;
 use fsonos_core::policy::{Client, Policy};
 use fsonos_core::scenes::{
     NativeTrackSelection, QueueBackup, QueueBackupEntry, QueueReference, Scene, SceneNativeTrack,
-    SonosPlaylistReference,
+    SceneOp, SonosPlaylistReference,
 };
 use fsonos_core::store::{MemStore, Store};
 use fsonos_proto::{ProtoError, Transport};
@@ -375,4 +375,134 @@ fn a_private_source_change_during_preparation_wins_over_the_retained_edit() {
         ErrorCode::ConfigChanged
     );
     assert_eq!(stored(&surface), other);
+}
+
+fn bonded_households() -> Vec<HouseholdState> {
+    let mut houses = households();
+    let primary = PlayerId("RINCON_DEN".into());
+    let owner = PlayerId("RINCON_DEN_R".into());
+    let mut secondary = houses[0].player(&primary).unwrap().clone();
+    secondary.id = owner.clone();
+    secondary.ip = "192.0.2.20".parse().unwrap();
+    houses[0].players.push(secondary);
+    for room in &mut houses[0].rooms {
+        if room.primary == primary {
+            room.players.push(owner.clone());
+        }
+        if room.coordinator == primary {
+            room.coordinator = owner.clone();
+        }
+    }
+    let group = houses[0]
+        .groups
+        .iter_mut()
+        .find(|group| group.coordinator == primary)
+        .unwrap();
+    group.coordinator = owner.clone();
+    group.members.push(owner);
+    houses
+}
+
+fn bonded_queue_sources() -> Vec<SceneSource> {
+    sources()
+        .into_iter()
+        .filter_map(|mut source| {
+            let reference = match &mut source {
+                SceneSource::Queue { queue } => queue,
+                SceneSource::QueueBackup { backup } => &mut backup.reference,
+                _ => return None,
+            };
+            reference.coordinator = PlayerId("RINCON_DEN_R".into());
+            Some(source)
+        })
+        .collect()
+}
+
+#[test]
+fn retained_bonded_queues_keep_the_hidden_owner_through_edit_plan_and_undo() {
+    for source in bonded_queue_sources() {
+        let houses = bonded_households();
+        let before = original(source.clone(), None);
+        let surface = surface(&before, houses.clone());
+        let observed = surface.scene(&Client::Cli, "Evening").unwrap();
+        let edited = surface
+            .save_scene_with(&Client::Cli, "Evening", &edit(&observed))
+            .unwrap();
+        assert_eq!(stored(&surface).groups[0].source, source);
+        assert_eq!(edited.groups[0].playing, None);
+        assert_eq!(
+            edited.groups[0].source.queue.as_ref().unwrap().coordinator,
+            "RINCON_DEN_R"
+        );
+        let plan = scenes::plan_apply(&stored(&surface), &houses, &[]).unwrap();
+        assert!(plan.ops.iter().any(|op| matches!(
+            op,
+            SceneOp::Queue { coordinator, .. } | SceneOp::QueueBackup { coordinator, .. }
+                if coordinator.0 == "RINCON_DEN_R"
+        )));
+        assert!(
+            plan.ops
+                .iter()
+                .all(|op| !matches!(op, SceneOp::Leave { .. } | SceneOp::Join { .. })),
+            "retaining a hidden owner must not regroup an unchanged bonded room"
+        );
+        surface.undo(&Client::Cli, true).unwrap().unwrap();
+        assert_eq!(stored(&surface), before);
+        assert_eq!(surface.scene(&Client::Cli, "Evening").unwrap(), observed);
+    }
+}
+
+#[test]
+fn retained_bonded_queues_reject_missing_foreign_or_rebound_owners() {
+    for source in bonded_queue_sources() {
+        for changed in ["missing", "different_room", "different_household"] {
+            let mut houses = bonded_households();
+            match changed {
+                "missing" => houses[0]
+                    .players
+                    .retain(|player| player.id.0 != "RINCON_DEN_R"),
+                "different_room" => {
+                    for room in &mut houses[0].rooms {
+                        room.players.retain(|player| player.0 != "RINCON_DEN_R");
+                        if room.name == "Kitchen" {
+                            room.players.push(PlayerId("RINCON_DEN_R".into()));
+                        }
+                    }
+                }
+                "different_household" => houses[0].id = Some(HouseholdId("HH_OTHER".into())),
+                _ => unreachable!(),
+            }
+            let before = original(source.clone(), Some(false));
+            let surface = surface(&before, houses);
+            let request = edit(&surface.scene(&Client::Cli, "Evening").unwrap());
+            let refused = surface
+                .save_scene_with(&Client::Cli, "Evening", &request)
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidArgument, "{changed}");
+            assert_eq!(stored(&surface), before);
+        }
+    }
+}
+
+#[test]
+fn resuming_a_hidden_coordinator_still_validates_its_saved_uri_source() {
+    let houses = bonded_households();
+    let before = original(
+        SceneSource::Uri {
+            uri: "spotify:unsupported:legacy-source".into(),
+            metadata: String::new(),
+        },
+        Some(true),
+    );
+    let surface = surface(&before, houses.clone());
+    let plan = scenes::ScenePlan {
+        ops: vec![SceneOp::Play {
+            coordinator: PlayerId("RINCON_DEN_R".into()),
+        }],
+        notes: Vec::new(),
+    };
+    let Err(failure) = surface.scene_plan_sources_ready(&before, &houses, &plan) else {
+        panic!("legacy source validation must precede any speaker I/O");
+    };
+    assert_eq!(failure.code, ErrorCode::NotImplemented);
 }

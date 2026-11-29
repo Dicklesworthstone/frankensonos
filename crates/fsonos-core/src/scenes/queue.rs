@@ -33,6 +33,59 @@ pub struct QueueReference {
 }
 
 impl QueueReference {
+    /// Check that this bookmark still names a physical player in the selected
+    /// logical room and, when saved, its original household. Hidden bonded
+    /// members may own queues; a matching room name alone is insufficient.
+    /// This does not prove current leadership, revision or reboot continuity:
+    /// recall checks those live before changing playback.
+    pub fn check_room(
+        &self,
+        households: &[HouseholdState],
+        primary: &PlayerId,
+    ) -> Result<(), CoreError> {
+        self.validate().map_err(|why| invalid(&why))?;
+        let mut matches = households.iter().flat_map(|house| {
+            house
+                .rooms
+                .iter()
+                .filter(move |room| room.primary == *primary)
+                .map(move |room| (house, room))
+        });
+        let (house, room) = matches
+            .next()
+            .ok_or_else(|| invalid("the original logical room is missing"))?;
+        if matches.next().is_some()
+            || !room.players.contains(primary)
+            || !room.players.contains(&self.coordinator)
+            || house.player(primary).is_none()
+            || households
+                .iter()
+                .flat_map(|house| &house.players)
+                .filter(|player| player.id == self.coordinator)
+                .count()
+                != 1
+            || house.player(&self.coordinator).is_none()
+            || households
+                .iter()
+                .flat_map(|house| &house.rooms)
+                .filter(|room| room.players.contains(&self.coordinator))
+                .count()
+                != 1
+        {
+            return Err(
+                invalid("the original queue owner is absent or ambiguous in this room").into(),
+            );
+        }
+        if self
+            .household
+            .as_ref()
+            .is_some_and(|saved| house.id.as_ref() != Some(saved))
+        {
+            return Err(invalid("the saved queue belongs to a different household").into());
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         let identity = |value: &str| {
             !value.trim().is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)

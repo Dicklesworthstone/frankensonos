@@ -473,6 +473,16 @@ fn leads(room: &Room) -> bool {
     room.players.contains(&room.coordinator)
 }
 
+/// Keep the actual owner of an already-leading bonded room. A room that
+/// must leave another group becomes a coordinator through its primary.
+fn planned_coordinator(room: &Room) -> &PlayerId {
+    if leads(room) {
+        &room.coordinator
+    } else {
+        &room.primary
+    }
+}
+
 fn check_name(name: &str) -> Result<(), SceneError> {
     let n = name.trim().chars().count();
     if n == 0 || n > MAX_NAME {
@@ -650,7 +660,7 @@ fn plan_sources(
             SnapshotSource::Uri { uri, .. } => Some(uri.as_str()),
             _ => None,
         });
-        let coordinator = lead.primary.clone();
+        let coordinator = planned_coordinator(lead).clone();
         let playing_now = now.is_some_and(|s| s.transport_state == TransportState::Playing);
         if let SceneSource::Tracks { tracks } = &g.source {
             plan.ops.push(SceneOp::Tracks {
@@ -848,7 +858,7 @@ pub fn fade_players(households: &[HouseholdState], plan: &ScenePlan) -> Vec<Play
                 start: true,
                 ..
             }
-            | SceneOp::Play { coordinator } => Some(coordinator),
+            | SceneOp::Play { coordinator } => Some(room_primary(households, coordinator)),
             _ => None,
         })
         .collect();
@@ -863,7 +873,7 @@ pub fn fade_players(households: &[HouseholdState], plan: &ScenePlan) -> Vec<Play
             )
         });
         let leader = leader_after(room, households, plan);
-        if (explicit || starts.contains(&&leader)) && !players.contains(&room.primary) {
+        if (explicit || starts.contains(&leader)) && !players.contains(&room.primary) {
             players.push(room.primary.clone());
         }
     }
@@ -882,11 +892,15 @@ fn leader_after(room: &Room, households: &[HouseholdState], plan: &ScenePlan) ->
         _ => None,
     });
     let lead = moved.unwrap_or_else(|| room.coordinator.clone());
+    room_primary(households, &lead)
+}
+
+fn room_primary(households: &[HouseholdState], player: &PlayerId) -> PlayerId {
     households
         .iter()
         .flat_map(|h| &h.rooms)
-        .find(|r| r.players.contains(&lead))
-        .map_or_else(|| lead.clone(), |r| r.primary.clone())
+        .find(|r| r.players.contains(player))
+        .map_or_else(|| player.clone(), |r| r.primary.clone())
 }
 
 /// Before a faded scene's sources start: silence the rooms whose sound
@@ -903,10 +917,10 @@ fn silence_starting<T: Transport + ?Sized>(
     claimed: &[(PlayerId, u64)],
 ) -> Vec<(PlayerId, u8)> {
     let rooms = || households.iter().flat_map(|h| &h.rooms);
-    let mut starts: Vec<&PlayerId> = Vec::new();
+    let mut starts: Vec<PlayerId> = Vec::new();
     for op in &plan.ops {
         match op {
-            SceneOp::Play { coordinator } => starts.push(coordinator),
+            SceneOp::Play { coordinator } => starts.push(room_primary(households, coordinator)),
             SceneOp::Favorite {
                 coordinator,
                 start: true,
@@ -955,7 +969,7 @@ fn silence_starting<T: Transport + ?Sized>(
                 let idle = control::playback(t, households, coordinator)
                     .is_ok_and(|now| now.transport.state != TransportState::Playing);
                 if idle {
-                    starts.push(coordinator);
+                    starts.push(room_primary(households, coordinator));
                 }
             }
             _ => {}
@@ -976,7 +990,7 @@ fn silence_starting<T: Transport + ?Sized>(
     };
     let mut ins = Vec::new();
     for room in rooms() {
-        if !starts.contains(&&leader_after(room, households, plan)) && !unmuted(&room.primary) {
+        if !starts.contains(&leader_after(room, households, plan)) && !unmuted(&room.primary) {
             continue;
         }
         // A room discovered only after grouping was not part of this scene's
@@ -2041,6 +2055,81 @@ mod tests {
             assert_eq!(plan.ops, [dj(true)], "{playing:?}");
             assert!(plan.ops[0].starts());
             assert_eq!(fade_players(&h, &plan), [pid("A")]);
+        }
+    }
+
+    #[test]
+    fn a_bonded_scenes_sources_and_joins_use_its_owner_while_fades_use_logical_rooms() {
+        let mut h = house(&[&[&["A", "B"], &["C"]]]);
+        h[0].rooms[0].players.push(pid("A-hidden"));
+        h[0].rooms[0].coordinator = pid("A-hidden");
+        h[0].rooms[1].coordinator = pid("A-hidden");
+        h[0].groups[0].coordinator = pid("A-hidden");
+        h[0].groups[0].members.push(pid("A-hidden"));
+        let bookmark = QueueReference {
+            coordinator: pid("A-hidden"),
+            household: None,
+            update_id: 1,
+            track: 1,
+            position_secs: 7,
+            play_mode: None,
+            boot_seq: None,
+        };
+        let uri = "x-rincon-mp3radio://example.invalid/radio";
+        for (source, expected) in [
+            (
+                SceneSource::Keep,
+                SceneOp::Play {
+                    coordinator: pid("A-hidden"),
+                },
+            ),
+            (
+                SceneSource::Uri {
+                    uri: uri.into(),
+                    metadata: String::new(),
+                },
+                SceneOp::Uri {
+                    coordinator: pid("A-hidden"),
+                    uri: uri.into(),
+                    metadata: String::new(),
+                    start: true,
+                },
+            ),
+            (
+                SceneSource::Queue {
+                    queue: bookmark.clone(),
+                },
+                SceneOp::Queue {
+                    coordinator: pid("A-hidden"),
+                    queue: bookmark.clone(),
+                    start: true,
+                },
+            ),
+        ] {
+            let scene = Scene {
+                name: "Bonded".into(),
+                groups: vec![group("A", &["C"], source, true)],
+                volumes: BTreeMap::new(),
+                mutes: BTreeMap::new(),
+                writer: None,
+            };
+            let plan = plan_apply(&scene, &h, &[]).unwrap();
+            assert_eq!(
+                plan.ops,
+                [
+                    SceneOp::Leave {
+                        room: "B".into(),
+                        player: pid("B"),
+                    },
+                    SceneOp::Join {
+                        room: "C".into(),
+                        player: pid("C"),
+                        coordinator: pid("A-hidden"),
+                    },
+                    expected,
+                ]
+            );
+            assert_eq!(fade_players(&h, &plan), [pid("A"), pid("C")]);
         }
     }
 }

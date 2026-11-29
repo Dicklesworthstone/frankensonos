@@ -1,7 +1,9 @@
 //! Exact room membership for the groups a scene declares. Other groups stay
 //! alone; a level-only scene does not regroup anything.
 
-use super::{HouseholdState, Room, Scene, SceneOp, ScenePlan, find_room, leads};
+use super::{
+    HouseholdState, Room, Scene, SceneOp, ScenePlan, find_room, leads, planned_coordinator,
+};
 
 struct Group<'a> {
     household: &'a HouseholdState,
@@ -66,7 +68,7 @@ pub(super) fn plan(scene: &Scene, households: &[HouseholdState], plan: &mut Scen
                 plan.ops.push(SceneOp::Join {
                     room: room.name.clone(),
                     player: room.primary.clone(),
-                    coordinator: g.lead.primary.clone(),
+                    coordinator: planned_coordinator(g.lead).clone(),
                 });
             }
         }

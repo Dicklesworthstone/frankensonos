@@ -1612,7 +1612,7 @@ impl Surface {
                     for group in &scene.groups {
                         if let SceneSource::Uri { uri, .. } = &group.source
                             && scene_room(households, &group.coordinator)
-                                .is_ok_and(|(_, room)| room.primary == *coordinator)
+                                .is_ok_and(|(_, room)| room.players.contains(coordinator))
                         {
                             validate_play_request_source(uri)?;
                         }

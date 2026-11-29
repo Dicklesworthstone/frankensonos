@@ -480,15 +480,16 @@ impl State {
     }
 
     /// Take `p` (and its pair's hidden half) out of its group into a group
-    /// of its own. If it led others, the first visible one becomes their
+    /// of its own. If its room led others, the first visible one becomes their
     /// coordinator (keeping the group id).
     pub(crate) fn make_standalone(&mut self, p: usize) {
         let own = self.secondary_of(p);
+        let coordinator = self.players[p].coordinator;
+        let led_by_room = coordinator == p || Some(coordinator) == own;
         let led: Vec<usize> = self
-            .members(p)
+            .members(coordinator)
             .into_iter()
-            .skip(1)
-            .filter(|&m| Some(m) != own)
+            .filter(|&m| led_by_room && m != p && Some(m) != own)
             .collect();
         if let Some(&heir) = led
             .iter()
@@ -864,15 +865,17 @@ impl State {
     }
 
     fn set_transport_uri(&mut self, p: usize, args: &Args<'_>, now: u64) -> Result<Out, Fault> {
-        // The hidden half of a pair follows its primary.
-        self.require_not_secondary(p)?;
         let uri = args.get("CurrentURI")?.to_string();
         let metadata = args.get("CurrentURIMetaData")?.to_string();
         if let Some(target) = uri.strip_prefix("x-rincon:") {
+            // Only the visible room may issue group changes, even when its
+            // hidden member happens to own the group's transport.
+            self.require_not_secondary(p)?;
             return self.join_uri(p, target);
         }
         // Any other source makes a member leave its group first.
         if self.players[p].coordinator != p {
+            self.require_not_secondary(p)?;
             self.make_standalone(p);
         }
         let own_queue = format!("x-rincon-queue:{}#0", self.players[p].uuid);
@@ -2102,6 +2105,46 @@ mod tests {
         hand(&mut s, den).unwrap();
         assert_eq!(s.members(den), [den, rf]);
         assert_eq!(s.members(kitchen), [kitchen]);
+    }
+
+    #[test]
+    fn a_hidden_coordinator_owns_transport_but_cannot_join_as_a_separate_room() {
+        for generation in [1, 2] {
+            let mut s = State::new(vec![crate::household(generation)], SimClock::default());
+            let primary = s.add_pair("Alpha", SimModel::One, 0);
+            let hidden = s.secondary_of(primary).unwrap();
+            let other = s.add_player("Beta", SimModel::One, 0);
+            s.hand_over(primary, hidden);
+            let set_uri = |s: &mut State, player, uri: &str| {
+                call(
+                    s,
+                    player,
+                    &AV_TRANSPORT,
+                    "SetAVTransportURI",
+                    &[
+                        ("InstanceID", "0"),
+                        ("CurrentURI", uri),
+                        ("CurrentURIMetaData", ""),
+                    ],
+                )
+            };
+            let queue = format!("x-rincon-queue:{}#0", s.players[hidden].uuid);
+            set_uri(&mut s, hidden, &queue).unwrap();
+            assert_eq!(s.members(hidden), [hidden, primary]);
+            for target in [hidden, other] {
+                let uri = format!("x-rincon:{}", s.players[target].uuid);
+                assert_eq!(set_uri(&mut s, hidden, &uri), Err(SONOS_FAILURE));
+            }
+            let uri = format!("x-rincon:{}", s.players[hidden].uuid);
+            set_uri(&mut s, other, &uri).unwrap();
+            assert_eq!(s.members(hidden), [hidden, primary, other]);
+            let foreign = s.add_player("Gamma", SimModel::One, 0);
+            let uri = format!("x-rincon:{}", s.players[foreign].uuid);
+            set_uri(&mut s, primary, &uri).unwrap();
+            assert_eq!(set_uri(&mut s, hidden, &queue), Err(SONOS_FAILURE));
+            assert_eq!(s.members(foreign), [foreign, primary, hidden]);
+            assert_eq!(s.members(other), [other]);
+        }
     }
 
     #[test]

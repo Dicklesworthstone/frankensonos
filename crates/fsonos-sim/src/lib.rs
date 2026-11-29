@@ -128,6 +128,9 @@ pub struct SimPlayerSpec {
     /// Two players bonded as one room: a visible primary (LF) and a hidden
     /// secondary (RF) that follows it through every group change.
     pub stereo_pair: bool,
+    /// Start a bonded room with its hidden member owning the group's queue
+    /// and transport. Group changes still address the visible primary.
+    pub hidden_coordinator: bool,
 }
 
 impl SimPlayerSpec {
@@ -137,6 +140,7 @@ impl SimPlayerSpec {
             room: room.to_string(),
             model,
             stereo_pair: false,
+            hidden_coordinator: false,
         }
     }
 
@@ -146,6 +150,15 @@ impl SimPlayerSpec {
         Self {
             stereo_pair: true,
             ..Self::new(room, model)
+        }
+    }
+
+    /// A stereo pair whose hidden member initially coordinates the room.
+    #[must_use]
+    pub fn pair_with_hidden_coordinator(room: &str, model: SimModel) -> Self {
+        Self {
+            hidden_coordinator: true,
+            ..Self::pair(room, model)
         }
     }
 }
@@ -355,8 +368,8 @@ impl SimBuilder {
         self
     }
 
-    /// Start one listener per player. Each player starts as the coordinator
-    /// of its own group, stopped, at volume 20, with an empty queue.
+    /// Start one listener per player. Each room starts as an independent
+    /// group, stopped, at volume 20, with an empty queue.
     pub fn spawn(self) -> Result<SimHandle, SimError> {
         let clock = SimClock::default();
         let mut state = State::new(
@@ -369,7 +382,11 @@ impl SimBuilder {
         for (h, (_, players)) in self.households.iter().enumerate() {
             for spec in players {
                 if spec.stereo_pair {
-                    state.add_pair(&spec.room, spec.model, h);
+                    let primary = state.add_pair(&spec.room, spec.model, h);
+                    if spec.hidden_coordinator {
+                        let secondary = state.secondary_of(primary).expect("new stereo pair");
+                        state.hand_over(primary, secondary);
+                    }
                 } else {
                     state.add_player(&spec.room, spec.model, h);
                 }

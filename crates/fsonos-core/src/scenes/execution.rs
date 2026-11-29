@@ -335,7 +335,7 @@ fn audience_matches(
         .flat_map(|h| &h.rooms)
         .filter(|r| {
             if let Some(to) = destination(&r.primary) {
-                return *to == original.primary;
+                return original.players.contains(to);
             }
             r.primary == original.primary
                 || (leads(original)

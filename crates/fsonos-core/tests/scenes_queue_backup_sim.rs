@@ -35,13 +35,21 @@ struct Fixture {
 
 impl Fixture {
     fn new(generation: u8) -> Self {
+        Self::with_hidden_owner(generation, false)
+    }
+
+    fn with_hidden_owner(generation: u8, hidden: bool) -> Self {
         let model = if generation == 1 {
             SimModel::Play5Gen1
         } else {
             SimModel::One
         };
         let players = [
-            SimPlayerSpec::new("Alpha", model),
+            if hidden {
+                SimPlayerSpec::pair_with_hidden_coordinator("Alpha", model)
+            } else {
+                SimPlayerSpec::new("Alpha", model)
+            },
             SimPlayerSpec::new("Beta", model),
         ];
         let builder = SimHousehold::builder();
@@ -53,8 +61,13 @@ impl Fixture {
         .spawn()
         .unwrap();
         let lan = sim.lan();
-        let host = sim.player("Alpha").unwrap().ip;
-        let coordinator = PlayerId(sim.player("Alpha").unwrap().uuid.clone());
+        let owner = sim
+            .players()
+            .iter()
+            .find(|player| player.room == "Alpha" && player.hidden == hidden)
+            .unwrap();
+        let host = owner.ip;
+        let coordinator = PlayerId(owner.uuid.clone());
         soap::join_group(&lan, sim.player("Beta").unwrap().ip, &coordinator).unwrap();
         for uri in [DUPLICATE, DUPLICATE, LAST] {
             soap::add_uri_to_queue(&lan, host, uri, "", false).unwrap();
@@ -136,8 +149,8 @@ impl Fixture {
 
 #[test]
 fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time_and_mode() {
-    for generation in [1, 2] {
-        let f = Fixture::new(generation);
+    for (generation, hidden) in [(1, false), (2, false), (1, true), (2, true)] {
+        let f = Fixture::with_hidden_owner(generation, hidden);
         let bookmark = scenes::capture(&f.lan, &f.houses, "Bookmark", &[], 1).unwrap();
         assert!(matches!(
             bookmark.groups[0].source,
@@ -151,11 +164,19 @@ fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time
         assert_eq!(backup.entries[0].uri, backup.entries[1].uri);
         assert_eq!(backup.reference.coordinator, f.coordinator);
         assert_eq!(backup.reference.track, 2);
+        assert_eq!(scene.groups[0].coordinator, "Alpha");
+        backup
+            .reference
+            .check_room(
+                &f.houses,
+                &PlayerId(f.sim.player("Alpha").unwrap().uuid.clone()),
+            )
+            .unwrap();
         let mut store = MemStore::default();
         scenes::save(&mut store, &scene, 1).unwrap();
         let scene = scenes::load(&store, "Saved evening").unwrap();
         f.replace();
-        f.sim.reboot("Alpha", Duration::ZERO).unwrap();
+        f.sim.reboot(&f.coordinator.0, Duration::ZERO).unwrap();
         let start = f.sim.soap_log().len();
         let report = f.apply(&f.lan, &scene);
         assert!(report.is_complete(), "{report:?}");
@@ -176,6 +197,11 @@ fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time
                 .count(),
             1
         );
+        assert!(f.sim.soap_log()[start..].iter().all(|call| {
+            call.action.starts_with("Get")
+                || call.action == "Browse"
+                || call.player == f.coordinator.0
+        }));
         let start = f.sim.soap_log().len();
         let again = f.apply(&f.lan, &scene);
         assert!(again.is_complete() && again.done.is_empty(), "{again:?}");
@@ -185,8 +211,8 @@ fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time
 
 #[test]
 fn paused_queue_reconstruction_never_plays_even_when_the_previous_source_was_playing() {
-    for generation in [1, 2] {
-        let f = Fixture::new(generation);
+    for (generation, hidden) in [(1, false), (2, false), (1, true), (2, true)] {
+        let f = Fixture::with_hidden_owner(generation, hidden);
         soap::pause(&f.lan, f.host).unwrap();
         let scene = f.capture();
         f.replace();
@@ -195,6 +221,26 @@ fn paused_queue_reconstruction_never_plays_even_when_the_previous_source_was_pla
         assert!(report.is_complete(), "{report:?}");
         f.restored(false);
         assert!(!f.writes_since(start).iter().any(|name| name == "Play"));
+    }
+}
+
+#[test]
+fn a_hidden_owners_backup_never_rebuilds_the_new_coordinators_queue() {
+    for generation in [1, 2] {
+        let mut f = Fixture::with_hidden_owner(generation, true);
+        let scene = f.capture();
+        f.replace();
+        f.sim.reelect_coordinator(&f.coordinator.0).unwrap();
+        f.houses[0].apply_topology(&get_zone_group_state(&f.lan, f.host).unwrap());
+        let start = f.sim.soap_log().len();
+        let report = f.apply(&f.lan, &scene);
+        assert!(!report.is_complete() && report.done.is_empty(), "{report:?}");
+        assert!(report.failed[0].1.contains("original coordinator differs"));
+        assert!(f.writes_since(start).is_empty());
+        let primary = f.sim.player("Alpha").unwrap();
+        let queue = browse_snapshot(&f.lan, primary.ip, QUEUE).unwrap();
+        assert_eq!(queue.objects.len(), 1);
+        assert_eq!(queue.objects[0].res.as_ref().unwrap().uri, OLD);
     }
 }
 
