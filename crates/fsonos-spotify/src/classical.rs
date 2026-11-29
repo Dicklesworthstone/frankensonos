@@ -889,7 +889,9 @@ pub struct ClassicalTrack {
     /// Display name: the canonical composer, or the lead artist if unknown
     /// (always, for a song).
     pub composer: String,
-    /// Normalized grouping key for composer (or artist) variety.
+    /// Grouping key for composer (or artist) variety: a classical composer's
+    /// normalized name, or a song's Spotify artist URI when its ID is known
+    /// (otherwise its normalized lead-artist name).
     pub composer_key: String,
     pub known_composer: bool,
     /// Judged classical ([`CandidatePool::build`]): analysed into work and
@@ -987,7 +989,15 @@ pub fn analyze_song(item: &LibraryItem) -> ClassicalTrack {
         .or(item.album_artists.first())
         .cloned()
         .unwrap_or_default();
-    let artist_key = normalize(&artist);
+    // Names are display labels, not identities: unrelated artists can share
+    // one, and an artist can change it. Preserve the old name key when the
+    // library lacks an ID, without guessing one from another artist's name.
+    let artist_key = item
+        .artist_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map_or_else(|| normalize(&artist), |id| format!("spotify:artist:{id}"));
     let title = strip_version_suffix(&item.title);
     let (energy, energy_basis) =
         match version_energy(&item.title).or_else(|| genre_energy(&item.genres)) {

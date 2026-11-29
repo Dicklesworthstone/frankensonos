@@ -67,12 +67,38 @@ impl Work {
         })
     }
 
-    /// The composer's grouping key (shared by every movement).
+    /// The composer's or song artist's grouping key (shared by every
+    /// movement). Songs use the Spotify artist URI when known, otherwise
+    /// their normalized lead-artist name.
     #[must_use]
     pub fn composer_key(&self) -> &str {
         self.movements
             .first()
             .map_or("", |m| m.composer_key.as_str())
+    }
+
+    /// Whether a saved work key identifies this work, including the old
+    /// name-based key of a song that now has a Spotify artist ID. A legacy
+    /// key alone cannot distinguish namesakes or recordings: callers binding
+    /// saved queue entries must also match their complete ordered track URIs.
+    #[must_use]
+    pub fn matches_work_key(&self, key: &str) -> bool {
+        self.work_key == key
+            || self
+                .legacy_song_keys()
+                .is_some_and(|(_, legacy)| legacy == key)
+    }
+
+    /// Historical artist and work keys for feedback saved before songs used
+    /// stable artist IDs. No alias for classical or ID-less songs: their keys
+    /// are unchanged, so looking them up twice would double their evidence.
+    pub(crate) fn legacy_song_keys(&self) -> Option<(String, String)> {
+        if self.is_classical() || !self.composer_key().starts_with("spotify:artist:") {
+            return None;
+        }
+        let artist = normalize(&self.composer);
+        let work = format!("{artist}|{}", normalize(&self.title));
+        Some((artist, work))
     }
 
     /// The work's energy: its first movement's, what the listener hears

@@ -591,6 +591,13 @@ from a genre the DJ was built around.
   only within that set, so an uneven shelf cannot bypass this work-level
   ordering merely to alternate artists. Recent or queued works from other
   rooms retain their cooldown and rotation priority.
+  Songs with cached Spotify lead-artist IDs now use those identities for
+  artist spacing, work cooldowns, lottery entries and new feedback, keeping
+  namesake artists separate. Existing name-keyed feedback, mixed old/new
+  dislike exclusions and saved feed attribution remain compatible; exact
+  ordered track identities bind resumed listening to its recording. Manual
+  name-based preferences and steering, classical composer grouping and songs
+  without IDs retain their existing meaning. See [standing DJ preferences](docs/DJ_PREFERENCES.md).
 - **Start with a direction in one operation.** `dj start` accepts the same
   structured constraints as `dj steer`, with an optional mood and expiry.
   HTTP `POST /dj/start` takes `constraints` and `for_secs`; MCP `dj_start`

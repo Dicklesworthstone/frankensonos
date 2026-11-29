@@ -10,6 +10,27 @@ whether explicit tracks may play. An active room's steering has higher
 precedence than standing taste. Learned feedback and account signals cannot
 outweigh standing restrictions.
 
+## Artists with the same name
+
+For songs with a cached Spotify artist ID, the DJ uses that identity for
+artist spacing, song cooldowns and new learned feedback. Different artists
+with the same displayed name therefore keep separate rotation and feedback
+histories. Different versions of the same song by the same artist still share
+their song cooldown. Classical works keep their composer-based grouping.
+
+Saved feedback from older versions remains effective, including a first
+dislike saved before the upgrade followed by a second dislike afterward.
+Older name-only feedback cannot distinguish namesakes, so it keeps its
+original scope while that name still matches. If an artist changed names
+before ID-based feedback was saved, those old rows cannot reliably identify
+the renamed artist. Tracks without an artist ID retain name-based behavior.
+Saved DJ feeds continue to attribute listening to their exact ordered track
+identities and write new feedback using the current artist identity.
+
+Artist preferences and steering still accept the names you type. A name that
+matches multiple artists deliberately applies to all of them; use a specific
+track or album URI in a pin or ban when that distinction matters.
+
 ## Choose what happens when every candidate is avoided
 
 By default, the DJ relaxes standing avoids when they exclude every remaining

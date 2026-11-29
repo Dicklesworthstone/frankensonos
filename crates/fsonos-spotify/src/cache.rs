@@ -874,6 +874,7 @@ mod tests {
         pop.source_uri = "spotify:track:FakePop000000000000001".into();
         pop.title = "Shape of You".into();
         pop.artists = vec!["Ed Sheeran".into()];
+        pop.artist_id = Some("FakePopArtist000000001".into());
         pop.album = Some("÷".into());
         pop.album_uri = Some("spotify:album:FakePopAlbum0000000001".into());
         pop.album_artists = vec!["Ed Sheeran".into()];
@@ -960,7 +961,10 @@ mod tests {
             pop.is_candidate() && !pop.is_classical,
             "a candidate, in any genre"
         );
-        assert_eq!(pop.work_key.as_deref(), Some("ed sheeran|shape of you"));
+        assert_eq!(
+            pop.work_key.as_deref(),
+            Some("spotify:artist:FakePopArtist000000001|shape of you")
+        );
         let explicit = row("spotify:track:FakeExplicit0000000001");
         assert!(explicit.is_candidate() && explicit.explicit);
         let clair = row("spotify:track:FakeTrack0000000000006");

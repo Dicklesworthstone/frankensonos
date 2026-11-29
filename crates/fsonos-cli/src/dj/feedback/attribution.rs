@@ -1,5 +1,6 @@
 //! Bind a listening observation to the exact recording the feed owns.
 
+use fsonos_spotify::classical::normalize;
 use fsonos_spotify::feed::QueuedWork;
 use fsonos_spotify::works::Completeness;
 
@@ -51,8 +52,20 @@ pub(super) fn movement(
     }
     // A work key is shared across albums and performances. Match the entire
     // ordered recording, not the pool's first work with the same title/key.
+    // A legacy feed also retains its original display names. Those prove its
+    // old key if an artist was renamed before the first upgraded observation;
+    // only the exact recording below can bind that key to a current artist ID.
+    let legacy_song_key = queued.work_key
+        == format!(
+            "{}|{}",
+            normalize(&queued.composer),
+            normalize(&queued.title)
+        );
     let mut candidates = pool.works().iter().filter(|work| {
-        work.work_key == queued.work_key
+        (work.matches_work_key(&queued.work_key)
+            || (legacy_song_key
+                && !work.is_classical()
+                && work.composer_key().starts_with("spotify:artist:")))
             && work
                 .movements
                 .iter()
@@ -74,7 +87,10 @@ pub(super) fn movement(
             .filter(|&seconds| seconds > 0));
     Some(Movement {
         position,
-        work_key: work.work_key.clone(),
+        // Saved feeds may carry a name-based key from before artist IDs
+        // were available. Keep their identity through pool reloads while
+        // the evidence below teaches taste using the current canonical key.
+        work_key: queued.work_key.clone(),
         last: index + 1 == work.movements.len() && work.completeness == Completeness::Complete,
         duration_secs,
         recording: queued.movements.iter().map(|m| m.uri.clone()).collect(),

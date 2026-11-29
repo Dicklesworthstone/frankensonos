@@ -91,6 +91,8 @@ pub mod recent;
 pub mod rehearse;
 pub mod session;
 pub mod show_playback;
+#[cfg(test)]
+mod song_identity_tests;
 pub mod steer;
 pub mod taste;
 #[cfg(test)]

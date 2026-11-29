@@ -881,6 +881,117 @@ fn same_track_observations_retain_attribution_when_the_pool_is_reloaded() {
     assert_eq!(seen.recording, previous.recording);
 }
 
+fn song(artist_id: Option<&str>, track_id: &str, name: &str) -> Work {
+    let item = LibraryItem {
+        source_uri: format!("spotify:track:{track_id}"),
+        title: "Home".into(),
+        artists: vec![name.into()],
+        artist_id: artist_id.map(str::to_owned),
+        album: Some(format!("Album {track_id}")),
+        album_uri: Some(format!("spotify:album:{track_id}")),
+        duration_secs: Some(180),
+        genres: vec!["indie pop".into()],
+        origin: Origin::LikedTrack,
+        ..LibraryItem::default()
+    };
+    let works = group_works(CandidatePool::build(&[item]).tracks());
+    assert_eq!(works.len(), 1);
+    works[0].clone()
+}
+
+#[test]
+fn a_restored_legacy_song_feed_learns_its_artist_id_even_after_a_pool_reload() {
+    let legacy = song(None, "TrackA", "Shared Name");
+    let current = song(Some("ArtistA"), "TrackA", "Renamed Artist");
+    let namesake = song(Some("ArtistB"), "TrackB", "Shared Name");
+    assert_ne!(legacy.work_key, current.work_key);
+    assert!(!current.matches_work_key(&legacy.work_key));
+    let queue = queued(&legacy, 1);
+    let saved = serde_json::to_vec(&feed(queue.clone()).snapshot()).unwrap();
+    let restored = QueueFeed::restore(
+        serde_json::from_slice(&saved).unwrap(),
+        DjConfig::default(),
+        1,
+    );
+    let pool = WorkPool::from_works(vec![namesake, current.clone()]);
+    let mut state = playback(&queue, 0);
+    let mut listening = Listening::default();
+    let mut store = MemStore::default();
+    assert!(!implicit(
+        &mut listening,
+        &restored,
+        &pool,
+        &mut store,
+        &state,
+        0,
+        1000,
+    ));
+    let seen = &listening.current.as_ref().unwrap().0;
+    assert_eq!(seen.work_key, legacy.work_key);
+    assert_eq!(
+        seen.evidence,
+        FeedbackSignal::about(&current, Signal::FullListen, 0)
+    );
+
+    let reloaded = WorkPool::default();
+    assert!(!implicit(
+        &mut listening,
+        &restored,
+        &reloaded,
+        &mut store,
+        &state,
+        90,
+        1090,
+    ));
+    assert_eq!(listening.current.as_ref().unwrap().1, 90);
+    state.transport = Some(TransportState::Stopped);
+    assert!(implicit(
+        &mut listening,
+        &restored,
+        &reloaded,
+        &mut store,
+        &state,
+        180,
+        1180,
+    ));
+    let expected = FeedbackSignal::about(&current, Signal::FullListen, 1180).to_store();
+    assert_eq!(store.feedback_between(0..2000).unwrap(), [expected.clone()]);
+    assert!(!implicit(
+        &mut listening,
+        &restored,
+        &reloaded,
+        &mut store,
+        &state,
+        181,
+        1181,
+    ));
+    assert_eq!(store.feedback_between(0..2000).unwrap(), [expected]);
+}
+
+#[test]
+fn a_legacy_song_key_cannot_attribute_a_different_namesakes_recording() {
+    let legacy = song(None, "TrackA", "Shared Name");
+    let namesake = song(Some("ArtistB"), "TrackB", "Shared Name");
+    assert!(namesake.matches_work_key(&legacy.work_key));
+    let queue = queued(&legacy, 1);
+    let state = playback(&queue, 0);
+    let pool = WorkPool::from_works(vec![namesake]);
+    assert!(observed(&[queue], &pool, &state, None).is_none());
+}
+
+#[test]
+fn exact_tracks_cannot_override_a_conflicting_canonical_or_malformed_legacy_key() {
+    let current = song(Some("ArtistA"), "TrackA", "Renamed Artist");
+    let old = song(Some("ArtistB"), "TrackA", "Shared Name");
+    let pool = WorkPool::from_works(vec![current]);
+    for key in [old.work_key.as_str(), "unrelated artist|home"] {
+        let mut queue = queued(&old, 1);
+        queue.work_key = key.into();
+        let state = playback(&queue, 0);
+        assert!(observed(&[queue], &pool, &state, None).is_none());
+    }
+}
+
 #[test]
 fn completed_feedback_keeps_its_recording_metadata_through_reload_and_is_written_once() {
     for classical in [true, false] {

@@ -93,7 +93,8 @@ pub struct FeedbackSignal {
     /// A performer, normalized ([`normalize`]): a classical work's lead
     /// performer, a song's first featured artist.
     pub performer: Option<String>,
-    /// A song's lead artist, normalized (its [`Work::composer_key`]).
+    /// A song's lead artist ([`Work::composer_key`]): Spotify artist URI
+    /// when known, otherwise its normalized name. Older rows use names.
     #[serde(default)]
     pub artist_key: Option<String>,
     /// A song's album ([`Work::album_key`]).
@@ -241,7 +242,9 @@ pub fn performers(work: &Work) -> Vec<String> {
 /// Feedback decayed to one moment: weight multipliers per work, composer or
 /// artist (one namespace: a song cached before artist keys keyed its artist
 /// as the composer), performer, album and genre, and the works two dislikes
-/// keep out.
+/// keep out. ID-keyed songs also inherit their old name-keyed evidence:
+/// those rows cannot distinguish namesakes, so retain their original broad
+/// meaning. New song signals carry IDs and do not share that ambiguity.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FeedbackModel {
     /// The moment it was decayed to (unix seconds).
@@ -254,6 +257,9 @@ pub struct FeedbackModel {
     genres: HashMap<String, f64>,
     /// Work key → until when (unix seconds) it is excluded.
     excluded: HashMap<String, i64>,
+    /// Latest dislike per stored key, to combine a legacy dislike with one
+    /// saved under the song's stable ID after an upgrade.
+    disliked_at: HashMap<String, i64>,
 }
 
 impl FeedbackModel {
@@ -301,6 +307,9 @@ impl FeedbackModel {
         }
         for (work, mut at) in dislikes {
             at.sort_unstable();
+            if let Some(&latest) = at.last() {
+                model.disliked_at.insert(work.to_owned(), latest);
+            }
             let until = at
                 .windows(2)
                 .filter(|pair| pair[1] - pair[0] < EXCLUSION_SECS)
@@ -317,9 +326,28 @@ impl FeedbackModel {
     /// Twice-disliked works are out until 180 days after the second dislike.
     #[must_use]
     pub fn excludes(&self, work: &Work) -> bool {
-        self.excluded
+        let excluded = |key: &str| self.excluded.get(key).is_some_and(|&until| self.at < until);
+        if excluded(&work.work_key) {
+            return true;
+        }
+        let Some((_, legacy)) = work.legacy_song_keys() else {
+            return false;
+        };
+        if excluded(&legacy) {
+            return true;
+        }
+        let Some((&new, &old)) = self
+            .disliked_at
             .get(&work.work_key)
-            .is_some_and(|&until| self.at < until)
+            .zip(self.disliked_at.get(&legacy))
+        else {
+            return false;
+        };
+        // Within each key, two dislikes are handled above. The latest from
+        // each is sufficient for a pair spanning keys: any older pair whose
+        // successor lies a full window later has already expired.
+        new.abs_diff(old) < EXCLUSION_SECS.unsigned_abs()
+            && self.at.saturating_sub(new.max(old)) < EXCLUSION_SECS
     }
 
     /// The weight multiplier for `work`, per-mille: the product of its work,
@@ -329,8 +357,28 @@ impl FeedbackModel {
     #[must_use]
     pub fn multiplier_pm(&self, work: &Work) -> u64 {
         let mut scores: Vec<f64> = Vec::new();
-        scores.extend(self.works.get(&work.work_key));
-        scores.extend(self.composers.get(work.composer_key()));
+        let legacy = work.legacy_song_keys();
+        // Sum evidence for the same dimension before clamping its factor.
+        // Applying the aliases as separate multipliers would make an upgrade
+        // change the effect of otherwise identical old and new signals.
+        let score = |map: &HashMap<String, f64>, key: &str, alias: Option<&str>| {
+            let current = map.get(key).copied();
+            let prior = alias.and_then(|name| map.get(name)).copied();
+            match (current, prior) {
+                (Some(a), Some(b)) => Some(a + b),
+                (a, b) => a.or(b),
+            }
+        };
+        scores.extend(score(
+            &self.works,
+            &work.work_key,
+            legacy.as_ref().map(|(_, key)| key.as_str()),
+        ));
+        scores.extend(score(
+            &self.composers,
+            work.composer_key(),
+            legacy.as_ref().map(|(key, _)| key.as_str()),
+        ));
         for performer in performers(work) {
             scores.extend(self.performers.get(&performer));
         }
