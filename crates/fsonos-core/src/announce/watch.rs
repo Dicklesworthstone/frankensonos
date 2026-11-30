@@ -133,9 +133,10 @@ impl<T: Transport + ?Sized> Watch<'_, T> {
         // Status is independent of state: a failed clip can still say
         // PLAYING/TRANSITIONING, or reach STOPPED without having delivered.
         // An explicit newer pause keeps its existing leave-alone semantics.
-        if (self.renderer_failed || info.status == "ERROR_OCCURRED")
-            && state != TransportState::Paused
-        {
+        // A callback during the final ownership checks can require another
+        // inspection after the renderer has already cleared its failure.
+        self.renderer_failed |= info.status == "ERROR_OCCURRED";
+        if self.renderer_failed && state != TransportState::Paused {
             return Err(Interrupted::Failed(
                 "announcement renderer reported ERROR_OCCURRED; delivery failed and the clip was not replayed"
                     .into(),

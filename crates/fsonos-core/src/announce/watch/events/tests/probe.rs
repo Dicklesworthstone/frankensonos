@@ -301,3 +301,94 @@ fn deadline_respects_manual_pause_and_recovers_a_lost_stop_reply() {
         }
     }
 }
+
+#[test]
+fn confirmed_renderer_failure_survives_a_topology_callback_and_healthy_eof() {
+    struct FailedOnce {
+        lan: SimLan,
+        events: Sender<LiveEvent>,
+        reads: AtomicUsize,
+    }
+
+    impl Transport for FailedOnce {
+        fn soap_post(
+            &self,
+            host: IpAddr,
+            path: &str,
+            action: &str,
+            body: &str,
+        ) -> Result<String, ProtoError> {
+            let reply = self.lan.soap_post(host, path, action, body)?;
+            if action.trim_matches('"').ends_with("#GetTransportInfo")
+                && self.reads.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                // A topology notification with no layout change crosses the
+                // read. The renderer reaches a healthy-looking EOF just after
+                // its one explicit failure, before the required second probe.
+                self.events.send(LiveEvent::Topology).unwrap();
+                soap::stop(&self.lan, host)?;
+                return Ok(reply.replace(">OK<", ">ERROR_OCCURRED<"));
+            }
+            Ok(reply)
+        }
+    }
+
+    let sim = SimHousehold::builder()
+        .s2([SimPlayerSpec::new("Alpha", SimModel::One)])
+        .spawn()
+        .unwrap();
+    let lan = sim.lan();
+    let host = sim.player("Alpha").unwrap().ip;
+    let clip = Clip {
+        url: CLIP.into(),
+        title: "Failed chime".into(),
+        duration: Duration::from_secs(1),
+    };
+    soap::set_av_transport_uri(&lan, host, CLIP, &clip.didl()).unwrap();
+    soap::play(&lan, host).unwrap();
+    let mut household = HouseholdState::default();
+    household.apply_topology(&get_zone_group_state(&lan, host).unwrap());
+    let plan = plan_group(&household, &[&household.rooms[0]]).unwrap();
+    let (send, incoming) = mpsc::channel();
+    send.send(LiveEvent::Playback {
+        player: plan.lead.clone(),
+        changes: Changes {
+            track: Some((None, Some(CLIP.into()))),
+            transport: Some((None, TransportState::Playing)),
+            ..Changes::default()
+        },
+    })
+    .unwrap();
+    let transport = FailedOnce {
+        lan,
+        events: send,
+        reads: AtomicUsize::new(0),
+    };
+    let outcome = super::super::super::wait(
+        &transport,
+        &household,
+        &plan,
+        &clip,
+        super::super::super::Start {
+            at: Instant::now(),
+            checkpoint: None,
+        },
+        clip.duration,
+        Duration::from_millis(1),
+        Some(&incoming),
+        None,
+    );
+    assert!(matches!(
+        outcome,
+        Err(Interrupted::Failed(why)) if why.contains("ERROR_OCCURRED")
+    ));
+    assert!(transport.reads.load(Ordering::Relaxed) >= 2);
+    assert_eq!(
+        sim.soap_log()
+            .iter()
+            .filter(|entry| entry.action == "Stop")
+            .count(),
+        1,
+        "the watcher must leave the already-stopped renderer quiet"
+    );
+}
