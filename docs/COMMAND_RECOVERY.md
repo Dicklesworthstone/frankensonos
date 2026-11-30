@@ -105,6 +105,16 @@ ownership loss cannot authorize a command against the new music. These bounded
 reads apply to acknowledged replies as well as lost replies, without repeating
 completed writes. A change after the final read remains possible.
 
+After an acknowledged Play, direct-source starts, ordinary and ordered queue
+starts, and resume make one optional transport-status observation. An explicit
+`ERROR_OCCURRED` returns `OUTCOME_UNCERTAIN`, even if the speaker still reports
+`PLAYING` or `TRANSITIONING`. The completed Play and its earlier stages are
+never repeated. A buffering state, absent or unrecognized status, or failed
+observation preserves the acknowledgement; this check adds no polling or wait
+for playback. Lost acknowledgements retain their stronger Playing and ownership
+confirmation. This detects an immediate reported renderer failure, not audibility
+or errors that arise later.
+
 Pause and stop confirm a lost reply only when the expected coordinator still
 owns the endpoint before and after the state observation. A stopped or paused
 unrelated player cannot confirm success. A definite Pause/701 refusal can fall

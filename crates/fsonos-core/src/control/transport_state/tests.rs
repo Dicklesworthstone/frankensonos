@@ -84,10 +84,11 @@ fn refused() -> ProtoError {
 }
 
 #[test]
-fn acknowledged_play_checks_ownership_once_before_writing() {
+fn acknowledged_play_checks_ownership_before_writing_and_observes_status_once() {
     let t = Script::new(vec![
         topology("synthetic-player"),
         ("Play", Ok(reply("Play", ""))),
+        status("PLAYING"),
     ]);
     play(&t, host(), &player()).unwrap();
     t.done();

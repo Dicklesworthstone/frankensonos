@@ -1,6 +1,6 @@
-//! Lost Play replies while the renderer is transitioning. State is read
-//! through real simulator sockets; only the transient reply is injected.
-//! Neither queue nor direct-source recovery may replay a playback write.
+//! Acknowledged and lost Play replies while the renderer starts or fails.
+//! State is read through real simulator sockets; only the status or transient
+//! reply is injected. No start or resume may replay a playback write.
 
 use fsonos_core::{CoreError, HouseholdState, control};
 use fsonos_proto::content::{QUEUE, browse_all};
@@ -305,5 +305,191 @@ fn failed_transition_reads_stop_recovery_and_preserve_the_original_play_error() 
         assert_writes(&transport, queue);
         assert_eq!(transport.status_reads.get(), 1);
         assert_eq!(f.state(), TransportState::Playing);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AcceptedStatus {
+    Reported {
+        state: &'static str,
+        status: Option<&'static str>,
+    },
+    Unreadable,
+    Malformed,
+}
+
+struct Acknowledged {
+    inner: SimLan,
+    status: AcceptedStatus,
+    played: Cell<bool>,
+    status_reads: Cell<u32>,
+    writes: RefCell<Vec<String>>,
+}
+
+impl Acknowledged {
+    fn new(sim: &SimHandle, status: AcceptedStatus) -> Self {
+        Self {
+            inner: sim.lan(),
+            status,
+            played: Cell::new(false),
+            status_reads: Cell::new(0),
+            writes: RefCell::default(),
+        }
+    }
+}
+
+impl Transport for Acknowledged {
+    fn soap_post(
+        &self,
+        host: IpAddr,
+        path: &str,
+        action: &str,
+        body: &str,
+    ) -> Result<String, ProtoError> {
+        let name = action
+            .trim_matches('"')
+            .rsplit('#')
+            .next()
+            .unwrap_or(action);
+        if !name.starts_with("Get") && name != "Browse" {
+            self.writes.borrow_mut().push(name.into());
+        }
+        let response = self.inner.soap_post(host, path, action, body)?;
+        if name == "Play" {
+            assert!(
+                !self.played.replace(true),
+                "an acknowledged Play was repeated"
+            );
+        }
+        if name != "GetTransportInfo" || !self.played.get() {
+            return Ok(response);
+        }
+        self.status_reads.set(self.status_reads.get() + 1);
+        assert_eq!(self.status_reads.get(), 1, "acknowledgement must not poll");
+        match self.status {
+            AcceptedStatus::Unreadable => Err(ProtoError::Network {
+                target: host.to_string(),
+                detail: "optional acknowledged status read unavailable".into(),
+            }),
+            AcceptedStatus::Malformed => Ok("unreadable status response".into()),
+            AcceptedStatus::Reported { state, status } => {
+                let response = response.replacen(">PLAYING<", &format!(">{state}<"), 1);
+                let status = status.map_or_else(String::new, |status| {
+                    format!("<CurrentTransportStatus>{status}</CurrentTransportStatus>")
+                });
+                Ok(response.replace(
+                    "<CurrentTransportStatus>OK</CurrentTransportStatus>",
+                    &status,
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AcknowledgedStart {
+    Direct,
+    Queue,
+    Ordered,
+    Resume,
+}
+
+impl AcknowledgedStart {
+    fn run(self, fixture: &Fixture, transport: &Acknowledged) -> Result<(), CoreError> {
+        match self {
+            Self::Direct => control::play_uri(transport, &fixture.houses, &fixture.id, STREAM, ""),
+            Self::Queue => control::play_queue_from(transport, &fixture.houses, &fixture.id, 2),
+            Self::Ordered => {
+                control::play_queue_from_in_order(transport, &fixture.houses, &fixture.id, 2)
+            }
+            Self::Resume => {
+                control::play_queue_from(&fixture.sim.lan(), &fixture.houses, &fixture.id, 2)?;
+                soap::pause(&fixture.sim.lan(), fixture.host)?;
+                control::resume(transport, &fixture.houses, &fixture.id)
+            }
+        }
+    }
+
+    fn writes(self) -> &'static [&'static str] {
+        match self {
+            Self::Direct => &["SetAVTransportURI", "Play"],
+            Self::Queue => &["SetAVTransportURI", "Seek", "Play"],
+            Self::Ordered => &["SetAVTransportURI", "SetPlayMode", "Seek", "Play"],
+            Self::Resume => &["Play"],
+        }
+    }
+}
+
+const ACKNOWLEDGED_STARTS: [AcknowledgedStart; 4] = [
+    AcknowledgedStart::Direct,
+    AcknowledgedStart::Queue,
+    AcknowledgedStart::Ordered,
+    AcknowledgedStart::Resume,
+];
+
+#[test]
+fn an_acknowledged_play_reports_an_explicit_renderer_failure_without_replay() {
+    for generation in [1, 2] {
+        let fixture = Fixture::new(generation);
+        for start in ACKNOWLEDGED_STARTS {
+            for state in ["PLAYING", "TRANSITIONING", "STOPPED", "UNKNOWN"] {
+                let transport = Acknowledged::new(
+                    &fixture.sim,
+                    AcceptedStatus::Reported {
+                        state,
+                        status: Some("ERROR_OCCURRED"),
+                    },
+                );
+                let error = start.run(&fixture, &transport).unwrap_err();
+                let CoreError::Uncertain(detail) = error else {
+                    panic!("a completed Play must not authorize recovery: {start:?}: {error:?}");
+                };
+                assert!(detail.contains("ERROR_OCCURRED"));
+                assert!(detail.contains("Play was not repeated"));
+                assert!(!fsonos_core::heal::is_unreachable(&CoreError::Uncertain(
+                    detail
+                )));
+                assert_eq!(transport.writes.borrow().as_slice(), start.writes());
+                assert_eq!(transport.status_reads.get(), 1);
+                assert_eq!(fixture.queue(), [FIRST, SECOND]);
+            }
+        }
+    }
+}
+
+#[test]
+fn acknowledged_buffering_and_unavailable_status_remain_accepted_without_waiting() {
+    for generation in [1, 2] {
+        let fixture = Fixture::new(generation);
+        for start in ACKNOWLEDGED_STARTS {
+            for status in [
+                AcceptedStatus::Reported {
+                    state: "PLAYING",
+                    status: Some("OK"),
+                },
+                AcceptedStatus::Reported {
+                    state: "TRANSITIONING",
+                    status: Some("OK"),
+                },
+                AcceptedStatus::Reported {
+                    state: "STOPPED",
+                    status: None,
+                },
+                AcceptedStatus::Reported {
+                    state: "UNKNOWN",
+                    status: Some("NOT_IMPLEMENTED"),
+                },
+                AcceptedStatus::Unreadable,
+                AcceptedStatus::Malformed,
+            ] {
+                let transport = Acknowledged::new(&fixture.sim, status);
+                start.run(&fixture, &transport).unwrap_or_else(|error| {
+                    panic!("acknowledged {start:?} with {status:?}: {error}")
+                });
+                assert_eq!(transport.writes.borrow().as_slice(), start.writes());
+                assert_eq!(transport.status_reads.get(), 1);
+                assert_eq!(fixture.queue(), [FIRST, SECOND]);
+            }
+        }
     }
 }

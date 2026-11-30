@@ -17,7 +17,11 @@ pub(super) fn play<T: Transport + ?Sized>(
     coordinator: &PlayerId,
 ) -> Result<(), CoreError> {
     super::require_coordinator(t, host, coordinator)?;
-    Ok(complete("Play", soap::play(t, host), || {
+    let result = soap::play(t, host);
+    if result.is_ok() {
+        return source_start::observe_acknowledged_play(t, host);
+    }
+    Ok(complete("Play", result, || {
         source_start::wait_for_playing(t, host, || {
             crate::topology::coordinator_at(&read_at(t, host, coordinator)?, host, coordinator)
         })

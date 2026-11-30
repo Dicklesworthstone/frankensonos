@@ -8,7 +8,7 @@
 //! retains retry permission; failures after selection report partial progress
 //! so outer recovery cannot replay the completed stages.
 
-use super::source_start::wait_for_playing;
+use super::source_start::{observe_acknowledged_play, wait_for_playing};
 use crate::CoreError;
 use crate::topology::read_at;
 use fsonos_proto::content::{BrowseSnapshot, QUEUE, browse_range_snapshot};
@@ -164,6 +164,8 @@ fn start<T: Transport + ?Sized>(
                     after_selection(error)
                 });
             }
+        } else if stage == Stage::Play {
+            observe_acknowledged_play(transport, host)?;
         }
         if !autoplay {
             let inactive = (|| -> Result<bool, ProtoError> {

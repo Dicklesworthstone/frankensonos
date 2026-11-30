@@ -65,9 +65,9 @@ pub mod room_config;
 pub mod scenes;
 pub mod schedules;
 pub mod sonos_playlists;
-mod track_search;
 pub mod spotify_auth;
 pub mod spotify_search;
+mod track_search;
 
 pub mod announce;
 mod audience;
@@ -1512,13 +1512,7 @@ impl Surface {
         let (mut rows, names) = if let Some(query) = query {
             let found = self
                 .with_store(|s| {
-                    crate::reads::search_play_history(
-                        &*s,
-                        key.as_deref(),
-                        query,
-                        before,
-                        limit + 1,
-                    )
+                    crate::reads::search_play_history(&*s, key.as_deref(), query, before, limit + 1)
                 })?
                 .unwrap_or_default();
             (found.rows, Some(found.names))
@@ -2626,7 +2620,13 @@ mod tests {
         let (out, sent) = resume(&Client::McpStdio);
         let lowered = sent.iter().filter(|a| *a == "SetVolume").count();
         assert_eq!(lowered, 2, "{sent:?}");
-        assert_eq!(sent.last().map(String::as_str), Some("Play"), "{sent:?}");
+        assert_eq!(
+            sent.iter()
+                .rfind(|action| !action.starts_with("Get") && *action != "Browse")
+                .map(String::as_str),
+            Some("Play"),
+            "{sent:?}"
+        );
         let clamped: Vec<&Note> = out
             .notes
             .iter()
@@ -2638,9 +2638,9 @@ mod tests {
             "{:?}",
             clamped[0]
         );
-        // The CLI runs uncapped: only endpoint ownership is read.
+        // The CLI runs uncapped: verify endpoint ownership and the start reply.
         let (out, sent) = resume(&Client::Cli);
-        assert_eq!(sent, ["GetZoneGroupState", "Play"]);
+        assert_eq!(sent, ["GetZoneGroupState", "Play", "GetTransportInfo"]);
         assert!(out.notes.is_empty(), "{:?}", out.notes);
     }
 

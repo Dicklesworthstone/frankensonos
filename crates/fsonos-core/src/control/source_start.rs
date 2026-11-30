@@ -2,6 +2,8 @@
 //! Read-back must establish the requested source and coordinator before
 //! advancing, including after acknowledged source selection. A lost Play
 //! reply also needs Playing without an explicitly reported renderer error.
+//! An acknowledged Play gets one optional status read for an explicit error;
+//! buffering or unavailable status never turns its acknowledgement into failure.
 //! A definite refusal of source selection retains the caller's existing
 //! recovery. After selection, a failed Play or silent-load read-back
 //! must not replay the already completed source change.
@@ -127,9 +129,31 @@ fn start<T: Transport + ?Sized>(
                 });
             }
             tracing::warn!(cause = %error, "source start confirmed without replaying its write");
+        } else if matches!(stage, Stage::Play) {
+            observe_acknowledged_play(transport, host)?;
         }
     }
     Ok(())
+}
+
+/// A successful SOAP reply can still accompany an immediate renderer failure.
+/// Observe once, without waiting for buffered sources or requiring a readable
+/// state after an acknowledged command. A known failure cannot authorize a
+/// second Play or restarting source/queue selection.
+pub(super) fn observe_acknowledged_play<T: Transport + ?Sized>(
+    transport: &T,
+    host: IpAddr,
+) -> Result<(), CoreError> {
+    if soap::get_transport_info(transport, host).is_ok_and(|info| info.status == "ERROR_OCCURRED") {
+        Err(CoreError::Uncertain(
+            "Play was acknowledged but the renderer reported ERROR_OCCURRED; \
+             playback was not confirmed and Play was not repeated; \
+             inspect the current source before trying again"
+                .into(),
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// A completed SetAVTransportURI is a mutation even when Play was explicitly

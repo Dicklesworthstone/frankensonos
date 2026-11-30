@@ -128,6 +128,7 @@ fn group_commands_reach_the_coordinator_address() {
             (ip("192.0.2.13"), "Pause".into()),
             (ip("192.0.2.13"), "GetZoneGroupState".into()),
             (ip("192.0.2.13"), "Play".into()),
+            (ip("192.0.2.13"), "GetTransportInfo".into()),
             (ip("192.0.2.13"), "GetPositionInfo".into()),
             (ip("192.0.2.13"), "GetZoneGroupState".into()),
             (ip("192.0.2.13"), "Next".into()),
@@ -207,9 +208,10 @@ fn play_uri_sets_the_uri_then_plays() {
             .2
             .contains("x-rincon-mp3radio://example.invalid/stream")
     );
-    assert_eq!(sent.last().unwrap().1, "Play");
+    assert_eq!(sent[sent.len() - 2].1, "Play");
+    assert_eq!(sent.last().unwrap().1, "GetTransportInfo");
     assert!(
-        sent[2..sent.len() - 1]
+        sent[2..sent.len() - 2]
             .iter()
             .all(|(_, action, _)| action.starts_with("Get"))
     );
@@ -989,7 +991,14 @@ fn a_refused_container_relearns_once_then_reports_stale() {
     let adds = t.adds.borrow();
     assert_eq!(adds.len(), 2, "exactly one retry");
     assert!(adds[0].contains("sn=1<") && adds[1].contains("sn=7<"));
-    assert_eq!(t.actions.borrow().last().map(String::as_str), Some("Play"));
+    assert_eq!(
+        t.actions
+            .borrow()
+            .iter()
+            .rfind(|action| !action.starts_with("Get") && action.as_str() != "Browse")
+            .map(String::as_str),
+        Some("Play")
+    );
 
     let t = ContainerDrift::new(true);
     let err = play(&t).unwrap_err();
