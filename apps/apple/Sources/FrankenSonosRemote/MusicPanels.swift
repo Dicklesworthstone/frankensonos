@@ -56,10 +56,14 @@ private enum MusicLibraryMode: String, CaseIterable {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    .disabled(pending != nil || problem != nil)
                     .accessibilityHint("Opens this saved position in the playlist.")
                 }
                 if let next = matches.nextOffset {
-                    Button("Continue after position \(next)") { start(at: next) }
+                    Button(problem == nil ? "Continue after position \(next)" : "Retry after position \(next)") {
+                        start(at: next)
+                    }
+                    .disabled(pending != nil)
                 }
             }
         }
@@ -73,6 +77,7 @@ private enum MusicLibraryMode: String, CaseIterable {
                 matches = found
             } catch {
                 guard !Task.isCancelled && pending?.id == search.id else { return }
+                if matches?.canRetryContinuation(at: search.offset, after: error) != true { matches = nil }
                 if !(error is CancellationError) { problem = error.localizedDescription }
             }
             pending = nil
@@ -80,8 +85,9 @@ private enum MusicLibraryMode: String, CaseIterable {
     }
 
     private func start(at offset: UInt32) {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending == nil else { return }
-        matches = nil; problem = nil; pending = Search(query: text, offset: offset)
+        guard !model.panelLoading && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending == nil else { return }
+        if offset == 0 { matches = nil }
+        problem = nil; pending = Search(query: text, offset: offset)
     }
 }
 
@@ -381,6 +387,7 @@ private enum MusicLibraryMode: String, CaseIterable {
                 }
                 if page.total > 0 {
                     SavedPlaylistSearch(model: model, request: request, page: page)
+                        .disabled(model.panelLoading)
                         .id(request.zone.id).id(page.playlist.id).id(page.revision)
                 }
                 Text("Add up to ten observed entries to a selection, in any order. Add the same entry again for an intentional repeat. The playlist menu above still plays or queues the complete saved playlist.")

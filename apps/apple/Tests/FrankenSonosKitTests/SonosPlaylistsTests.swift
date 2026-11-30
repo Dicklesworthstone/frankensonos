@@ -132,6 +132,18 @@ private func nativePlaylistWait(_ condition: @Sendable () async -> Bool) async t
 }
 
 @Suite("Saved Sonos playlist native contract") struct SonosPlaylistsTests {
+    @Test func onlyTransientFailuresPreserveTheExactSearchContinuation() throws {
+        let data = try nativeContents(["query": .string("Repeated"), "scanned": .integer(2), "complete": .bool(false)])
+        let page = try DaemonClient.decode(SonosPlaylistSearchPage.self, from: data)
+        #expect(page.canRetryContinuation(at: 2, after: URLError(.timedOut)))
+        #expect(page.canRetryContinuation(at: 2, after: ClientError.http(503, "Unavailable")))
+        #expect(page.canRetryContinuation(at: 2, after: APIProblem(code: "PLAYER_UNREACHABLE", detail: "", hint: nil)))
+        #expect(!page.canRetryContinuation(at: 1, after: URLError(.timedOut)))
+        #expect(!page.canRetryContinuation(at: 2, after: APIProblem(code: "QUEUE_CHANGED", detail: "", hint: nil)))
+        #expect(!page.canRetryContinuation(at: 2, after: ClientError.unreadable))
+        #expect(!page.canRetryContinuation(at: 2, after: CancellationError()))
+    }
+
     @Test func catalogUsesTheQualifiedHouseholdAndOnlyReads() async throws {
         let transport = NativePlaylistsTransport(), client = try nativePlaylistClient(transport)
         let values = try await client.sonosPlaylists(nativePlaylistZone("S1"))

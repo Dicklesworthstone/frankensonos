@@ -179,6 +179,20 @@ public struct SonosPlaylistSearchPage: Decodable, Equatable, Sendable {
     public let nextOffset: UInt32?
     public let items: [SonosPlaylistItem]
 
+    /// A failed continuation can retry its exact revision-bound read. A changed
+    /// playlist, unrecognized response or different section retires the results.
+    public func canRetryContinuation(at offset: UInt32, after error: any Error) -> Bool {
+        guard nextOffset == offset else { return false }
+        if let failure = error as? URLError { return failure.code != .cancelled }
+        if let failure = error as? APIProblem {
+            return ["PLAYER_UNREACHABLE", "NOT_READY", "INTERNAL"].contains(failure.code)
+        }
+        if let failure = error as? ClientError, case .http(let status, _) = failure {
+            return status == 408 || status == 429 || (500...599).contains(status)
+        }
+        return false
+    }
+
     func validated(from page: SonosPlaylistContents, query term: String, offset start: UInt32) throws -> Self {
         let end = UInt64(offset) + UInt64(scanned)
         guard playlist.sameSelection(as: page.playlist), zone.utf8.elementsEqual(page.zone.utf8),
