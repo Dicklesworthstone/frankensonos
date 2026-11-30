@@ -153,6 +153,11 @@ enum Fault {
     SeekAfterAppend,
     SourceAfterAppend,
     ModeAfterAppend,
+    OriginSelection,
+    OriginQueue,
+    OriginPause,
+    OriginSeek,
+    OriginMode,
     LoseStop,
     OmitStop,
     LoseRemoval,
@@ -164,6 +169,7 @@ enum Fault {
 
 struct Replies {
     inner: SimLan,
+    source: IpAddr,
     target: IpAddr,
     fault: Fault,
     adds: Cell<usize>,
@@ -176,6 +182,7 @@ impl Replies {
     fn new(f: &Fixture, fault: Fault) -> Self {
         Self {
             inner: f.sim.lan(),
+            source: f.source,
             target: f.target,
             fault,
             adds: Cell::new(0),
@@ -228,6 +235,13 @@ impl Replies {
         }
         if n == 3 {
             match self.fault {
+                Fault::OriginSelection => soap::seek_track(&self.inner, self.source, 1)?,
+                Fault::OriginQueue => {
+                    soap::enqueue_uri(&self.inner, self.source, OTHER, "", 0, false)?;
+                }
+                Fault::OriginPause => soap::pause(&self.inner, self.source)?,
+                Fault::OriginSeek => soap::seek_position(&self.inner, self.source, 2)?,
+                Fault::OriginMode => set_play_mode(&self.inner, self.source, PlayMode::Shuffle)?,
                 Fault::ReplacePrefix => {
                     soap::remove_track_range_from_queue(&self.inner, host, 0, 1, 1)?;
                     soap::enqueue_uri(&self.inner, host, OTHER, "", 1, false)?;
@@ -647,5 +661,46 @@ fn owner_seek_after_queue_load_stops_transfer_before_mode_seek_or_play() {
             .filter(|action| matches!(*action, "SetPlayMode" | "Seek" | "Play"))
             .collect();
         assert_eq!(writes, vec!["Seek"]);
+    }
+}
+
+#[test]
+fn a_changed_origin_keeps_the_destination_prefix_and_never_starts_the_stale_queue() {
+    for s2 in [false, true] {
+        for fault in [
+            Fault::OriginSelection,
+            Fault::OriginQueue,
+            Fault::OriginPause,
+            Fault::OriginSeek,
+            Fault::OriginMode,
+        ] {
+            let f = Fixture::new(s2);
+            let t = Replies::new(&f, fault);
+            let since = f.sim.soap_log().len();
+            assert!(f.copy(&t).is_err());
+            assert_eq!(f.queue(), [OLD, OLD, FIRST, FIRST, LAST]);
+            assert_eq!((t.adds.get(), t.removes.get(), t.starts.get()), (3, 0, 0));
+            assert!(f.sim.soap_log()[since..].iter().all(|entry| {
+                !(entry.room == f.source_name && entry.action == "Stop"
+                    || entry.room == f.target_name && entry.action == "SetAVTransportURI")
+            }));
+        }
+    }
+}
+
+#[test]
+fn an_empty_destination_queue_does_not_skip_the_origin_check_before_loading() {
+    for s2 in [false, true] {
+        let f = Fixture::new(s2);
+        let lan = f.sim.lan();
+        soap::set_av_transport_uri(&lan, f.target, STREAM, "").unwrap();
+        soap::remove_all_tracks_from_queue(&lan, f.target).unwrap();
+        let t = Replies::new(&f, Fault::OriginSelection);
+        let since = f.sim.soap_log().len();
+        assert!(f.copy(&t).is_err());
+        assert_eq!(f.queue(), INCOMING);
+        assert_eq!((t.removes.get(), t.starts.get()), (0, 0));
+        assert_eq!(soap::get_media_info(&lan, f.target).unwrap().uri, STREAM);
+        f.source_kept(since);
     }
 }

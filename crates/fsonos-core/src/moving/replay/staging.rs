@@ -186,7 +186,11 @@ impl<T: Transport + ?Sized> Stage<'_, T> {
         Ok(observed)
     }
 
-    fn commit(&self, revision: u32) -> Result<(u32, Owner), MoveError> {
+    fn commit(
+        &self,
+        revision: u32,
+        confirm_origin: impl FnOnce() -> Result<(), MoveError>,
+    ) -> Result<(u32, Owner), MoveError> {
         let staged = queue_removal::read(self.t, self.host)?;
         if staged.revision != revision || !complete(self.before, self.items, &staged) {
             return Err(invalid(
@@ -194,12 +198,31 @@ impl<T: Transport + ?Sized> Stage<'_, T> {
             ));
         }
         self.owner.confirm(self.t, self.host, self.target)?;
-        if !self.before.uris.is_empty() {
+        if self.before.uris.is_empty() {
+            // No prefix deletion will supply the final source check.
+            confirm_origin()?;
+        } else {
             let guarded = self.guarded(revision, staged.uris.len(), "RemoveTrackRangeFromQueue");
             let count = u32::try_from(self.before.uris.len())
                 .map_err(|_| invalid("the destination queue is too large"))?;
-            let removed =
-                queue_removal::remove(&guarded, self.host, self.target, &staged, 1, count);
+            // Appending can span many source events. Re-read the playback we
+            // prepared after the removal helper's preflight, while the old
+            // prefix is still intact. Fenced then rechecks the destination
+            // audience and revision before the actual SOAP write.
+            let removed = queue_removal::remove_checked(
+                &guarded,
+                self.host,
+                self.target,
+                &staged,
+                1,
+                count,
+                || {
+                    confirm_origin().map_err(|err| match err {
+                        MoveError::Core(CoreError::Proto(cause)) => cause,
+                        other => ProtoError::Malformed(other.to_string()),
+                    })
+                },
+            );
             if guarded.blocked.get() {
                 return Err(invalid(
                     "the destination ownership fence blocked removal; another controller's deletion is not this transfer",
@@ -226,6 +249,7 @@ pub(super) fn replace<T: Transport + ?Sized>(
     items: &[Item],
     mode_known: bool,
     origin: &QueueOrigin,
+    confirm_origin: impl FnOnce() -> Result<(), MoveError>,
 ) -> Result<(u32, Owner), MoveError> {
     let owner = Owner::read(t, host, target, mode_known)?;
     let before = queue_removal::read(t, host)?;
@@ -273,7 +297,7 @@ pub(super) fn replace<T: Transport + ?Sized>(
     for index in 0..items.len() {
         revision = stage.append(index, revision)?;
     }
-    stage.commit(revision)
+    stage.commit(revision, confirm_origin)
 }
 
 /// Carry staging's exact ownership evidence through the final source, mode,

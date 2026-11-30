@@ -356,6 +356,8 @@ impl Prepared {
     pub(super) fn apply<T: Transport + ?Sized>(
         &self,
         t: &T,
+        households: &[HouseholdState],
+        snap: &ZoneSnapshot,
         host: IpAddr,
         target: &PlayerId,
     ) -> Result<Option<u32>, MoveError> {
@@ -377,6 +379,7 @@ impl Prepared {
                     self.origin
                         .as_ref()
                         .expect("a queue retains its native origin"),
+                    || self.confirm_origin(t, households, snap),
                 )?;
                 staging::finish(t, host, target, self, revision, owner)?;
                 Ok(Some(revision))

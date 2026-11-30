@@ -225,7 +225,7 @@ fn replay_instead_of_delegating<T: Transport + ?Sized>(
     prepared.confirm_queue(t)?;
     control::leave(t, households, target)?;
     layout.require_partition(&get_zone_group_state(t, target_host)?, &arrived)?;
-    let revision = prepared.apply(t, target_host, target)?;
+    let revision = prepared.apply(t, households, &snap, target_host, target)?;
     let started = std::time::Instant::now();
     for (primary, players) in &layout.rooms {
         if primary == &target.0 || players.contains(&coordinator.0) {
@@ -280,7 +280,7 @@ pub fn copy_playback<T: Transport + ?Sized>(
     if prepared.is_empty() {
         return Ok(report);
     }
-    let _revision = prepared.apply(t, to.coordinator.ip, &to.coordinator.id)?;
+    let _revision = prepared.apply(t, households, &snap, to.coordinator.ip, &to.coordinator.id)?;
     prepared.release_origin(t, households, &snap)?;
     report.method = MoveMethod::Copied;
     report.new_coordinator.clone_from(&to.coordinator.id);
