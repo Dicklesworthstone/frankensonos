@@ -264,6 +264,7 @@ function tag(text) {
 
 // A room keeps its write lane even when topology replaces its card.
 const volumeFlights = new Map();
+const muteFlights = new Set();
 // A regrouped card must not overtake a transport command still addressing its rooms.
 const transportFlights = new Map();
 const validVolume = (value) => Number.isInteger(value) && value >= 0 && value <= 100;
@@ -294,7 +295,13 @@ function registerCardPanel(factory) {
   for (const parts of house.cards.values()) addCardPanel(parts, factory);
 }
 function notifyCard(parts, method, ...args) {
-  if (method === 'stale') parts.lastState = null;
+  if (method === 'stale') {
+    parts.lastState = null;
+    for (const entry of parts.sliders.values()) {
+      ++entry.readVersion;
+      if (!entry.mutedPending) setMute(entry, null);
+    }
+  }
   if (method === 'stale' || method === 'observe') playbackControls(parts, parts.writing || transportBusy(parts));
   parts.queue?.[method]?.(...args);
   for (const panel of parts.panels || []) panel[method]?.(...args);
@@ -543,22 +550,12 @@ function slider(parts, room, household) {
   const id = `vol-${tag(`${household}/${room}`)}`;
   const input = el('input', { id, type: 'range', min: 0, max: 100, step: 1, value: 0, disabled: true });
   const shown = el('output', { for: id, text: '–' });
-  const mute = el('button', { type: 'button', class: 'mute', text: 'Mute', 'aria-pressed': 'false', 'aria-label': `Mute ${room}` });
-  const entry = { input, shown, mute, muted: false, room: roomName(room, household), timer: null, pendingVolume: null, volumeWriting: false, version: 0, readVersion: 0, volumeVersion: 0, mutedPending: false };
-  mute.addEventListener('click', () => {
-    if (!ownsCard(parts) || entry.mutedPending) return;
-    entry.mutedPending = mute.disabled = true;
-    ++entry.version;
-    const want = !entry.muted;
-    setMute(entry, want);
-    call('mute', { body: { zone: entry.room, mute: want } })
-      .then(noted)
-      .catch((error) => { if (ownsCard(parts)) { setMute(entry, !want); failed(error); } })
-      .finally(() => {
-        entry.mutedPending = false;
-        if (ownsCard(parts)) { mute.disabled = false; void refreshVolume(entry, parts).catch(() => {}); }
-      });
-  });
+  const mute = el('button', { type: 'button', class: 'mute', disabled: true });
+  const target = roomName(room, household);
+  const entry = { input, shown, mute, room: target, muted: null, mutedPending: muteFlights.has(target),
+    timer: null, pendingVolume: null, volumeWriting: false, version: 0, readVersion: 0, volumeVersion: 0 };
+  setMute(entry, null);
+  mute.addEventListener('click', () => { void toggleMute(entry, parts); });
   input.addEventListener('input', () => {
     const volume = Number(input.value);
     if (!ownsCard(parts) || input.disabled || !validVolume(volume)) return;
@@ -627,11 +624,46 @@ async function writeVolume(entry, parts) {
   else if (entry.timer === null) void writeVolume(entry, parts);
 }
 
-/** Show whether a room is muted. */
-function setMute(entry, muted) {
-  entry.muted = muted;
-  entry.mute.textContent = muted ? 'Unmute' : 'Mute';
-  entry.mute.setAttribute('aria-pressed', String(muted));
+async function toggleMute(entry, parts) {
+  if (document.hidden || !ownsCard(parts) || entry.mute.disabled || entry.mutedPending
+      || muteFlights.has(entry.room) || typeof entry.muted !== 'boolean') return;
+  const want = !entry.muted;
+  muteFlights.add(entry.room);
+  entry.mutedPending = true;
+  ++entry.readVersion;
+  setMute(entry, null);
+  entry.mute.textContent = want ? 'Muting…' : 'Unmuting…';
+  entry.mute.setAttribute('aria-label', entry.mute.textContent + ' · ' + entry.room);
+  try {
+    const outcome = await call('mute', { body: { zone: entry.room, mute: want } });
+    if (!outcome || typeof outcome.done !== 'string' || !outcome.done.trim() || typeof outcome.changed !== 'boolean') {
+      throw new Error('The mute change was not confirmed. Reading the current room state.');
+    }
+    noted(outcome);
+  } catch (error) { failed(error); }
+  finally {
+    muteFlights.delete(entry.room);
+    // Read the affected room even if it changed group while the write was in flight.
+    for (const card of house.cards.values()) {
+      for (const current of card.sliders.values()) if (current.room === entry.room) {
+        current.mutedPending = false;
+        ++current.readVersion;
+        setMute(current, null);
+        if (!document.hidden) void refreshVolume(current, card).catch(() => {});
+      }
+    }
+  }
+}
+
+/** A toggle needs a reported boolean; a missing observation cannot choose the next write. */
+function setMute(entry, value) {
+  const known = typeof value === 'boolean';
+  entry.muted = known ? value : null;
+  entry.mute.disabled = !known || entry.mutedPending;
+  entry.mute.textContent = known ? (value ? 'Unmute' : 'Mute') : 'Mute unavailable';
+  entry.mute.setAttribute('aria-label', entry.mute.textContent + ' · ' + entry.room);
+  if (known) entry.mute.setAttribute('aria-pressed', String(value));
+  else entry.mute.removeAttribute('aria-pressed');
 }
 
 /** Show an observed level only when no local adjustment can still change it. */
@@ -741,6 +773,7 @@ async function refreshZone(zone) {
   const current = () => ownsCard(parts) && version === parts.readVersion;
   const primary = parts.sliders.get(zone.coordinator_room);
   const levelVersion = primary?.version;
+  const levelRead = primary && ++primary.readVersion;
   let state;
   try {
     state = await call('state', { params: { room: parts.name } });
@@ -783,9 +816,9 @@ async function refreshZone(zone) {
       parts.art.removeAttribute('src');
     }
   }
-  const coordinator = primary && primary.version === levelVersion ? primary : null;
-  if (coordinator && typeof state.volume === 'number') setVolume(coordinator, state.volume);
-  if (coordinator && !coordinator.mutedPending && typeof state.mute === 'boolean') setMute(coordinator, state.mute);
+  const coordinator = primary && primary.readVersion === levelRead ? primary : null;
+  if (coordinator && coordinator.version === levelVersion && typeof state.volume === 'number') setVolume(coordinator, state.volume);
+  if (coordinator && !coordinator.mutedPending) setMute(coordinator, state.mute);
   // Member reads are sequential inside each of at most four group workers.
   let failure = null;
   for (const room of zone.members.filter((room) => room !== zone.coordinator_room)) {
@@ -802,11 +835,17 @@ async function refreshZone(zone) {
 async function refreshVolume(entry, parts) {
   const version = entry.version;
   const readVersion = ++entry.readVersion;
-  const state = await call('state', { params: { room: entry.room } });
-  if (!ownsCard(parts) || version !== entry.version || readVersion !== entry.readVersion) return;
-  if (!state || typeof state !== 'object') throw new Error('The room level is unreadable.');
-  if (typeof state.volume === 'number') setVolume(entry, state.volume);
-  if (!entry.mutedPending && typeof state.mute === 'boolean') setMute(entry, state.mute);
+  const current = () => ownsCard(parts) && readVersion === entry.readVersion;
+  try {
+    const state = await call('state', { params: { room: entry.room } });
+    if (!current()) return;
+    if (!state || typeof state !== 'object') throw new Error('The room level is unreadable.');
+    if (version === entry.version && typeof state.volume === 'number') setVolume(entry, state.volume);
+    if (!entry.mutedPending) setMute(entry, state.mute);
+  } catch (error) {
+    if (current() && !entry.mutedPending) setMute(entry, null);
+    throw error;
+  }
 }
 
 async function refreshDj(parts, current = () => ownsCard(parts)) {
@@ -1395,7 +1434,6 @@ function listen() {
         if (room == null || groupShape(parts.zone) === room) {
           if (lost) {
             ++parts.readVersion;
-            for (const entry of parts.sliders.values()) ++entry.readVersion;
           }
           notifyCard(parts, 'stale');
         }

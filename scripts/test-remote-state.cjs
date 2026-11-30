@@ -229,14 +229,67 @@ test('a passive stale volume response cannot overwrite a newer deliberate value'
   assert.equal(e.input.value, '42');
 });
 
-test('mute writes are serialized independently and a read cannot undo optimistic mute', async () => {
+test('mute writes are serialized independently and passive reads cannot claim a pending result', async () => {
   const h = harness(); await h.api.loadZones(); const p = parts(h), e = p.sliders.get('Den'), waiting = deferred();
   h.custom = (url, init) => init.method === 'POST' ? waiting.promise : undefined;
   e.mute.emit('click'); e.mute.emit('click'); await h.api.refreshZone(h.zones[0]);
-  assert.equal(e.muted, true); assert.equal(h.calls.filter(([, m]) => m === 'POST').length, 1);
+  assert.equal(e.muted, null); assert.equal(e.mute.disabled, true);
+  assert.equal(h.calls.filter(([, m]) => m === 'POST').length, 1);
   waiting.resolve({ done: 'Muted', changed: true }); await settle(); assert.equal(e.mute.disabled, false);
 });
 
+
+test('mute is unavailable until the addressed room reports a boolean, including after read loss', async () => {
+  const h = harness(), z = zone('S2', 'Den', ['Den', 'Kitchen']);
+  h.zones = [z]; h.api.house.zones = [z]; h.api.render();
+  const card = parts(h), primary = card.sliders.get('Den'), member = card.sliders.get('Kitchen');
+  const unavailable = e => {
+    assert.equal(e.muted, null); assert.equal(e.mute.disabled, true);
+    assert.equal(e.mute.getAttribute('aria-pressed'), null); e.mute.emit('click');
+  };
+  unavailable(primary); unavailable(member);
+  await h.api.refreshZone(z);
+  assert.equal(primary.muted, false); assert.equal(member.muted, false);
+  h.custom = url => url.endsWith('/state') ? { ...state(z), mute: null } : undefined;
+  await h.api.refreshZone(z); unavailable(primary); unavailable(member);
+  h.custom = url => url.endsWith('/state') ? { ...state(z), mute: true } : undefined;
+  await h.api.refreshVolume(member, card); assert.equal(member.muted, true);
+  h.custom = () => Promise.resolve(null);
+  await assert.rejects(h.api.refreshVolume(member, card)); unavailable(member);
+  assert.deepEqual(h.calls.filter(([, method]) => method === 'POST'), []);
+});
+
+test('lost mute reply fences old observations until a read establishes the actual result', async () => {
+  const h = harness(); await h.api.loadZones();
+  const card = parts(h), entry = card.sliders.get('Den'), stale = deferred(), write = deferred(), after = deferred();
+  let reads = 0;
+  h.custom = (url, init) => init.method === 'POST' ? write.promise
+    : url.endsWith('/state') ? (++reads === 1 ? stale.promise : after.promise) : undefined;
+  const first = h.api.refreshZone(h.zones[0]); entry.mute.emit('click');
+  write.reject(new Error('reply lost')); await settle();
+  stale.resolve(state(h.zones[0])); await first;
+  entry.mute.emit('click'); assert.equal(entry.mute.disabled, true); assert.equal(entry.muted, null);
+  after.resolve({ ...state(h.zones[0]), mute: true }); await settle();
+  assert.equal(entry.mute.disabled, false); assert.equal(entry.mute.textContent, 'Unmute');
+  assert.deepEqual(h.calls.filter(([, m]) => m === 'POST').map(c => c[2]), [{ zone: 'Den@S2', mute: true }]);
+});
+
+test('regrouped cards inherit the in-flight mute for that room and household alone', async () => {
+  const h = harness(); h.zones.push(zone('S1')); await h.api.loadZones();
+  const write = deferred(), recovery = deferred(); let recovering = false;
+  h.custom = (url, init) => init.method === 'POST' && JSON.parse(init.body).zone === 'Den@S2' ? write.promise
+    : recovering && url === '/zones/Den%40S2/state' ? recovery.promise : undefined;
+  const old = parts(h).sliders.get('Den'); old.mute.emit('click');
+  h.zones[0] = zone('S2', 'Kitchen', ['Den', 'Kitchen']); await h.api.loadZones();
+  const moved = parts(h, 'Kitchen').sliders.get('Den'), other = parts(h, 'Den', 'S1').sliders.get('Den');
+  assert.equal(moved.mute.disabled, true); moved.mute.emit('click');
+  assert.equal(other.mute.disabled, false); other.mute.emit('click'); await settle();
+  recovering = true; write.resolve({ done: 'Muted', changed: true }); await settle();
+  assert.equal(moved.mute.disabled, true); moved.mute.emit('click');
+  recovery.resolve({ ...state(h.zones[0]), mute: true }); await settle();
+  assert.equal(moved.mute.disabled, false); assert.equal(moved.muted, true);
+  assert.deepEqual(h.calls.filter(([, m]) => m === 'POST').map(c => c[2].zone), ['Den@S2', 'Den@S1']);
+});
 
 test('renderer errors are visible and status-only recovery clears them without a command', async () => {
   const h = harness(); await h.api.loadZones(); const p = parts(h);

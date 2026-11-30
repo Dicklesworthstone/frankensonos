@@ -387,7 +387,7 @@ const RoomSetsRemote = (() => {
     function protect(entry, owner) {
       if (!owners.has(owner) || owner.entries.has(entry)) return;
       owner.entries.set(entry, { mutedPending: entry.mutedPending, muteDisabled: entry.mute.disabled });
-      ++entry.version;
+      ++entry.version; ++entry.readVersion;
       entry.input.disabled = entry.mute.disabled = true;
       entry.mutedPending = true;
     }
@@ -410,7 +410,7 @@ const RoomSetsRemote = (() => {
           if (released) return; released = true; owners.delete(owner);
           for (const room of addresses) if (flights.get(room) === owner) flights.delete(room);
           for (const [entry, before] of owner.entries) {
-            ++entry.version;
+            ++entry.version; ++entry.readVersion;
             entry.mutedPending = before.mutedPending;
             entry.mute.disabled = before.muteDisabled;
             // endAction requests fresh levels for every surviving/split card.
