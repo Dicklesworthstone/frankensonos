@@ -15,7 +15,7 @@ import FrankenSonosKit
     @State private var pickerID = UUID()
     @State private var fileTask: Task<Void, Never>?
     private var model: RemoteModel { bridge.model }
-    private var ready: Bool { model.canPrepare && model.selectedZone?.sameGroup(as: zone) == true }
+    private var ready: Bool { model.canPrepare && model.announcements.canStart && model.selectedZone?.sameGroup(as: zone) == true }
     private var topology: [Zone] { model.house?.snapshot?.zones ?? [] }
     private var prepared: Announcement? {
         guard let announcement = try? form.announcement(in: zone),
@@ -103,7 +103,7 @@ import FrankenSonosKit
                             let announcement = try form.announcement(in: zone)
                             try announcement.validateTopology(topology)
                             problem = nil
-                            model.prepare(.announce(announcement), in: zone)
+                            model.prepare(.announceJob(announcement), in: zone)
                         } catch { problem = error.localizedDescription }
                     } label: {
                         Label("Review announcement", systemImage: "megaphone")
@@ -113,8 +113,14 @@ import FrankenSonosKit
                     .disabled(prepared == nil || showFilePicker)
                     .accessibilityHint("Shows the exact message or file details, recipients and volume before sending. Nothing plays yet.")
                 }.disabled(!ready)
-                Text("Announcements interrupt playback temporarily and are not undoable. Closing the remote cannot cancel a sent clip; check the result before repeating it.")
+                Text("Announcements interrupt playback temporarily and are not undoable. Once accepted, playback and restoration continue in the daemon. Open Announcement jobs to inspect the result or request cancellation.")
                     .font(.caption).foregroundStyle(.secondary)
+                if model.announcements.needsRefresh {
+                    Text("An earlier request has an uncertain outcome. Open Announcement jobs and refresh before starting another announcement.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Button("Announcement jobs", systemImage: "list.bullet.clipboard") { model.announcements.open() }
+                    .buttonStyle(.bordered).disabled(!model.canSchedule)
             }.padding(.top, 16)
         } label: {
             Label("Announcements", systemImage: "megaphone.fill").font(.headline).frame(minHeight: 44)
@@ -206,6 +212,185 @@ import FrankenSonosKit
             }.buttonStyle(.bordered).disabled(!form.canSelectHousehold)
         }
         Button("Clear selection") { form.clearRooms(); problem = nil }.buttonStyle(.bordered)
+    }
+}
+
+
+/// Kept in this existing source file so both the package app and the explicit
+/// iOS Xcode source list build the same job and restoration UI.
+@MainActor struct AnnouncementJobsPanel: View {
+    @ObservedObject var bridge: RemoteBridge
+    @State private var confirmAbandon = false
+    private var workflow: AnnouncementJobsModel { bridge.model.announcements }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Accepted announcements continue in the daemon. Closing this screen does not cancel playback or recovery. Receipts keep their original rooms when you select another group.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if let review = workflow.review { reviewDetails(review) }
+                    if workflow.phase != .idle {
+                        HStack(spacing: 12) {
+                            ProgressView().controlSize(.small)
+                            Text(workflow.phase == .preparing ? "Checking this announcement…" : "Sending the reviewed request…")
+                                .font(.callout)
+                        }
+                    }
+                    if let submission = workflow.submission { submissionDetails(submission) }
+                    if let result = workflow.result { resultDetails(result) }
+                    HStack(spacing: 12) {
+                        Button("Refresh jobs", systemImage: "arrow.clockwise") { workflow.refresh() }
+                            .buttonStyle(.bordered).disabled(!workflow.canRefresh || workflow.loading)
+                        if workflow.loading { ProgressView().controlSize(.small) }
+                    }
+                    if workflow.needsRefresh {
+                        Text("An earlier request may have happened. It has not been repeated. Refresh the visible job list before another announcement change; a later observation does not acknowledge the earlier request.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let observed = workflow.observedAt {
+                        Text("\(workflow.stale ? "Last observation" : "Observed") \(observed.formatted(date: .abbreviated, time: .standard)). Up to 64 recent jobs visible to this connection.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let problem = workflow.problem {
+                        Label(problem, systemImage: "exclamationmark.circle")
+                            .font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    }
+                    if workflow.jobs.isEmpty && workflow.observedAt != nil {
+                        Text("No announcement jobs in the last observation. An unacknowledged submission remains uncertain even when no matching job appears here.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach(workflow.jobs) { job in jobDetails(job) }
+                }.padding(20).frame(maxWidth: 700, alignment: .leading).frame(maxWidth: .infinity)
+            }
+            .navigationTitle("Announcement jobs")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { workflow.close() } } }
+            .onChange(of: workflow.review?.id) { _, _ in confirmAbandon = false }
+        }.frame(minWidth: 280, minHeight: 380)
+    }
+
+    private func identity(_ job: AnnouncementJob) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("\(job.kind.capitalized) · \(job.rooms.joined(separator: " + "))")
+                .font(.headline).textSelection(.enabled)
+            Text("Job \(job.id)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            Text("Created \(Date(timeIntervalSince1970: TimeInterval(job.createdAt)).formatted(date: .abbreviated, time: .standard))")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func jobDetails(_ job: AnnouncementJob) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            identity(job)
+            Label(job.stateLabel, systemImage: job.phase == .completed ? "checkmark.circle" : job.phase == .failed ? "exclamationmark.triangle" : "megaphone")
+                .font(.subheadline.bold())
+            if let finished = job.finishedAt {
+                Text("Settled \(Date(timeIntervalSince1970: TimeInterval(finished)).formatted(date: .abbreviated, time: .standard))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Playback and restoration details") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(job.detail).font(.callout).textSelection(.enabled)
+                    ForEach(Array(job.progress.enumerated()), id: \.offset) { _, progress in
+                        Text("\(progress.household ?? "Household") · \(progress.rooms.joined(separator: " + ")) · \(progress.phase)\nLead: \(progress.lead)")
+                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }.padding(.top, 8)
+            }
+            if job.canCancel {
+                Button("Review cancellation", systemImage: "stop.circle") { workflow.prepare(.cancel, job: job) }
+                    .buttonStyle(.bordered).disabled(!workflow.canManage)
+            }
+            if job.canAbandon {
+                Text("Recovery is waiting. You may explicitly stop its remaining unclaimed work if you want to keep and manage the speakers' current state.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Review stopping recovery", systemImage: "hand.raised") { workflow.prepare(.abandon, job: job) }
+                    .buttonStyle(.bordered).disabled(!workflow.canManage)
+            }
+        }.remoteCard()
+    }
+
+    private func reviewDetails(_ review: AnnouncementJobReview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(review.operation.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            identity(review.job)
+            Text(review.operation.explanation).font(.callout).textSelection(.enabled)
+            Text("The daemon checks this exact job again when you confirm. A cancellation request is separate from finished restoration.")
+                .font(.caption).foregroundStyle(.secondary)
+            if review.operation == .abandon {
+                Toggle("Keep current playback and stop this job's pending recovery", isOn: $confirmAbandon)
+                    .font(.callout)
+            }
+            HStack(spacing: 12) {
+                Button("Back") { workflow.cancelReview() }.buttonStyle(.bordered)
+                Button(review.operation == .cancel ? "Request cancellation" : "Stop pending recovery", role: .destructive) {
+                    workflow.confirm(review.id, confirmAbandon: confirmAbandon)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(review.operation == .abandon && !confirmAbandon)
+            }.disabled(!workflow.active || workflow.phase != .idle)
+        }.remoteCard()
+    }
+
+    private func submissionDetails(_ submission: AnnouncementSubmission) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(submissionTitle(submission)).font(.headline)
+            Text("Original recipients: \(submission.rooms.joined(separator: " + "))")
+                .font(.callout).textSelection(.enabled)
+            Text(submission.detail).font(.callout).textSelection(.enabled)
+            if let job = submission.job {
+                Text("Job \(job.id) · \(job.stateLabel)").font(.caption.monospaced()).textSelection(.enabled)
+                if !workflow.jobs.contains(where: { $0.id == job.id }) {
+                    Text("This retained receipt is not in the latest visible job list. Its absence does not establish completion.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(job.detail).font(.callout).textSelection(.enabled)
+                }
+            }
+        }.remoteCard()
+    }
+
+    private func resultDetails(_ result: AnnouncementJobResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(result.kind == .confirmed ? "Request acknowledged" : result.kind == .uncertain ? "Outcome uncertain · not repeated" : "Nothing sent",
+                  systemImage: result.kind == .confirmed ? "checkmark.circle" : "exclamationmark.triangle").font(.headline)
+            Text(result.operation.title).font(.subheadline)
+            identity(result.original)
+            Text(result.detail).font(.callout).textSelection(.enabled)
+            if let observation = result.observation {
+                Text("Response: \(observation.stateLabel)").font(.caption).foregroundStyle(.secondary)
+            }
+        }.remoteCard()
+    }
+
+    private func submissionTitle(_ submission: AnnouncementSubmission) -> String {
+        switch submission.kind {
+        case .sending: "Waiting for admission"
+        case .accepted: "Announcement accepted"
+        case .uncertain: "Admission uncertain · not repeated"
+        case .notSent: "Announcement not sent"
+        }
+    }
+}
+
+@MainActor struct AnnouncementJobsNotice: View {
+    @ObservedObject var bridge: RemoteBridge
+    private var workflow: AnnouncementJobsModel { bridge.model.announcements }
+
+    var body: some View {
+        if workflow.hasReceipt {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Announcement jobs", systemImage: "megaphone").font(.headline)
+                if let submission = workflow.submission {
+                    Text(submission.rooms.joined(separator: " + ")).font(.caption).textSelection(.enabled)
+                    Text(submission.job?.stateLabel ?? submission.detail).font(.callout)
+                }
+                if let result = workflow.result, result.kind != .confirmed {
+                    Text("\(result.operation.title): \(result.kind == .uncertain ? "outcome uncertain; not repeated" : "nothing sent")")
+                        .font(.callout)
+                }
+                Button("View jobs and restoration", systemImage: "list.bullet.clipboard") { workflow.open() }
+                    .buttonStyle(.bordered).disabled(!bridge.model.canSchedule)
+            }.remoteCard()
+        }
     }
 }
 #endif

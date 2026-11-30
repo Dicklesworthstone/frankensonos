@@ -271,3 +271,62 @@ when its original coordinator and deadline still match. Recovery creates no new
 sleep timer and preserves a replacement timer armed later. The speaker's own
 sleep backstop is left intact. Direct CLI delivery without a daemon journal
 retains the existing process-local cleanup behavior.
+
+
+## Native iPhone and Mac remote
+
+The native announcement composer submits speech, chimes and validated WAV clips
+as background jobs. Review the exact selected recipients, affected groups and
+requested level, then confirm once. Admission returns the retained job ID and
+releases the remote's command lane; playback and restoration continue in the
+daemon. The existing synchronous `/announce` API remains available to older callers.
+
+Open **House → Announcement jobs**, the house-options menu, or the retained
+announcement notice to inspect recent jobs. This works without a selected or
+reachable room. Each job keeps its household-qualified recipients, source kind,
+original ID, progress and final household restoration details. **Review
+cancellation** checks the exact job again before a single cancellation request.
+A request marked “cancellation requested” is still in progress: wait for the
+final playback and restoration receipt.
+
+An interrupted job that exposes pending, unclaimed recovery also offers
+**Review stopping recovery**. Review the original rooms and explicitly confirm
+keeping their current playback before stopping recovery. This sends no speaker
+command and does not turn incomplete delivery or restoration into success. The
+daemon checks eligibility again; a worker that already claimed recovery can
+refuse abandonment.
+
+The visible job list is bounded to 64 entries. The remote observes active jobs
+while their panel is open, and follows its own acknowledged active jobs while
+the connection remains in the foreground. It keeps one list read in flight,
+stops polling when known work is terminal, pauses after three consecutive read
+failures and suspends observation with the app. **Refresh jobs** makes a new
+read. Closing the panel or changing rooms preserves the connection's original
+submission and control receipts.
+
+A lost or malformed admission/cancellation response stays uncertain and is
+never replayed. Refresh the visible job list before another announcement
+change. Matching rooms or timestamps cannot identify an unacknowledged
+submission, and a later observation does not retroactively acknowledge its
+request. Playback controls remain available when that request has drained.
+Receipts in the native model survive navigation and foreground/background
+transitions, but are not persisted across app termination or switching daemon
+connections; the daemon's retained jobs and recovery journal remain the source
+for subsequent inspection. A job missing from the bounded list is not evidence
+that playback or restoration completed.
+
+### Native validation
+
+`AnnouncementJobsTests.swift` adds nine client/session regressions for exact
+admission scope, malformed or contradictory receipts, bounded list reads,
+affected-group review, one-use cancellation, changed job identity, lost replies
+and explicit recovery abandonment. `AnnouncementJobsModelTests.swift` adds seven
+production-model regressions for command-lane release, retained original
+recipients, panel closure, uncertain outcomes, cancelled-read drain and bounded
+foreground observation.
+
+Run `swift test --package-path apps/apple -Xswiftc -warnings-as-errors` and the
+native Apple build workflow. These new Swift tests and Xcode builds have not
+been executed in the implementation environment: the executor became unavailable.
+Source review against the daemon contracts does not establish runtime or
+physical-speaker acceptance.

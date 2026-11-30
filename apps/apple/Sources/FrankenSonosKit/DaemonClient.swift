@@ -551,3 +551,35 @@ extension DaemonClient {
         return try Self.decode(QueueSearchPage.self, from: reply.data).validated(for: selection)
     }
 }
+
+
+extension DaemonClient {
+    /// A consumed job review is sent once. A failed acknowledgement preserves
+    /// uncertainty even for a cancellation whose server operation is idempotent.
+    func perform(_ review: AnnouncementJobReview) async throws -> AnnouncementJob {
+        try Task.checkCancellation()
+        try review.operation.validate(review.job)
+        let body: [String: JSONValue] = review.operation == .abandon ? ["confirm_abandon": .bool(true)] : [:]
+        var request = URLRequest(url: try endpoint.resource(["announcements", review.job.id, review.operation.rawValue]),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        try Task.checkCancellation()
+        do {
+            let reply = try await transport.send(request)
+            try Self.check(reply)
+            let job = try Self.decode(AnnouncementJob.self, from: reply.data).validated()
+            guard review.job.sameIdentity(as: job) else { throw ClientError.unreadable }
+            if review.operation == .cancel {
+                guard job.phase.terminal || job.cancelRequested else { throw ClientError.unreadable }
+            } else {
+                guard job.isRecovery && job.phase.terminal && !job.canAbandon else { throw ClientError.unreadable }
+            }
+            return job
+        } catch {
+            throw ClientError.uncertain(error.localizedDescription)
+        }
+    }
+}

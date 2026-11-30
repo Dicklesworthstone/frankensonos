@@ -4,8 +4,9 @@ public struct CommandReceipt: Equatable, Sendable {
     public let title: String
     public let detail: String
     public let partial: Bool
-    public init(title: String, detail: String, partial: Bool = false) {
-        self.title = title; self.detail = detail; self.partial = partial
+    public let announcementJob: AnnouncementJob?
+    public init(title: String, detail: String, partial: Bool = false, announcementJob: AnnouncementJob? = nil) {
+        self.title = title; self.detail = detail; self.partial = partial; self.announcementJob = announcementJob
     }
 }
 
@@ -33,6 +34,7 @@ public enum NativeCommand: Equatable, Sendable {
     case sleep(SleepChange)
     case listeningSettings(ListeningSettingsChange)
     case announce(Announcement)
+    case announceJob(Announcement)
 
     public var title: String {
         switch self {
@@ -71,7 +73,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .scene(let scene, _): "Apply \(scene.name)"
         case .sleep(let change): change.title
         case .listeningSettings(let change): change.title
-        case .announce(let announcement): announcement.title
+        case .announce(let announcement), .announceJob(let announcement): announcement.title
         }
     }
     public var destinationSummary: String? {
@@ -96,6 +98,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .queueSelection(let selection): selection.explanation
         case .listeningSettings(let change): change.explanation
         case .announce(let announcement): announcement.explanation
+        case .announceJob(let announcement): announcement.explanation + "\n\nThis request returns once the daemon accepts a job. Open Announcement jobs to follow playback and restoration or request cancellation."
         case .groupVolume: "Changes every member of this group. The daemon's per-room caps and quiet hours remain authoritative."
         case .volume, .mute: "Changes only the named room. The group's music and membership are unchanged."
         case .djSkip: "Advances to the DJ's next whole work, not merely the next movement."
@@ -144,7 +147,10 @@ public enum NativeCommand: Equatable, Sendable {
         }
     }
     public var steeringChange: DJSteeringChange? { if case .djFilters(let change) = self { change } else { nil } }
-    public var isAnnouncement: Bool { if case .announce = self { true } else { false } }
+    public var announcement: Announcement? {
+        switch self { case .announce(let value), .announceJob(let value): value; default: nil }
+    }
+    public var isAnnouncement: Bool { announcement != nil }
     public var isQueueAdd: Bool {
         switch self {
         case .queueAdd, .queueFavorite: true
@@ -157,7 +163,7 @@ public enum NativeCommand: Equatable, Sendable {
         }
     }
     public var requiresFreshTopology: Bool {
-        switch self { case .join, .leave, .party, .move, .announce: true; default: false }
+        switch self { case .join, .leave, .party, .move, .announce, .announceJob: true; default: false }
     }
     public var room: String? {
         switch self {
@@ -180,7 +186,8 @@ public enum NativeCommand: Equatable, Sendable {
         _ = try zone.validated()
         var path: [String] = [], body: [String: JSONValue] = ["zone": .string(zone.id.address)]
         let nativePlaylist: Bool = switch self { case .sonosPlaylist, .sonosPlaylistTracks, .queueSelection, .cachedTracks: true; default: false }
-        let timeout: TimeInterval = isAnnouncement ? Announcement.timeout
+        let backgroundAnnouncement: Bool = if case .announceJob = self { true } else { false }
+        let timeout: TimeInterval = backgroundAnnouncement ? Announcement.admissionTimeout : isAnnouncement ? Announcement.timeout
             : requiresDJ || savedScene != nil || isQueueAdd || requiresFreshTopology || nativePlaylist ? 600 : 120
         func require(_ flag: Bool, _ message: String) throws { if !flag { throw ContractError.invalid(message) } }
         func source(_ value: String) throws -> String {
@@ -260,6 +267,8 @@ public enum NativeCommand: Equatable, Sendable {
             body["copy"] = .bool(copy)
         case .announce(let announcement):
             path = ["announce"]; body = try announcement.fields(in: zone)
+        case .announceJob(let announcement):
+            path = ["announcements"]; body = try announcement.fields(in: zone)
         case .listeningSettings(let change):
             path = change.path; body = try change.fields(in: zone)
         case .sleep(let change):
@@ -335,7 +344,7 @@ public enum NativeCommand: Equatable, Sendable {
             return target
         }
         switch self {
-        case .announce(let announcement):
+        case .announce(let announcement), .announceJob(let announcement):
             try announcement.validateTopology(current)
         case .join(let room, let to):
             guard source.members.contains(room) else {
@@ -371,6 +380,11 @@ public enum NativeCommand: Equatable, Sendable {
 
     func receipt(_ data: Data, in zone: Zone? = nil) throws -> CommandReceipt {
         switch self {
+        case .announceJob(let announcement):
+            let job = try DaemonClient.decode(AnnouncementJob.self, from: data).admitted(for: announcement)
+            return CommandReceipt(title: "Announcement accepted",
+                                  detail: "Job \(job.id) · \(job.rooms.joined(separator: ", "))\nAdmission does not mean the clip has played. Follow Announcement jobs for its restoration receipt.",
+                                  announcementJob: job)
         case .announce(let announcement):
             let report = try DaemonClient.decode(AnnouncementReport.self, from: data).validated(for: announcement)
             return CommandReceipt(title: report.clean ? report.done : "Announcement needs attention",

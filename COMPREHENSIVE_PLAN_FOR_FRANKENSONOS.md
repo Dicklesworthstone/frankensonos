@@ -2136,6 +2136,17 @@ completed restoration. Exact admitted room identities survive alias edits;
 ordinary callers see their own jobs and the configured owner can inspect all.
 See [Announcement jobs](docs/ANNOUNCEMENT_JOBS.md).
 
+The native Apple composer now admits those same background jobs after its
+existing speech, chime or WAV review, releasing the remote's controls once the
+daemon accepts the request. Connection-owned receipts preserve the original
+recipients across room changes and panel closure. A house-level jobs view works
+without online speakers, observes active delivery with bounded foreground
+polling, and separately reviews exact-job cancellation or pending-recovery
+abandonment. Uncertain submissions and control replies are retained without
+replay and require an explicit job-list observation before another announcement
+change. New Swift client and lifecycle regressions await execution because the
+implementation executor became unavailable.
+
 Retained pending recovery now has an explicit abandonment action on CLI,
 HTTP, MCP and both browser job panels. The original caller or configured owner
 can keep current playback and retire all remaining unclaimed household records

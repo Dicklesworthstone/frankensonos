@@ -410,7 +410,7 @@ fileprivate struct CommandObservation: Sendable {
 
     private static func affectedZones(_ command: NativeCommand, zone: Zone, zones: [Zone]) -> [Zone] {
         if command.savedScene != nil { return zones }
-        if case .announce(let announcement) = command { return announcement.affectedZones(in: zones) }
+        if let announcement = command.announcement { return announcement.affectedZones(in: zones) }
         if case .party = command { return zones.filter { $0.household == zone.household } }
         let destination: RoomID?
         switch command {
@@ -510,6 +510,44 @@ extension CommandReviewSession {
         defer { busy = false }
         let token = generation
         try review.command.validate(await client.djPreferences())
+        try check(token)
+        return try await client.perform(review)
+    }
+}
+
+
+// Job controls share the playback review gate, but read the retained job rather
+// than requiring its original speakers or current UI selection to be online.
+extension CommandReviewSession {
+    public func prepare(_ operation: AnnouncementJobOperation, for job: AnnouncementJob) async throws -> AnnouncementJobReview {
+        guard !busy else { throw ContractError.invalid("An action is still being checked or sent.") }
+        busy = true
+        defer { busy = false }
+        generation &+= 1; pending = nil
+        let token = generation
+        try operation.validate(job)
+        let current = try await client.announcement(job.id)
+        guard job.sameIdentity(as: current) else { throw ClientError.unreadable }
+        try operation.validate(current)
+        try check(token)
+        let review = AnnouncementJobReview(id: UUID(), job: current, operation: operation, observedAt: Date())
+        pending = review.id
+        return review
+    }
+
+    public func execute(_ review: AnnouncementJobReview, confirmAbandon: Bool = false) async throws -> AnnouncementJob {
+        guard !busy, pending == review.id else {
+            throw ContractError.invalid("This announcement review is no longer current. Read the job again.")
+        }
+        guard review.operation != .abandon || confirmAbandon else {
+            throw ContractError.invalid("Explicitly confirm keeping current playback before stopping recovery.")
+        }
+        pending = nil; busy = true
+        defer { busy = false }
+        let token = generation
+        let current = try await client.announcement(review.job.id)
+        guard review.job.sameIdentity(as: current) else { throw ClientError.unreadable }
+        try review.operation.validate(current)
         try check(token)
         return try await client.perform(review)
     }

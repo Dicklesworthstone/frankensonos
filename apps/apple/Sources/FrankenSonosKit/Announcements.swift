@@ -12,6 +12,7 @@ public struct Announcement: Equatable, Sendable {
     public static let maximumRooms = 256
     public static let maximumSpeechScalars = 1_000
     public static let timeout: TimeInterval = 1_200
+    public static let admissionTimeout: TimeInterval = 120
     public let source: Source
     public let rooms: [String]
     public let volume: Int
@@ -139,7 +140,7 @@ public struct AnnouncementReport: Decodable, Equatable, Sendable {
     public let clean: Bool
     public let households: [Household]
     public struct Household: Decodable, Equatable, Sendable {
-        public enum Ending: String, Decodable, Sendable { case finished, deadline, neverStarted = "never_started", failed }
+        public enum Ending: String, Decodable, Sendable { case finished, deadline, neverStarted = "never_started", failed, cancelled }
         public let lead: String
         public let rooms: [String]
         public let levels: [Level]
@@ -188,6 +189,7 @@ public struct AnnouncementReport: Decodable, Equatable, Sendable {
             case .deadline: ending = "Clip stopped at its deadline"
             case .neverStarted: ending = "Clip never started; the speakers could not fetch it"
             case .failed: ending = "Announcement failed"
+            case .cancelled: ending = "Cancellation finished"
             }
             lines.append("\(household.rooms.joined(separator: ", ")): \(ending)")
             lines += household.levels.map { "\($0.room): announcement volume \($0.volume) after house policy" }

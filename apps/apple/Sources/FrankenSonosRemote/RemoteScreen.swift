@@ -52,6 +52,9 @@ import FrankenSonosKit
             }
             .sheet(isPresented: $showConnection) { connectionDetails }
             .sheet(isPresented: $showDiagnostics) { DiagnosticsPanel(bridge: bridge) }
+            .sheet(isPresented: Binding(get: { model.announcements.isOpen }, set: { if !$0 { model.announcements.close() } })) {
+                AnnouncementJobsPanel(bridge: bridge)
+            }
             .sheet(item: Binding(get: { model.review }, set: { if $0 == nil && model.review != nil { model.cancelReview() } })) { review in
                 ReviewSheet(review: review, confirm: { model.confirm(review.id) }, cancel: { model.cancelReview() })
             }
@@ -137,6 +140,9 @@ import FrankenSonosKit
                     Button("Setup diagnostics", systemImage: "stethoscope") { showDiagnostics = true }
                         .buttonStyle(.bordered).disabled(!model.canSchedule)
                         .accessibilityHint("Inspect setup problems even when no rooms are discovered. Nothing plays.")
+                    Button("Announcement jobs", systemImage: "list.bullet.clipboard") { model.announcements.open() }
+                        .buttonStyle(.bordered).disabled(!model.canSchedule)
+                        .accessibilityHint("Inspect jobs, cancellation and pending restoration, including when rooms are offline.")
                     panelPicker("House tools", selection: $housePanel, choices: [.scenes, .sleep, .schedules])
                     if model.panel == .schedules || model.panel == .scenes || model.selectedZone != nil { MusicPanels(bridge: bridge) }
                     else { noRoom }
@@ -173,8 +179,10 @@ import FrankenSonosKit
                         .disabled(!model.canSchedule)
                     Button("Setup diagnostics", systemImage: "stethoscope") { showDiagnostics = true }
                         .disabled(!model.canSchedule)
+                    Button("Announcement jobs", systemImage: "list.bullet.clipboard") { model.announcements.open() }
+                        .disabled(!model.canSchedule)
                     Button("Connection details", systemImage: "network") { showConnection = true }
-                        .disabled(model.preferences.isEngaged || model.playlistManagement.isEngaged || model.favoriteManagement.isEngaged || model.actionPhase != .idle || model.review != nil || model.scheduleReview != nil || model.undoReview != nil || model.sceneMutationReview != nil)
+                        .disabled(model.preferences.isEngaged || model.playlistManagement.isEngaged || model.favoriteManagement.isEngaged || model.announcements.isEngaged || model.actionPhase != .idle || model.review != nil || model.scheduleReview != nil || model.undoReview != nil || model.sceneMutationReview != nil)
                 } label: {
                     Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
                 }.accessibilityLabel("House options")
@@ -206,7 +214,7 @@ import FrankenSonosKit
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(model.preferences.isEngaged || model.playlistManagement.isEngaged || model.favoriteManagement.isEngaged || model.actionPhase != .idle || model.review != nil || model.scheduleReview != nil || model.undoReview != nil || model.sceneMutationReview != nil)
+        .buttonStyle(.plain).disabled(model.preferences.isEngaged || model.playlistManagement.isEngaged || model.favoriteManagement.isEngaged || model.announcements.isEngaged || model.actionPhase != .idle || model.review != nil || model.scheduleReview != nil || model.undoReview != nil || model.sceneMutationReview != nil)
         .accessibilityHint("Choose a room or group to control.")
     }
 
@@ -250,6 +258,7 @@ import FrankenSonosKit
     @ViewBuilder private var notices: some View {
         SonosPlaylistManagementNotice(bridge: bridge)
         FavoriteManagementNotice(bridge: bridge)
+        AnnouncementJobsNotice(bridge: bridge)
         if let result = model.result {
             ResultNotice(title: result.title, scope: result.destination ?? result.scene.map { "Scene: " + $0 + " · saved house scope" } ?? result.target.address,
                          detail: result.detail, warning: result.kind != .confirmed, dismiss: { model.dismissResult() })

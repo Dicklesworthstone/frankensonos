@@ -88,6 +88,7 @@ public struct RemoteResult: Identifiable, Sendable {
     public let preferences: DJPreferencesWorkflow
     public let playlistManagement: SonosPlaylistManagementWorkflow
     public let favoriteManagement: FavoriteManagementWorkflow
+    public let announcements: AnnouncementJobsModel
 
     private let client: DaemonClient
     private let live: LiveHouse
@@ -133,7 +134,7 @@ public struct RemoteResult: Identifiable, Sendable {
         return client.artworkURL(in: zone, track: selectedState?.track)
     }
     public var canPrepare: Bool { canSchedule && selectedZone != nil }
-    public var canSchedule: Bool { active && !stopped && !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && actionPhase == .idle && review == nil && scheduleReview == nil && undoReview == nil && sceneMutationReview == nil }
+    public var canSchedule: Bool { active && !stopped && !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && !announcements.isEngaged && actionPhase == .idle && review == nil && scheduleReview == nil && undoReview == nil && sceneMutationReview == nil }
     public var canManageSchedules: Bool { canSchedule && panel == .schedules && schedulesObservedAt != nil && !panelLoading }
     public var canManageScenes: Bool { canSchedule && panel == .scenes && scenesObservedAt != nil && !panelLoading }
     public var undoInProgress: Bool { undoAction }
@@ -145,6 +146,13 @@ public struct RemoteResult: Identifiable, Sendable {
         preferences = DJPreferencesWorkflow(client: client, commands: commands)
         playlistManagement = SonosPlaylistManagementWorkflow(client: client, commands: commands)
         favoriteManagement = FavoriteManagementWorkflow(client: client, commands: commands)
+        announcements = AnnouncementJobsModel(client: client, commands: commands)
+        announcements.canBegin = { [weak self] in self?.canSchedule == true }
+        announcements.awaitBarrier = { [weak self] in
+            let barrier = self?.cancellation
+            await barrier?.value
+        }
+        announcements.onChange = { [weak self] in self?.onChange?() }
         preferences.canBegin = { [weak self] in self?.canSchedule == true }
         preferences.awaitBarrier = { [weak self] in
             let barrier = self?.cancellation
@@ -183,6 +191,7 @@ public struct RemoteResult: Identifiable, Sendable {
         active = true
         playlistManagement.resume()
         favoriteManagement.resume()
+        announcements.resume()
         if observer == nil {
             let stream = live.updates
             observer = Task { [weak self] in
@@ -204,6 +213,7 @@ public struct RemoteResult: Identifiable, Sendable {
         preferences.suspend()
         playlistManagement.suspend()
         favoriteManagement.suspend()
+        announcements.suspend()
         cancelReview()
         invalidatePanel()
         invalidateSceneChoices()
@@ -217,6 +227,7 @@ public struct RemoteResult: Identifiable, Sendable {
         preferences.stop()
         playlistManagement.stop()
         favoriteManagement.stop()
+        announcements.stop()
         observer?.cancel(); observer = nil
         let previous = lifecycle, live = live
         lifecycle = Task { await previous?.value; await live.stop() }
@@ -477,6 +488,7 @@ public struct RemoteResult: Identifiable, Sendable {
     /// Every visible command enters this path; changing a slider does not send
     /// anything. A new review is based on fresh reads, not the cached display.
     public func prepare(_ command: NativeCommand, in expectedZone: Zone? = nil) {
+        if case .announceJob = command, !announcements.canStart { return }
         guard canPrepare, let zone = selectedZone, expectedZone.map({ $0.sameGroup(as: zone) }) != false else { return }
         let target = RoomID(household: zone.household, room: command.room ?? zone.coordinatorRoom)
         actionPhase = .preparing; preparingCommand = command
@@ -503,17 +515,24 @@ public struct RemoteResult: Identifiable, Sendable {
         review = nil; actionPhase = .confirming
         if case .sonosPlaylistTracks = reviewed.command { sonosPlaylistTracks.clear() }
         if case .queueSelection = reviewed.command { queueCopy.clear() }
+        if case .announceJob(let announcement) = reviewed.command { announcements.starting(announcement) }
         let target = RoomID(household: reviewed.zone.household, room: reviewed.command.room ?? reviewed.zone.coordinatorRoom)
         let commands = commands
         actionTask = Task { [weak self] in
             do {
                 let receipt = try await commands.execute(reviewed)
+                if case .announceJob(let announcement) = reviewed.command, let job = receipt.announcementJob {
+                    self?.announcements.admitted(job, for: announcement)
+                }
                 self?.result = RemoteResult(target: target, scene: reviewed.command.savedScene?.name, title: receipt.title, detail: receipt.detail,
                                             kind: receipt.partial ? .partial : .confirmed,
                                             destination: reviewed.command.destinationSummary)
             } catch {
                 let uncertain: Bool
                 if case ClientError.uncertain = error { uncertain = true } else { uncertain = false }
+                if case .announceJob(let announcement) = reviewed.command {
+                    self?.announcements.admissionFailed(error, for: announcement)
+                }
                 self?.result = RemoteResult(target: target, scene: reviewed.command.savedScene?.name,
                                             title: uncertain ? "Outcome uncertain — not repeated" : "Nothing sent",
                                             detail: error.localizedDescription, kind: uncertain ? .uncertain : .notSent,
@@ -530,6 +549,7 @@ public struct RemoteResult: Identifiable, Sendable {
         preferences.cancel()
         playlistManagement.cancel()
         favoriteManagement.cancel()
+        announcements.cancelReview()
         epoch &+= 1; review = nil; preparingCommand = nil
         scheduleReview = nil; undoReview = nil; sceneMutationReview = nil
         actionTask?.cancel()
@@ -568,7 +588,7 @@ public struct RemoteResult: Identifiable, Sendable {
             // Explicit selection changes and suspension still cancel requests.
             if playlistManagement.phase != .confirming { playlistManagement.cancel() }
             if favoriteManagement.phase != .confirming { favoriteManagement.cancel() }
-            if !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && actionPhase != .confirming && !scheduleAction && scheduleReview == nil && !undoAction && undoReview == nil && !sceneMutationAction && sceneMutationReview == nil { cancelReview() }
+            if !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && !announcements.isEngaged && actionPhase != .confirming && !scheduleAction && scheduleReview == nil && !undoAction && undoReview == nil && !sceneMutationAction && sceneMutationReview == nil { cancelReview() }
             queueOffset = 0
             invalidatePanel(); refreshPanel()
         } else if active && value.panelRevision != (previous?.panelRevision ?? 0) {
@@ -735,7 +755,7 @@ public struct RemoteResult: Identifiable, Sendable {
 
     /// Edits only the unsent form. Selection and refresh never rewrite it.
     public func updateScheduleForm(_ value: ScheduleForm) {
-        guard active && !stopped && !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && actionPhase == .idle && review == nil && undoReview == nil && sceneMutationReview == nil else { return }
+        guard active && !stopped && !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && !announcements.isEngaged && actionPhase == .idle && review == nil && undoReview == nil && sceneMutationReview == nil else { return }
         if scheduleReview != nil { cancelReview() }
         scheduleForm = value; scheduleFormProblem = nil
     }
