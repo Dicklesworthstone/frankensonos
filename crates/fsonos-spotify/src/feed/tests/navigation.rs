@@ -138,6 +138,28 @@ fn an_immediate_skip_after_a_rewind_uses_the_retained_next_work() {
 }
 
 #[test]
+fn skip_bypasses_an_edited_successor_without_rebuilding_the_owners_queue() {
+    for remove_opening in [true, false] {
+        let mut run = Running::classical();
+        let current = run.started[0].first().unwrap();
+        let next = run.started[1].first().unwrap();
+        assert!(run.started[1].movements.len() >= 2);
+        if remove_opening {
+            run.rig.owner_removes(next);
+        } else {
+            run.seek(next);
+            run.rig.owner_adds(OWNER, true);
+        }
+        run.seek(current);
+        let queue = run.rig.queue();
+        let selected = run.skip().unwrap();
+        assert_eq!(selected.work_key, run.started[2].work_key);
+        assert_eq!(run.rig.position(), selected.first().unwrap());
+        assert_eq!(run.rig.queue(), queue);
+    }
+}
+
+#[test]
 fn a_rewind_while_the_daemon_is_down_is_recovered_from_the_snapshot() {
     let mut run = Running::classical();
     let saved = serde_json::to_string(&run.feed.snapshot().unwrap()).unwrap();

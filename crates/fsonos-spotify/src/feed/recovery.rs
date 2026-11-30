@@ -246,22 +246,7 @@ impl Target {
 }
 
 fn intact(work: &QueuedWork) -> Option<u32> {
-    let first = work
-        .movements
-        .first()?
-        .position
-        .filter(|&position| position > 0)?;
-    work.movements
-        .iter()
-        .enumerate()
-        .all(|(index, movement)| {
-            movement.added
-                && u32::try_from(index)
-                    .ok()
-                    .and_then(|index| first.checked_add(index))
-                    .is_some_and(|position| movement.position == Some(position))
-        })
-        .then_some(first)
+    work.is_whole().then(|| work.intact_prefix()).flatten()
 }
 
 pub(super) fn same_track(left: &str, right: &str) -> bool {

@@ -347,6 +347,22 @@ impl QueuedWork {
         self.movements.iter().all(|m| m.added)
     }
 
+    /// Opening position when every accepted movement still occupies its exact
+    /// consecutive slot. Only an unadded suffix may be completed by a skip.
+    fn intact_prefix(&self) -> Option<u32> {
+        let first = self.movements.first()?.position.filter(|&p| p > 0)?;
+        let prefix = self.movements.iter().take_while(|m| m.added).count();
+        (prefix > 0
+            && self.movements[..prefix].iter().enumerate().all(|(i, m)| {
+                u32::try_from(i).ok().and_then(|i| first.checked_add(i)) == m.position
+                    && m.position.is_some()
+            })
+            && self.movements[prefix..]
+                .iter()
+                .all(|m| !m.added && m.position.is_none()))
+        .then_some(first)
+    }
+
     #[must_use]
     pub fn contains(&self, position: u32) -> bool {
         self.track_at(position).is_some()
@@ -1097,7 +1113,7 @@ impl QueueFeed {
         let waiting = self
             .queued
             .iter()
-            .position(|w| w.first().is_some_and(|first| first > playing));
+            .position(|w| w.intact_prefix().is_some_and(|first| first > playing));
         let next = if let Some(next) = waiting {
             // Skip leaves the current work, including movements an earlier
             // enqueue could not add. Only the selected successor must be
