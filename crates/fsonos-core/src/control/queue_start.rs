@@ -4,9 +4,9 @@
 //! selecting the queue and before seeking or playing. Dependent writes recheck
 //! the retained selection even after acknowledged stages. Ambiguous failures
 //! permit read-back only; a confirmed stage advances to the next one rather
-//! than resetting the source or seeking again. Only an initial source refusal
-//! retains retry permission; failures after selection report partial progress
-//! so outer recovery cannot replay the completed stages.
+//! than resetting the source or seeking again. Ordinary callers receive partial
+//! progress after selection. An exhausted feed can retain a definite final
+//! Play refusal and revalidate the complete queue on its next stopped event.
 
 use super::source_start::{observe_acknowledged_play, wait_for_playing};
 use crate::CoreError;
@@ -17,6 +17,13 @@ use fsonos_proto::didl::spotify_uri_from_renderer_uri;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{PlayMode, PlayerId, TransportState};
 use std::net::IpAddr;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Start {
+    Load,
+    Play,
+    ContinueAfterExhaustion,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -43,7 +50,16 @@ pub(super) fn play<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     position: u32,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, position, false, true, None).map(drop)
+    start(
+        transport,
+        host,
+        coordinator,
+        position,
+        false,
+        Start::Play,
+        None,
+    )
+    .map(drop)
 }
 
 pub(super) fn play_in_order<T: Transport + ?Sized>(
@@ -51,8 +67,9 @@ pub(super) fn play_in_order<T: Transport + ?Sized>(
     host: IpAddr,
     coordinator: &PlayerId,
     position: u32,
+    intent: Start,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, position, true, true, None).map(drop)
+    start(transport, host, coordinator, position, true, intent, None).map(drop)
 }
 
 /// Select a queue slot while stopped. Retain the pre-load revision so a
@@ -67,7 +84,15 @@ pub(super) fn load<T: Transport + ?Sized>(
     let offset = position
         .checked_sub(1)
         .ok_or_else(|| ProtoError::Malformed("queue positions start at one".into()))?;
-    let before = start(transport, host, coordinator, position, in_order, false, None)?;
+    let before = start(
+        transport,
+        host,
+        coordinator,
+        position,
+        in_order,
+        Start::Load,
+        None,
+    )?;
     let loaded = (|| -> Result<bool, ProtoError> {
         Ok(confirmed(
             transport,
@@ -144,7 +169,7 @@ pub(super) fn skip<T: Transport + ?Sized>(
         coordinator,
         skip.target,
         true,
-        true,
+        Start::Play,
         Some(skip),
     )
     .map(drop)
@@ -156,7 +181,7 @@ fn start<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     position: u32,
     in_order: bool,
-    autoplay: bool,
+    intent: Start,
     skip: Option<&super::QueueSkip<'_>>,
 ) -> Result<BrowseSnapshot, CoreError> {
     if position == 0 {
@@ -190,7 +215,7 @@ fn start<T: Transport + ?Sized>(
     // A mismatch before our first write may still use ordinary target recovery.
     super::require_coordinator(transport, host, coordinator)?;
     for stage in [Stage::Source, Stage::Mode, Stage::Track, Stage::Play] {
-        if (stage == Stage::Mode && !in_order) || (stage == Stage::Play && !autoplay) {
+        if (stage == Stage::Mode && !in_order) || (stage == Stage::Play && intent == Start::Load) {
             continue;
         }
         if stage != Stage::Source {
@@ -239,7 +264,13 @@ fn start<T: Transport + ?Sized>(
                 // Preserve the original failure and never execute a later
                 // stage without proof. A read failure is not permission to
                 // retry a mutation or roll playback back.
-                return Err(if stage == Stage::Source {
+                // A definite final Play refusal left the successor selected.
+                // The exhausted feed owns a durable cursor and must prove the
+                // stopped queue again before continuing on a later event.
+                let refused_restart = intent == Start::ContinueAfterExhaustion
+                    && stage == Stage::Play
+                    && matches!(&error, ProtoError::SoapFault { .. });
+                return Err(if stage == Stage::Source || refused_restart {
                     error.into()
                 } else {
                     after_selection(error)
@@ -248,7 +279,7 @@ fn start<T: Transport + ?Sized>(
         } else if stage == Stage::Play {
             observe_acknowledged_play(transport, host)?;
         }
-        if !autoplay {
+        if intent == Start::Load {
             let inactive = (|| -> Result<bool, ProtoError> {
                 let selected = if stage == Stage::Mode {
                     fsonos_proto::play_mode::get_play_mode(transport, host)? == PlayMode::Normal

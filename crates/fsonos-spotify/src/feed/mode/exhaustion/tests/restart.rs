@@ -358,3 +358,22 @@ fn an_exhaustion_play_confirmed_after_a_lost_reply_clears_the_pending_start() {
         );
     }
 }
+
+#[test]
+fn a_refused_mode_or_seek_never_retains_a_restart_after_source_selection() {
+    for s2 in [false, true] {
+        for action in ["SetPlayMode", "Seek"] {
+            let rig = Rig::new(s2);
+            let mut feed = rig.feed();
+            rig.sim.upnp_fault(ROOM, action, 701).unwrap();
+            let start = rig.sim.soap_log().len();
+            let result = rig.tick(&rig.lan, &mut feed, &rig.event());
+            assert!(
+                matches!(result, Err(FeedError::RecoveryStopped(_))),
+                "{result:?}"
+            );
+            assert!(feed.snapshot().is_none());
+            assert!(!rig.writes_since(start).iter().any(|write| write == "Play"));
+        }
+    }
+}

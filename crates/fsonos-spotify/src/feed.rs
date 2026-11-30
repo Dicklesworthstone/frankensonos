@@ -1080,19 +1080,22 @@ impl QueueFeed {
                 return Ok(queued);
             }
             let next = end + 1;
-            if let Err(error) = mode::start(at, next) {
+            if let Err(error) = control::restart_exhausted_queue_in_order(
+                at.transport,
+                at.households,
+                at.coordinator,
+                next,
+            ) {
                 // Queue starts already confirm lost stage replies without
                 // repeating writes. If that confirmation failed, a durable
                 // continuation must not replay an uncertain source/seek/Play.
                 if matches!(
                     &error,
-                    FeedError::Core(
-                        CoreError::Proto(
-                            ProtoError::Network { .. }
-                                | ProtoError::Malformed(_)
-                                | ProtoError::NotWired(_)
-                        ) | CoreError::Uncertain(_)
-                    )
+                    CoreError::Proto(
+                        ProtoError::Network { .. }
+                            | ProtoError::Malformed(_)
+                            | ProtoError::NotWired(_)
+                    ) | CoreError::Uncertain(_)
                 ) {
                     self.release();
                     return Err(FeedError::RecoveryStopped(format!(
@@ -1100,7 +1103,7 @@ impl QueueFeed {
                          it will not be replayed"
                     )));
                 }
-                return Err(error);
+                return Err(error.into());
             }
             self.playing = Some(next);
             self.jumped = true;

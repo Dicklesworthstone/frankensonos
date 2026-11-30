@@ -558,7 +558,32 @@ pub fn play_queue_from_in_order<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     position: u32,
 ) -> Result<(), CoreError> {
-    queue_start::play_in_order(t, addr(households, coordinator)?, coordinator, position)
+    queue_start::play_in_order(
+        t,
+        addr(households, coordinator)?,
+        coordinator,
+        position,
+        queue_start::Start::Play,
+    )
+}
+
+/// Start a refilled DJ queue after its previous end. A definite refusal of
+/// the final Play retains the SOAP fault so the feed can keep its successor
+/// for a later, freshly verified stopped event. Unconfirmed writes after
+/// source selection still report partial progress and must never be replayed.
+pub fn restart_exhausted_queue_in_order<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    position: u32,
+) -> Result<(), CoreError> {
+    queue_start::play_in_order(
+        t,
+        addr(households, coordinator)?,
+        coordinator,
+        position,
+        queue_start::Start::ContinueAfterExhaustion,
+    )
 }
 
 /// Move from a reviewed occurrence to another on the same active queue.
