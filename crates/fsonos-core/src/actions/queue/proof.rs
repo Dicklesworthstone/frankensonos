@@ -263,6 +263,29 @@ impl Proof {
         mode_known: bool,
         at: i64,
     ) -> Result<(Self, Owner), CoreError> {
+        let source = format!("x-rincon-queue:{}#0", coordinator.0);
+        Self::read_source(t, households, coordinator, mode_known, at, &source)
+    }
+
+    /// Only the pre-play observation of a stopped room with no source can
+    /// carry a zero revision. That value never authorizes a removal.
+    pub(super) fn read_unloaded<T: Transport + ?Sized>(
+        t: &T,
+        households: &[HouseholdState],
+        coordinator: &PlayerId,
+        at: i64,
+    ) -> Result<(Self, Owner), CoreError> {
+        Self::read_source(t, households, coordinator, true, at, "")
+    }
+
+    fn read_source<T: Transport + ?Sized>(
+        t: &T,
+        households: &[HouseholdState],
+        coordinator: &PlayerId,
+        mode_known: bool,
+        at: i64,
+        source: &str,
+    ) -> Result<(Self, Owner), CoreError> {
         let started = Instant::now();
         let binding = Binding::read(t, households, coordinator)?;
         let host = binding.host(coordinator)?;
@@ -276,7 +299,7 @@ impl Proof {
         owner.confirm(t, host, coordinator)?;
         binding.confirm(t, households)?;
         let head = content::browse(t, host, QUEUE, BrowseFlag::DirectChildren, 0, 1)?;
-        if queue.update_id == 0
+        if (queue.update_id == 0 && !source.is_empty())
             || head.update_id != queue.update_id
             || usize::try_from(head.total_matches).ok() != Some(queue.objects.len())
         {
@@ -296,7 +319,13 @@ impl Proof {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| unavailable("a queue entry has no renderer identity"))?;
         let playback = Playback::from_owner(&owner);
-        if playback.source != format!("x-rincon-queue:{}#0", coordinator.0)
+        if playback.source != source
+            || (source.is_empty()
+                && (!uris.is_empty()
+                    || !playback.metadata.is_empty()
+                    || playback.state != TransportState::Stopped
+                    || playback.position.unwrap_or(0) != 0
+                    || playback.duration.unwrap_or(0) != 0))
             || !matches!(
                 playback.state,
                 TransportState::Playing | TransportState::Paused | TransportState::Stopped
@@ -340,6 +369,11 @@ impl Proof {
             self.playback.mode.is_some(),
             at,
         )?;
+        self.check_observation(&now)?;
+        Ok(owner)
+    }
+
+    pub(super) fn check_observation(&self, now: &Self) -> Result<(), CoreError> {
         let elapsed = u32::try_from(now.at.saturating_sub(self.at)).unwrap_or(0);
         if now.at < self.at
             || self.binding != now.binding
@@ -352,7 +386,7 @@ impl Proof {
                 "the logged queue, selected occurrence, playback, levels or physical group changed; force cannot bypass queue ownership",
             ));
         }
-        Ok(owner)
+        Ok(())
     }
 
     pub(super) fn confirm_levels<T: Transport + ?Sized>(&self, t: &T) -> Result<(), CoreError> {

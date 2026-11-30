@@ -61,6 +61,14 @@ before stopping playback, restores the original mode, then removes exactly
 the recorded range with its native revision. A newer queue edit or changed
 playback prevents removal. The rooms retain their current capped levels.
 
+First playback in a stopped room with no source URI can also be undone when
+its inactive queue was empty. The original read may report revision zero.
+Every removal uses the nonzero revision of the proven replacement. As with
+an ordinary no-source snapshot, recovery returns the room to silence. The
+native queue remains selected with no entries, its original mode and no
+playback. If the room already had tracks in its inactive queue, first playback
+creates an undo barrier.
+
 For removal, movement, scenes and reconstruction of populated queues, the
 original queue must be nonempty, selected as the coordinator's own queue,
 fully readable, and within both backup limits: **1,000 entries and 4 MiB of

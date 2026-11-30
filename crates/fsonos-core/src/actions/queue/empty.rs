@@ -30,12 +30,24 @@ fn empty_revision(snapshot: &ZoneSnapshot) -> Option<u32> {
 pub(super) fn capture<T: Transport + ?Sized>(
     t: &T,
     households: &[HouseholdState],
-    snapshot: ZoneSnapshot,
+    mut snapshot: ZoneSnapshot,
     at: i64,
 ) -> Result<PendingQueueUndo, CoreError> {
-    let revision = empty_revision(&snapshot)
-        .ok_or_else(|| unavailable("the original queue is not known to be stopped and empty"))?;
-    let (before, _) = Proof::read(t, households, &snapshot.coordinator, true, at)?;
+    let (before, revision) = if matches!(snapshot.source, SnapshotSource::Nothing)
+        && snapshot.transport_state == TransportState::Stopped
+    {
+        let (before, _) = Proof::read_unloaded(t, households, &snapshot.coordinator, at)?;
+        // A generic no-source snapshot has no queue-mode bookmark. The
+        // independent before/receipt proof binds the inactive queue's mode.
+        snapshot.play_mode = before.playback.mode;
+        let revision = before.revision;
+        (before, revision)
+    } else {
+        let revision = empty_revision(&snapshot)
+            .ok_or_else(|| unavailable("the original queue is not known to be stopped and empty"))?;
+        let (before, _) = Proof::read(t, households, &snapshot.coordinator, true, at)?;
+        (before, revision)
+    };
     let boot_seq = before
         .binding
         .boot()
@@ -66,9 +78,17 @@ pub(super) fn capture<T: Transport + ?Sized>(
 }
 
 pub(super) fn validate(saved: &QueueUndo, revision: u32, boot: u32) -> Result<(), CoreError> {
-    if saved.version != 5
+    let original = match saved.version {
+        5 => empty_revision(&saved.snapshot) == Some(revision),
+        6 => {
+            matches!(saved.snapshot.source, SnapshotSource::Nothing)
+                && saved.snapshot.transport_state == TransportState::Stopped
+                && saved.snapshot.play_mode.is_some()
+        }
+        _ => false,
+    };
+    if !original
         || saved.scene.is_some()
-        || empty_revision(&saved.snapshot) != Some(revision)
         || saved.after.revision == 0
         || saved.after.revision == revision
         || saved.after.binding.coordinator != saved.snapshot.coordinator
@@ -158,13 +178,20 @@ pub(super) fn restore<T: Transport + ?Sized>(
     {
         return Err(unavailable("the original empty queue was not confirmed"));
     }
-    Ok(RestoreReport {
-        restored: vec![
+    let restored = if matches!(saved.snapshot.source, SnapshotSource::Nothing) {
+        // No URI or bookmark was captured. As in the ordinary snapshot
+        // restore, the contract for a previously unloaded room is silence.
+        vec![Aspect::Group, Aspect::Transport]
+    } else {
+        vec![
             Aspect::Group,
             Aspect::Source,
             Aspect::Position,
             Aspect::Transport,
-        ],
+        ]
+    };
+    Ok(RestoreReport {
+        restored,
         skipped: Vec::new(),
     })
 }

@@ -6,6 +6,7 @@ use super::proof::{Playback, Proof};
 use super::{PendingQueueUndo, QueueUndo, unavailable};
 use crate::control::QueueReplacement;
 use crate::scenes::{MAX_QUEUE_BACKUP_BYTES, MAX_QUEUE_BACKUP_ENTRIES};
+use crate::snapshot::SnapshotSource;
 use crate::{CoreError, HouseholdState};
 use fsonos_proto::Transport;
 use fsonos_types::{PlayMode, PlayerId, TransportState};
@@ -46,6 +47,10 @@ impl PendingQueueUndo {
         households: &[HouseholdState],
         at: i64,
     ) -> Result<(), CoreError> {
+        if matches!(self.snapshot.source, SnapshotSource::Nothing) {
+            let (now, _) = Proof::read_unloaded(t, households, &self.snapshot.coordinator, at)?;
+            return self.before.check_observation(&now);
+        }
         self.before.confirm(t, households, at).map(|_| ())
     }
 }
@@ -129,6 +134,11 @@ pub fn finish_queue_replacement<T: Transport + ?Sized>(
     let undo = QueueUndo {
         version: match pending.backup {
             super::Original::Populated(_) => 2,
+            super::Original::Empty { .. }
+                if matches!(pending.snapshot.source, SnapshotSource::Nothing) =>
+            {
+                6
+            }
             super::Original::Empty { .. } => 5,
         },
         snapshot: pending.snapshot,

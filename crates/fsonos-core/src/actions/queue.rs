@@ -83,7 +83,9 @@ impl PendingQueueUndo {
     /// A snapshot taken for undo must belong to the queue the edit will use.
     #[must_use]
     pub fn matches_before(&self, revision: u32, uris: &[String]) -> bool {
-        revision != 0 && self.before.revision == revision && self.before.uris == uris
+        (revision != 0 || matches!(self.snapshot.source, SnapshotSource::Nothing))
+            && self.before.revision == revision
+            && self.before.uris == uris
     }
 
     /// Bind the requested one-based removal and its exact occurrence change.
@@ -188,6 +190,9 @@ fn capture<T: Transport + ?Sized>(
 ) -> Result<PendingQueueUndo, CoreError> {
     let started = Instant::now();
     let mut snapshot = snapshot::capture(t, households, coordinator, at)?;
+    if allow_empty && matches!(snapshot.source, SnapshotSource::Nothing) {
+        return empty::capture(t, households, snapshot, at);
+    }
     let SnapshotSource::Queue { track, .. } = snapshot.source else {
         return Err(unavailable(
             "only an actively selected own queue can be backed up",

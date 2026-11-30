@@ -39,6 +39,10 @@ struct Rig {
 
 impl Rig {
     fn new(generation: u8) -> Self {
+        Self::with_original_tracks(generation, true)
+    }
+
+    fn with_original_tracks(generation: u8, seed: bool) -> Self {
         let model = if generation == 1 {
             SimModel::Play5Gen1
         } else {
@@ -63,21 +67,23 @@ impl Rig {
         let mut house = HouseholdState::default();
         house.apply_topology(&get_zone_group_state(&sim.lan(), lead).unwrap());
         let households = vec![house];
-        control::queue_spotify_tracks(
-            &sim.lan(),
-            &households,
-            &coordinator,
-            &[
-                (FIRST, "Original first"),
-                (FIRST, "Original repeated occurrence"),
-                (LAST, "Original tail"),
-            ],
-        )
-        .unwrap()
-        .unwrap();
-        control::play_queue_from(&sim.lan(), &households, &coordinator, 2).unwrap();
-        soap::seek_position(&sim.lan(), lead, 17).unwrap();
-        soap::pause(&sim.lan(), lead).unwrap();
+        if seed {
+            control::queue_spotify_tracks(
+                &sim.lan(),
+                &households,
+                &coordinator,
+                &[
+                    (FIRST, "Original first"),
+                    (FIRST, "Original repeated occurrence"),
+                    (LAST, "Original tail"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+            control::play_queue_from(&sim.lan(), &households, &coordinator, 2).unwrap();
+            soap::seek_position(&sim.lan(), lead, 17).unwrap();
+            soap::pause(&sim.lan(), lead).unwrap();
+        }
         set_play_mode(&sim.lan(), lead, PlayMode::ShuffleRepeatOne).unwrap();
         for (host, volume) in [(lead, 80), (member, 70), (guest, 60)] {
             soap::set_volume(&sim.lan(), host, volume).unwrap();
@@ -347,6 +353,52 @@ fn a_replacement_of_direct_playback_retains_its_undo_barrier() {
                 .contains("selected tracks queue replacement")
         );
     }
+}
+
+#[test]
+fn first_play_in_an_unloaded_room_can_restore_silence_and_its_empty_queue() {
+    for generation in [1, 2] {
+        let rig = Rig::with_original_tracks(generation, false);
+        let lan = rig.sim.lan();
+        assert!(soap::get_media_info(&lan, rig.lead).unwrap().uri.is_empty());
+        let surface = rig.surface(policy());
+        let before = control::queue_removal::read(&lan, rig.lead).unwrap();
+        assert_eq!(before.revision, 0);
+        assert!(before.uris.is_empty());
+        surface.play_tracks(&Client::McpStdio, &request()).unwrap();
+        let preview = surface.preview_undo(&Client::McpStdio).unwrap().unwrap();
+        assert!(preview.undoable);
+        let marker = rig.sim.soap_log().len();
+        let undone = surface.undo_checked(&Client::McpStdio, preview.id).unwrap();
+        assert!(undone.failures.is_empty(), "{undone:?}");
+        assert!(rig.queue().is_empty());
+        assert_eq!(
+            soap::get_transport_info(&lan, rig.lead).unwrap().state,
+            TransportState::Stopped
+        );
+        assert_eq!(get_play_mode(&lan, rig.lead).unwrap(), PlayMode::ShuffleRepeatOne);
+        assert_eq!(rig.volumes(), [25, 25, 60]);
+        let writes = rig.writes_since(marker);
+        let removal = writes
+            .iter()
+            .find(|e| e.action == "RemoveTrackRangeFromQueue")
+            .unwrap();
+        assert!(removal.args.iter().any(|(k, v)| k == "UpdateID" && v != "0"));
+        assert!(writes.iter().all(|e| e.action != "Play" && e.action != "SetAVTransportURI"));
+    }
+}
+
+#[test]
+fn an_unloaded_room_with_an_existing_inactive_queue_keeps_its_undo_barrier() {
+    let rig = Rig::with_original_tracks(2, false);
+    let lan = rig.sim.lan();
+    soap::add_uri_to_queue(&lan, rig.lead, EXTERNAL, "", false).unwrap();
+    assert!(soap::get_media_info(&lan, rig.lead).unwrap().uri.is_empty());
+    let surface = rig.surface(policy());
+    surface.play_tracks(&Client::McpStdio, &request()).unwrap();
+    let error = surface.preview_undo(&Client::McpStdio).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.detail.contains("selected tracks queue replacement"));
 }
 
 #[test]
@@ -620,12 +672,9 @@ fn lost_add_replies_are_observed_once_and_partial_selections_never_replace_the_o
                         .all(|name| name == "SetVolume" || name == "AddURIToQueue")
                 );
                 rig.assert_original_playback();
-                assert!(
-                    !surface
-                        .preview_undo(&Client::McpStdio)
-                        .unwrap()
-                        .unwrap()
-                        .undoable
+                assert_eq!(
+                    surface.preview_undo(&Client::McpStdio).unwrap_err().code,
+                    ErrorCode::InvalidArgument
                 );
             } else {
                 assert!(result.unwrap().changed);
