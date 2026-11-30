@@ -43,8 +43,11 @@ Missing destination linkage leaves both rooms untouched.
    an ownership check cannot be turned into success by another controller
    making a similar edit.
 5. Select the committed queue and restore its mode, selected slot and time.
-   Start it only if the source was playing. Confirm destination playback,
-   then recheck the original source before stopping it.
+   Start it only if the source was playing. Each source-selection, seek and
+   Play command is sent once. A lost or malformed reply can still complete
+   that step when fresh reads prove its exact effect, unchanged queue and
+   original destination ownership. Confirm destination playback, then recheck
+   the original source before stopping it.
 
 This retains the destination's original entries when an incoming track is
 refused, an append cannot be proven, or the original prefix changes during
@@ -57,6 +60,9 @@ This is a sequence of speaker operations, not an atomic transaction. After a
 failure the destination may be stopped and may contain an appended suffix.
 After a confirmed prefix removal, a later playback failure cannot bring the
 old entries back automatically. Read the current queue before retrying.
+A final command whose effect cannot be confirmed retains its original error
+and does not stop the original source. A definite speaker refusal or cancellation is
+not treated as a lost acknowledgement; neither permits another playback write.
 
 The source is not stopped unless destination playback is confirmed and the
 source still matches the playback that was copied. A destination reporting
@@ -88,7 +94,11 @@ The moving_queue_staging_sim suite exercises S1-to-S2 and S2-to-S1 transfers
 through the localhost SOAP simulator: repeated tracks, silent paused-source
 loading, lost and malformed acknowledgements, refused or unapplied appends,
 a changed prefix of the same length, owner seeks/source/mode changes, ignored
-removal, and a native revision race. Existing moving and play-mode suites
+removal, and a native revision race. Completion regressions also cover applied
+and unapplied source/seek/Play commands, unavailable readbacks, definite
+refusals, cancellation, and listener source/queue/mode changes after a reply is
+lost. Paused moves stay silent and duplicate occurrences retain their exact
+selected position. Existing moving and play-mode suites
 continue to cover delegation fallback and release of the source only after
 read-back.
 

@@ -14,6 +14,9 @@ use fsonos_types::{PlayMode, PlayerId, TransportState};
 use std::cell::Cell;
 use std::net::IpAddr;
 
+#[path = "moving_queue_staging_sim/completion.rs"]
+mod completion;
+
 const OLD: &str = "x-file-cifs://example.invalid/original.flac";
 const FIRST: &str = "x-file-cifs://example.invalid/first.flac";
 const LAST: &str = "x-file-cifs://example.invalid/last.flac";

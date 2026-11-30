@@ -216,9 +216,9 @@ fn a_paused_move_does_not_require_or_start_successful_playback() {
 }
 
 #[test]
-fn a_renderer_error_does_not_convert_a_lost_direct_play_reply_into_success() {
+fn a_renderer_error_does_not_convert_a_lost_play_reply_into_success() {
     for (from, to) in PAIRS {
-        for kind in [Kind::Radio, Kind::File] {
+        for kind in [Kind::Radio, Kind::File, Kind::Queue] {
             for reply in [Reply::Lost, Reply::Malformed] {
                 let rig = Rig::new(from, to, kind, false);
                 let mut replies = StatusReplies::new(&rig);

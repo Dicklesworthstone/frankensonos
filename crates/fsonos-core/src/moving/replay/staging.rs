@@ -334,18 +334,34 @@ impl<T: Transport + ?Sized> Finishing<'_, T> {
                 "the final playback ownership fence blocked a write",
             ));
         }
-        written?;
-        if matches!(action, Action::Play) {
-            verify::transport(self.t, self.host, TransportState::Playing)?;
-        }
-        let next = self.owner.after_action(
-            self.t,
-            self.host,
-            self.target,
-            sent.then_some(action),
-            started,
-        )?;
-        head(self.t, self.host, self.revision, self.count)?;
+        let uncertain = match written {
+            Ok(()) => None,
+            Err(
+                error @ MoveError::Core(CoreError::Proto(
+                    ProtoError::Network { .. } | ProtoError::Malformed(_),
+                )),
+            ) if sent && !matches!(action, Action::Mode(_)) => Some(error),
+            Err(error) => return Err(error),
+        };
+        // Source, seek and Play replies can be lost after the player acts.
+        // The acknowledged path's exact transition proof may complete that
+        // one write too. Mode already reconciles its own reply; a failure
+        // from that helper must not restart its read-back decision here.
+        let observed = (|| -> Result<Owner, MoveError> {
+            if matches!(action, Action::Play) {
+                verify::transport(self.t, self.host, TransportState::Playing)?;
+            }
+            let next = self.owner.after_action(
+                self.t,
+                self.host,
+                self.target,
+                sent.then_some(action),
+                started,
+            )?;
+            head(self.t, self.host, self.revision, self.count)?;
+            Ok(next)
+        })();
+        let next = observed.map_err(|error| uncertain.unwrap_or(error))?;
         self.owner = next;
         self.poisoned = false;
         Ok(())
