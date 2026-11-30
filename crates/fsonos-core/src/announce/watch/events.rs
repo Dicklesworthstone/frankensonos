@@ -162,7 +162,12 @@ pub(super) fn wait<T: Transport + ?Sized>(
     watch: &mut Watch<'_, T>,
     incoming: &Receiver<LiveEvent>,
 ) -> Result<Ending, Interrupted> {
-    let mut evidence = Evidence::default();
+    // Short clips can finish before the first watchdog tick. Bind an initial
+    // state read to their source, after draining callbacks already in flight.
+    let mut evidence = Evidence {
+        inspect: true,
+        ..Evidence::default()
+    };
     let mut first = None;
     let mut verify_at = Instant::now() + VERIFY_AFTER;
     loop {

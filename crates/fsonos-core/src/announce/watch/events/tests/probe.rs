@@ -153,3 +153,61 @@ fn recovery_read_keeps_source_events(renderer_failed: bool, during_stop: bool) {
         "observed supersession cannot authorize a second Stop"
     );
 }
+
+#[test]
+fn a_short_clip_can_finish_before_the_first_watchdog_without_callbacks() {
+    struct ShortClip {
+        lan: SimLan,
+        state_reads: AtomicUsize,
+    }
+    impl Transport for ShortClip {
+        fn soap_post(
+            &self,
+            host: IpAddr,
+            path: &str,
+            action: &str,
+            body: &str,
+        ) -> Result<String, ProtoError> {
+            if action.trim_matches('"').ends_with("#GetTransportInfo")
+                && self.state_reads.fetch_add(1, Ordering::Relaxed) == 1
+            {
+                soap::stop(&self.lan, host)?;
+            }
+            self.lan.soap_post(host, path, action, body)
+        }
+    }
+
+    let sim = SimHousehold::builder()
+        .s2([SimPlayerSpec::new("Alpha", SimModel::One)])
+        .spawn()
+        .unwrap();
+    let host = sim.player("Alpha").unwrap().ip;
+    let transport = ShortClip {
+        lan: sim.lan(),
+        state_reads: AtomicUsize::new(0),
+    };
+    let clip = Clip {
+        url: CLIP.into(),
+        title: "Short chime".into(),
+        duration: Duration::from_millis(750),
+    };
+    soap::set_av_transport_uri(&transport.lan, host, CLIP, &clip.didl()).unwrap();
+    soap::play(&transport.lan, host).unwrap();
+    let mut household = HouseholdState::default();
+    household.apply_topology(&get_zone_group_state(&transport.lan, host).unwrap());
+    let plan = plan_group(&household, &[&household.rooms[0]]).unwrap();
+    let (_sender, incoming) = mpsc::channel();
+    let ending = super::super::super::wait(
+        &transport,
+        &household,
+        &plan,
+        &clip,
+        clip.duration,
+        Duration::from_millis(1),
+        Some(&incoming),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ending, Ending::Finished);
+    assert_eq!(transport.state_reads.load(Ordering::Relaxed), 2);
+}

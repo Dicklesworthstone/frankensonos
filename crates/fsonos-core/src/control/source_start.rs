@@ -37,6 +37,13 @@ enum Stage {
     Play,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Load,
+    Play,
+    Monitored,
+}
+
 pub(super) fn play<T: Transport + ?Sized>(
     transport: &T,
     host: IpAddr,
@@ -44,7 +51,20 @@ pub(super) fn play<T: Transport + ?Sized>(
     uri: &str,
     metadata: &str,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, uri, metadata, true)
+    start(transport, host, coordinator, uri, metadata, Start::Play)
+}
+
+/// The announcement watcher owns the first playback observation. It can
+/// distinguish an owned failed clip from a newer pause or replacement source,
+/// and stop the failed clip before restoring the original rooms.
+pub(crate) fn play_monitored<T: Transport + ?Sized>(
+    transport: &T,
+    host: IpAddr,
+    coordinator: &PlayerId,
+    uri: &str,
+    metadata: &str,
+) -> Result<(), CoreError> {
+    start(transport, host, coordinator, uri, metadata, Start::Monitored)
 }
 
 /// Select the source without Play, and verify both its identity and silence.
@@ -55,7 +75,7 @@ pub(super) fn load<T: Transport + ?Sized>(
     uri: &str,
     metadata: &str,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, uri, metadata, false)?;
+    start(transport, host, coordinator, uri, metadata, Start::Load)?;
     let source = Source { uri, metadata };
     let loaded = (|| -> Result<bool, ProtoError> {
         Ok(
@@ -82,7 +102,7 @@ fn start<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     uri: &str,
     metadata: &str,
-    autoplay: bool,
+    intent: Start,
 ) -> Result<(), CoreError> {
     if uri.trim().is_empty() {
         let detail = "cannot start an empty source URI";
@@ -91,7 +111,7 @@ fn start<T: Transport + ?Sized>(
     super::require_coordinator(transport, host, coordinator)?;
     let source = Source { uri, metadata };
     for stage in [Stage::Source, Stage::Play] {
-        if matches!(stage, Stage::Play) && !autoplay {
+        if matches!(stage, Stage::Play) && intent == Start::Load {
             continue;
         }
         if matches!(stage, Stage::Play) {
@@ -129,7 +149,7 @@ fn start<T: Transport + ?Sized>(
                 });
             }
             tracing::warn!(cause = %error, "source start confirmed without replaying its write");
-        } else if matches!(stage, Stage::Play) {
+        } else if matches!(stage, Stage::Play) && intent == Start::Play {
             observe_acknowledged_play(transport, host)?;
         }
     }

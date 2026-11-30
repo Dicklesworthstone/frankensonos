@@ -46,6 +46,7 @@ pub use native_tracks::{
     enqueue_native_tracks_bound, load_native_tracks_bound_with_receipt,
     play_native_tracks_bound_with_receipt,
 };
+pub(crate) use source_start::play_monitored;
 pub use spotify_tracks::{
     MAX_SPOTIFY_TRACK_BATCH, enqueue_spotify_tracks, enqueue_spotify_tracks_bound,
     load_spotify_tracks, load_spotify_tracks_bound, load_spotify_tracks_bound_with_receipt,

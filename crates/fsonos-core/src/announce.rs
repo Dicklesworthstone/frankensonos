@@ -789,9 +789,9 @@ impl Announcer {
             events = playback.live.map(Live::subscribe);
             let recorded = journal::recording(t, journal.as_ref());
             let starting = cancellation::Starting::new(&recorded, playback.control());
-            starting.finish(control::play_uri(
+            starting.finish(control::play_monitored(
                 &starting,
-                hs,
+                host,
                 &plan.lead,
                 &clip.url,
                 &clip.didl(),
