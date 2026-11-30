@@ -43,7 +43,7 @@ use fsonos_core::playback::PlayerPlayback;
 use fsonos_core::store::{Store, StoreError};
 use fsonos_core::{CoreError, HouseholdState, control, moving};
 use fsonos_proto::content::{QUEUE, browse_all};
-use fsonos_proto::didl::{SpotifyRenderParams, spotify_uri_from_renderer_uri};
+use fsonos_proto::didl::{SpotifyRenderParams, spotify_track_id};
 use fsonos_proto::soap::{self, AV_TRANSPORT};
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::PlayerId;
@@ -55,6 +55,12 @@ use crate::dj::{
 use crate::feedback::FeedbackModel;
 use crate::rehearse::{Rehearsed, Span, rehearse};
 use crate::steer::Steer;
+
+/// A DJ claim names a Spotify track. Other queue resources belong to the listener,
+/// even when their URL path or query contains an encoded Spotify URI.
+fn queue_track_uri(value: &str) -> Option<String> {
+    spotify_track_id(value).map(|id| format!("spotify:track:{id}"))
+}
 
 mod catalog;
 mod enqueue;
@@ -86,10 +92,9 @@ mod navigation {
     use fsonos_proto::Transport;
     use fsonos_proto::content::{QUEUE, browse_range_snapshot};
     use fsonos_proto::control::{get_media_info, get_position_info, get_transport_info};
-    use fsonos_proto::didl::spotify_uri_from_renderer_uri;
     use fsonos_proto::topology::get_zone_group_state;
 
-    use super::{FeedError, QueueFeed, Speakers, host_of};
+    use super::{FeedError, QueueFeed, Speakers, host_of, queue_track_uri};
 
     impl QueueFeed {
         pub(super) fn moves_back_to(&self, position: Option<u32>) -> bool {
@@ -127,16 +132,7 @@ mod navigation {
     }
 
     fn same_track(expected: &str, actual: &str) -> bool {
-        if expected == actual {
-            return true;
-        }
-        match (
-            spotify_uri_from_renderer_uri(expected),
-            spotify_uri_from_renderer_uri(actual),
-        ) {
-            (Some(expected), Some(actual)) => expected == actual,
-            _ => false,
-        }
+        expected == actual || super::recovery::same_track(expected, actual)
     }
 
     pub(super) struct SkipOrigin {
@@ -213,7 +209,7 @@ mod navigation {
             .track
             .checked_sub(1)
             .and_then(|index| usize::try_from(index).ok());
-        let source = spotify_uri_from_renderer_uri(&current.uri);
+        let source = queue_track_uri(&current.uri);
         // Non-Spotify items belong to the owner, but can still be skipped to a
         // waiting DJ work. A missing track or a changed Spotify occurrence is
         // not evidence on which to seek or enqueue.
@@ -824,7 +820,7 @@ impl QueueFeed {
         let uri = playback
             .track_uri
             .as_deref()
-            .and_then(spotify_uri_from_renderer_uri);
+            .and_then(queue_track_uri);
         let moved = position.is_some_and(|p| !self.agrees(p, uri.as_deref()));
         // A feed that doesn't know the queue's length (restored after a
         // restart, or a start that failed early) reads it.
@@ -912,7 +908,7 @@ impl QueueFeed {
         let uri = playback
             .track_uri
             .as_deref()
-            .and_then(spotify_uri_from_renderer_uri);
+            .and_then(queue_track_uri);
         if self.queue_len.is_none()
             || playback
                 .queue_length
@@ -954,7 +950,7 @@ impl QueueFeed {
         let on_the_queue = playback
             .track_uri
             .as_deref()
-            .and_then(spotify_uri_from_renderer_uri)
+            .and_then(queue_track_uri)
             .is_some();
         playback.transport == Some(fsonos_types::TransportState::Stopped)
             && playback.transport_status.as_deref() != Some("ERROR_OCCURRED")
@@ -1009,7 +1005,7 @@ impl QueueFeed {
             .map(|o| {
                 o.res
                     .as_ref()
-                    .and_then(|r| spotify_uri_from_renderer_uri(&r.uri))
+                    .and_then(|r| queue_track_uri(&r.uri))
             })
             .collect();
         let ends = u32::try_from(queue.len()).ok() == self.left_at();
@@ -1887,7 +1883,7 @@ mod tests {
     use fsonos_core::resolve_room;
     use fsonos_core::store::MemStore;
     use fsonos_proto::control::{add_uri_to_queue, remove_all_tracks_from_queue};
-    use fsonos_proto::didl::{spotify_queue_uri, spotify_track_didl};
+    use fsonos_proto::didl::{spotify_queue_uri, spotify_track_didl, spotify_uri_from_renderer_uri};
     use fsonos_proto::gena::Notify;
     use fsonos_proto::net::{EventSink, Lan};
     use fsonos_proto::topology::get_zone_group_state;

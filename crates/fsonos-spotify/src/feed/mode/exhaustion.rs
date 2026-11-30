@@ -6,7 +6,6 @@ use fsonos_core::playback::PlayerPlayback;
 use fsonos_proto::Transport;
 use fsonos_proto::content::{BrowseFlag, BrowseSnapshot, QUEUE, browse, browse_snapshot};
 use fsonos_proto::control as soap;
-use fsonos_proto::didl::spotify_uri_from_renderer_uri;
 use fsonos_types::TransportState;
 
 use super::{FeedError, QueueFeed, Speakers, host_of};
@@ -135,9 +134,7 @@ fn same_track(left: &str, right: &str) -> bool {
     if left.is_empty() || right.is_empty() {
         return false;
     }
-    let left_source = spotify_uri_from_renderer_uri(left);
-    let right_source = spotify_uri_from_renderer_uri(right);
-    left_source.as_deref().unwrap_or(left) == right_source.as_deref().unwrap_or(right)
+    left == right || crate::feed::recovery::same_track(left, right)
 }
 
 #[cfg(test)]

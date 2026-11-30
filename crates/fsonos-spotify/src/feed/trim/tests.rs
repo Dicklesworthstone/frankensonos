@@ -5,7 +5,7 @@ use crate::dj::{DjConfig, PickReason, WorkPool};
 use crate::feed::{Movement, Planning};
 use fsonos_core::HouseholdState;
 use fsonos_core::store::MemStore;
-use fsonos_proto::didl::{spotify_queue_uri, spotify_track_didl};
+use fsonos_proto::didl::{spotify_queue_uri, spotify_track_didl, spotify_uri_from_renderer_uri};
 use fsonos_proto::topology::get_zone_group_state;
 use fsonos_sim::{SimHandle, SimHousehold, SimLan, SimModel, SimPlayerSpec};
 use fsonos_types::{PlayerId, TransportState};
@@ -81,14 +81,18 @@ impl Fixture {
         house.apply_topology(&get_zone_group_state(&lan, host).unwrap());
         let params = sim.render_params(generation).unwrap();
         for uri in &uris {
-            soap::add_uri_to_queue(
-                &lan,
-                host,
-                &spotify_queue_uri(uri),
-                &spotify_track_didl(uri, "Test track", &params),
-                false,
-            )
-            .unwrap();
+            if uri.starts_with("spotify:track:") {
+                soap::add_uri_to_queue(
+                    &lan,
+                    host,
+                    &spotify_queue_uri(uri),
+                    &spotify_track_didl(uri, "Test track", &params),
+                    false,
+                )
+                .unwrap();
+            } else {
+                soap::add_uri_to_queue(&lan, host, uri, "", false).unwrap();
+            }
         }
         soap::play_from_queue(&lan, host, &coordinator).unwrap();
         soap::seek_track(&lan, host, playing).unwrap();
@@ -279,6 +283,24 @@ fn cleanup_uses_the_observed_revision_and_preserves_the_owners_copy() {
                 .state,
             TransportState::Playing
         );
+    }
+}
+
+#[test]
+fn cleanup_leaves_an_external_resource_that_contains_a_played_track_id() {
+    for generation in [1, 2] {
+        let foreign = format!("http://example.invalid/audio/{}", spotify_queue_uri(&uri(1)));
+        let uris = vec![uri(999), foreign.clone(), uri(1), uri(2), uri(3)];
+        let f = Fixture::queued(generation, uris, 4, 1);
+        let mut feed = f.feed();
+        // The retained session still claims its old Spotify occurrence at slot 2.
+        feed.played = vec![work(2, &[uri(1)])];
+        let before = read(&f.sim.lan(), f.host).unwrap();
+        let replies = Replies::new(&f.sim, Fault::None);
+        feed.trim(&f.speakers(&replies)).unwrap();
+        assert_eq!(replies.removes.get(), 0);
+        assert_eq!(read(&f.sim.lan(), f.host).unwrap(), before);
+        assert_eq!(before.uris[1], foreign);
     }
 }
 

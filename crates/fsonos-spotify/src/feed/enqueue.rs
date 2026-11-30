@@ -4,9 +4,8 @@
 //! single-step mutation can advance it with bounded slot reads; uncertain or
 //! irregular observations still require a complete, coherent queue read-back.
 
-use super::FeedError;
+use super::{FeedError, queue_track_uri};
 use fsonos_proto::content::{BrowseFlag, MAX_BROWSE_OBJECTS, QUEUE, browse, browse_snapshot};
-use fsonos_proto::didl::spotify_uri_from_renderer_uri;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::PlayerId;
 use std::net::IpAddr;
@@ -30,7 +29,7 @@ fn identity(uri: String) -> Result<String, FeedError> {
     if uri.trim().is_empty() || uri == "NOT_IMPLEMENTED" {
         return Err(invalid("queue item has no identity for enqueue recovery"));
     }
-    Ok(spotify_uri_from_renderer_uri(&uri).unwrap_or(uri))
+    Ok(queue_track_uri(&uri).unwrap_or(uri))
 }
 
 fn read<T: Transport + ?Sized>(transport: &T, host: IpAddr) -> Result<Queue, FeedError> {
@@ -157,7 +156,7 @@ pub(super) fn observation<T: Transport + ?Sized>(
                 object
                     .res
                     .as_ref()
-                    .and_then(|res| spotify_uri_from_renderer_uri(&res.uri))
+                    .and_then(|res| queue_track_uri(&res.uri))
             })
             .collect(),
         continuity,

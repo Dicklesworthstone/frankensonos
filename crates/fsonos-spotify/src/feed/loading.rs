@@ -2,12 +2,11 @@
 
 use fsonos_core::{CoreError, playback::PlayerPlayback};
 use fsonos_proto::control::{get_transport_info, set_normal_play_mode};
-use fsonos_proto::didl::spotify_uri_from_renderer_uri;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::TransportState;
 
 use super::stop::{self, Selected, Selection};
-use super::{FeedError, Planning, QueueFeed, QueuedWork, Speakers, Store, host_of};
+use super::{FeedError, Planning, QueueFeed, QueuedWork, Speakers, Store, host_of, queue_track_uri};
 
 impl QueueFeed {
     /// Prepare without Play. Existing owned occurrences keep their elapsed
@@ -117,7 +116,7 @@ pub(super) fn observed_resume<T: Transport + ?Sized>(
     let Some(source) = event
         .track_uri
         .as_deref()
-        .and_then(spotify_uri_from_renderer_uri)
+        .and_then(queue_track_uri)
     else {
         return Ok(false);
     };

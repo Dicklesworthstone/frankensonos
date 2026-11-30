@@ -669,3 +669,31 @@ fn renderer_recovery_cannot_reuse_claims_from_a_discarded_stale_observation() {
         assert!(store.recent_plays(None, 10).unwrap().is_empty());
     }
 }
+
+#[test]
+fn an_http_queue_item_with_a_spotify_id_does_not_restore_dj_ownership() {
+    for s2 in [false, true] {
+        let rig = Rig::generation(s2);
+        let foreign = "http://example.invalid/media/spotify%3atrack%3aOwnershipA";
+        add_uri_to_queue(&rig.lan, rig.host(), foreign, "", false).unwrap();
+        control::play_queue_from(&rig.lan, &rig.houses, &rig.coordinator, 1).unwrap();
+        let mut feed = restored(&rig, Vec::new(), vec![work(&[A], 1)]);
+        let pool = works_of(&song_items());
+        let mut store = MemStore::default();
+        let before = rig.sim.soap_log().len();
+
+        assert!(matches!(
+            feed.skip(&rig.speakers(&rig.lan), plan(&pool, MIDNIGHT), &mut store),
+            Err(FeedError::Inactive)
+        ));
+        assert!(!feed.is_active());
+        assert!(
+            rig.sim.soap_log()[before..]
+                .iter()
+                .all(|entry| entry.action == "Browse" || entry.action.starts_with("Get"))
+        );
+        let position = fsonos_proto::control::get_position_info(&rig.lan, rig.host()).unwrap();
+        assert_eq!(position.uri, foreign);
+        assert!(plays(&store).is_empty());
+    }
+}

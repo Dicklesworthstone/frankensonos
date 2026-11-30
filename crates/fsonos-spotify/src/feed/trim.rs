@@ -6,10 +6,10 @@
 //! uncertain result, cleanup claims are relinquished before resync, so an identical
 //! copy belonging to the owner cannot be adopted and removed instead.
 
+use super::recovery::same_track;
 use super::{FeedError, QueueFeed, QueuedWork, Speakers, host_of};
 use fsonos_core::control::queue_removal::{self, RemovalError, read};
 use fsonos_proto::control as soap;
-use fsonos_proto::didl::spotify_uri_from_renderer_uri;
 use fsonos_proto::{ProtoError, Transport};
 use std::net::IpAddr;
 
@@ -27,13 +27,6 @@ fn removed_range(before: &Queue, after: &Queue, start: usize, count: usize) -> b
     start
         .checked_add(count)
         .is_some_and(|end| queue_removal::removed(before, after, start, end))
-}
-
-fn same_track(actual: &str, expected: &str) -> bool {
-    actual == expected
-        || spotify_uri_from_renderer_uri(actual)
-            .as_deref()
-            .is_some_and(|uri| uri == expected)
 }
 
 /// Only a complete, contiguous work strictly behind the retained boundary.
@@ -107,8 +100,7 @@ fn remove_batch<T: Transport + ?Sized>(
     if works
         .iter()
         .any(|work| range(work, position.track.saturating_sub(keep_played)).is_none())
-        || current
-            .is_none_or(|uri| !same_track(uri, &position.uri) && !same_track(&position.uri, uri))
+        || current.is_none_or(|uri| uri != &position.uri && !same_track(uri, &position.uri))
         || soap::get_media_info(at.transport, host)?.uri != own_queue
     {
         return Ok(Removal::Kept);

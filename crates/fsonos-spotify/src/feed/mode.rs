@@ -4,13 +4,12 @@ use fsonos_core::{control, playback::PlayerPlayback};
 use fsonos_proto::Transport;
 use fsonos_proto::content::{QUEUE, browse_range_snapshot};
 use fsonos_proto::control::{get_media_info, get_position_info, set_normal_play_mode};
-use fsonos_proto::didl::spotify_uri_from_renderer_uri;
 use fsonos_proto::play_mode::get_play_mode;
 use fsonos_types::{PlayMode, TransportState};
 
 use super::recovery::Group;
 use super::stop::{self, Selected, Selection};
-use super::{FeedError, QueueFeed, QueuedWork, Speakers, host_of, placed};
+use super::{FeedError, QueueFeed, QueuedWork, Speakers, host_of, placed, queue_track_uri};
 
 mod exhaustion;
 
@@ -299,11 +298,8 @@ fn event_matches(
     let Some(uri) = event.track_uri.as_deref().filter(|uri| !uri.is_empty()) else {
         return false;
     };
-    let source = spotify_uri_from_renderer_uri(uri);
-    let same = match (&source, spotify_uri_from_renderer_uri(current_uri)) {
-        (Some(expected), Some(current)) => *expected == current,
-        _ => uri == current_uri,
-    };
+    let source = queue_track_uri(uri);
+    let same = uri == current_uri || super::recovery::same_track(uri, current_uri);
     same && current_position > 0
         && placed(queue, position, source.as_deref()) == Some(current_position)
 }
