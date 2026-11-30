@@ -61,7 +61,7 @@ const RequestRemote = (() => {
     const pathname = where.split('?')[0];
     // Spotify uses a 45-second lookup budget. Native queue searches also need
     // their 15-second scan budget plus in-flight reads and final consistency checks.
-    if (method === 'GET') return pathname === '/spotify/search'
+    if (method === 'GET') return pathname === '/spotify/search' || pathname === '/sonos/playlists/search'
       || /^\/zones\/[^/]+\/queue\/search$/.test(pathname) ? 60000 : READ_TIMEOUT;
     // Queue expansion, scene fades and spoken announcements can legitimately
     // outlast ordinary controls. Do not interrupt them at a read's deadline.

@@ -36,6 +36,17 @@ need no Spotify Web API sign-in or learned Spotify favorite template. The
 speakers still need access to whatever music services or local files the saved
 playlist contains.
 
+## Find tracks inside a saved playlist
+
+In the phone web remote, open the music source controls, choose a listening group
+and a saved Sonos playlist, then select **Read tracks**. Search by title, artist
+or album. Each **Find tracks** or **Search next section** request scans up to 500
+positions and returns up to 50 occurrences. A section can have zero matches and
+still offer a continuation. **Show in playlist** opens the original position at
+the same revision. Its ordinary controls let you review playback, queue the
+track or add it to an ordered selection. Repeated recordings keep their
+separate positions.
+
 ## Find a saved track from the CLI, HTTP API or MCP
 
 ```sh

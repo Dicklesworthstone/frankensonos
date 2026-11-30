@@ -8,6 +8,7 @@ const SourcePlayerRemote = (() => {
     sourceQueueState: ['GET', '/zones/{room}/queue'],
     sourcePlaylists: ['GET', '/sonos/playlists'], sourcePlaylistPlay: ['POST', '/sonos/playlists/play'],
     sourcePlaylistContents: ['GET', '/sonos/playlists/contents'], sourcePlaylistTrack: ['POST', '/sonos/playlists/track'],
+    sourcePlaylistSearch: ['GET', '/sonos/playlists/search'],
     sourcePlaylistTracks: ['POST', '/sonos/playlists/tracks'],
     sourcePlaylistRename: ['POST', '/sonos/playlists/rename'], sourcePlaylistRemove: ['POST', '/sonos/playlists/remove'],
     sourcePlaylistRemoveTracks: ['POST', '/sonos/playlists/remove-tracks'],
@@ -508,6 +509,27 @@ const SourcePlayerRemote = (() => {
     });
     return Object.freeze({ ...value, playlist: Object.freeze({ ...value.playlist }),
       next_offset: value.next_offset ?? null, items: Object.freeze(items) });
+  }
+
+  function playlistSearch(value, query, selected, group, total) {
+    const end = query.offset + (value?.scanned ?? -1);
+    const bad = () => { throw new Error('The saved playlist search changed or is unreadable. Read its tracks again.'); };
+    if (!value || value.zone !== group.coordinator || value.playlist?.id !== selected.id
+        || value.playlist.title !== selected.title || value.revision !== query.expected_revision
+        || value.query !== query.query || value.offset !== query.offset || value.total !== total
+        || !Number.isInteger(value.scanned) || value.scanned < 0 || value.scanned > 500
+        || end > total || (!value.scanned && end < total) || value.complete !== (end === total)
+        || (value.next_offset ?? null) !== (end < total ? end : null)
+        || !Array.isArray(value.items) || value.items.length > query.limit || value.items.length > value.scanned) bad();
+    let last = query.offset;
+    const items = value.items.map(item => {
+      if (!item || !Number.isInteger(item.position) || item.position <= last || item.position > end
+          || typeof item.title !== 'string' || ['album', 'creator', 'uri'].some(k => item[k] != null && typeof item[k] !== 'string')) bad();
+      last = item.position;
+      return Object.freeze({ position: item.position, title: item.title, creator: item.creator, album: item.album, uri: item.uri });
+    });
+    return Object.freeze({ query: query.query, revision: value.revision, total, offset: query.offset,
+      scanned: value.scanned, next: value.next_offset ?? null, items: Object.freeze(items) });
   }
 
   function contentsSummary(page) {
@@ -1437,7 +1459,7 @@ const SourcePlayerRemote = (() => {
     let epoch = 0, disposed = false, setReader = null;
     const state = { open: false, groups: [], target: '', sourceType: 'link', input: '', title: '', mode: 'play', pending: null,
       targetMode: 'group', targetQuery: '', targetSuggestions: [], nativeQuery: '', selectionTarget: '',
-      playlists: [], playlist: '', playlistTarget: '', playlistStatus: 'idle', contents: null, contentsHistory: [], contentsBasket: null, contentsSelection: Object.freeze([]),
+      playlists: [], playlist: '', playlistTarget: '', playlistStatus: 'idle', contents: null, contentsHistory: [], findText: '', contentsFind: null, contentsBasket: null, contentsSelection: Object.freeze([]),
       lineInSources: [], lineInUnavailable: [], lineIn: '', lineInTarget: '', lineInStatus: 'idle',
       reading: false, writing: false, message: '', result: null };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* Presentation only. */ } } };
@@ -1474,7 +1496,7 @@ const SourcePlayerRemote = (() => {
       if (state.lineInStatus === 'loading') state.lineInStatus = 'idle';
     };
     const setBasket = basket => { state.contentsBasket = basket; state.contentsSelection = playlistBasketPositions(basket); };
-    const clearContents = () => { state.contents = null; state.contentsHistory = []; setBasket(null); state.selectionTarget = ''; };
+    const clearContents = () => { state.contents = null; state.contentsHistory = []; state.findText = ''; state.contentsFind = null; setBasket(null); state.selectionTarget = ''; };
     const clearPlaylists = () => { state.playlists = []; state.playlist = ''; state.playlistTarget = ''; state.playlistStatus = 'idle'; clearContents(); };
     const clearLineIn = () => { state.lineInSources = []; state.lineInUnavailable = []; state.lineIn = ''; state.lineInTarget = ''; state.lineInStatus = 'idle'; };
 
@@ -1499,7 +1521,7 @@ const SourcePlayerRemote = (() => {
     }
 
     function edit(field, value) {
-      if (disposed || blocked() || !['target', 'targetMode', 'targetQuery', 'nativeQuery', 'selectionTarget', 'sourceType', 'playlist', 'lineIn', 'input', 'title', 'mode'].includes(field) || typeof value !== 'string') return false;
+      if (disposed || blocked() || !['target', 'targetMode', 'targetQuery', 'nativeQuery', 'selectionTarget', 'findText', 'sourceType', 'playlist', 'lineIn', 'input', 'title', 'mode'].includes(field) || typeof value !== 'string') return false;
       if (manager.state.cached && field !== 'playlist') return false;
       if (field === 'target' && !state.groups.some((group) => group.target === value)) return false;
       if (field === 'targetMode' && !['group', 'set'].includes(value)) return false;
@@ -1512,6 +1534,7 @@ const SourcePlayerRemote = (() => {
       if (['target', 'targetMode', 'targetQuery', 'sourceType'].includes(field)) { clearPlaylists(); clearLineIn(); }
       if (field === 'sourceType' && value === 'line_in') state.mode = 'play';
       if (field === 'playlist') clearContents();
+      if (field === 'findText') state.contentsFind = null;
       state[field] = value; state.message = ''; publish(); return true;
     }
 
@@ -1572,14 +1595,47 @@ const SourcePlayerRemote = (() => {
       } finally { if (current(version)) { setReader = null; state.reading = false; publish(); } }
     }
 
-    async function loadContents(direction = 'refresh') {
+    async function findContents(prior = null) {
+      const group = selected(), start = state.contents, term = state.findText.trim();
+      if (disposed || !state.open || blocked() || state.reading || state.pending || manager.busy() || manager.state.cached
+          || collective() || !group || state.sourceType !== 'playlist' || !start || start.playlist.id !== state.playlist
+          || state.playlistTarget !== group.target || !term
+          || (prior && (prior !== state.contentsFind || prior.next === null))) return false;
+      if (new TextEncoder().encode(term).length > 1024 || /[\p{Cc}]/u.test(term) || term.split(/\s+/u).length > 32) {
+        state.message = 'Search with up to 32 words and 1024 bytes of title, artist or album.'; publish(); return false;
+      }
+      const query = { zone: group.target, playlist: start.playlist.id, query: term, offset: prior?.next ?? 0,
+        limit: 50, expected_revision: start.revision };
+      invalidate(); const version = epoch, abort = new AbortController(); setReader = abort;
+      state.reading = true; state.message = 'Searching saved playlist…'; publish();
+      let received = false;
+      try {
+        const value = await call('sourcePlaylistSearch', { query, signal: abort.signal });
+        if (!current(version)) return false;
+        received = true;
+        state.contentsFind = playlistSearch(value, query, start.playlist, group, start.total);
+        state.message = ''; return true;
+      } catch (error) {
+        if (current(version)) {
+          if (received || error?.code === 'QUEUE_CHANGED') clearContents();
+          state.message = problem(error);
+        }
+        return false;
+      } finally { if (current(version)) { setReader = null; state.reading = false; publish(); } }
+    }
+
+    async function loadContents(direction = 'refresh', match = null, result = null) {
       const group = selected(), item = state.playlists.find(item => item.id === state.playlist);
       if (disposed || !state.open || blocked() || state.reading || collective() || state.sourceType !== 'playlist'
           || !group || !item || state.playlistStatus !== 'ready' || state.playlistTarget !== group.target) return false;
-      const request = contentsRequest(state.contents, state.contentsHistory, direction, item.id);
+      const jump = direction === 'match';
+      if (jump && (state.pending || manager.busy() || manager.state.cached || !result || result !== state.contentsFind
+          || !result.items.includes(match) || result.revision !== state.contents?.revision)) return false;
+      const request = jump ? { query: { playlist: item.id, offset: match.position - 1, limit: Math.min(100, result.total - match.position + 1),
+        expected_revision: result.revision }, history: [] } : contentsRequest(state.contents, state.contentsHistory, direction, item.id);
       if (!request) return false;
-      const navigating = direction === 'next' || direction === 'previous';
-      invalidate(); if (!navigating) setBasket(null); const version = epoch;
+      const navigating = direction !== 'refresh';
+      invalidate(); if (!navigating) { setBasket(null); state.contentsFind = null; } const version = epoch;
       let received = false;
       state.reading = true; state.message = 'Reading saved tracks…'; publish();
       try {
@@ -1587,6 +1643,10 @@ const SourcePlayerRemote = (() => {
         if (!current(version)) return false;
         received = true;
         const page = playlistContents(value, request.query, item, group);
+        if (jump && (page.total !== result.total || page.items[0]?.position !== match.position
+            || page.items[0].uri !== match.uri || page.items[0].title !== match.title)) {
+          throw new Error('The matched playlist occurrence changed. Read tracks and search again.');
+        }
         verifyPlaylistBasket(state.contentsBasket, page, group);
         state.contents = page; state.contentsHistory = request.history;
         state.message = ''; return true;
@@ -1931,7 +1991,7 @@ const SourcePlayerRemote = (() => {
       return accepted;
     }
 
-    return { state, manager, catalog, chooseCatalog, refresh, edit, loadTargetSuggestions, loadPlaylists, loadLineInSources, loadContents,
+    return { state, manager, catalog, chooseCatalog, refresh, edit, loadTargetSuggestions, loadPlaylists, loadLineInSources, loadContents, findContents,
       review, reviewCatalog, reviewTrack, selectTrack, changeTrackSelection, reviewTracks, sceneSelection, clearTrackSelection, confirm, offer, offerTracks, browseSaved, clearDraft,
       catalogChanged(change = null) {
         manager.catalogChanged(change);
@@ -1996,8 +2056,15 @@ const SourcePlayerRemote = (() => {
     const nextContents = el('button', { type: 'button', text: 'Next tracks →' });
     const contentsHelp = el('p', { class: 'source-help', role: 'status', 'aria-live': 'polite' });
     const contentsList = el('ol', { class: 'source-track-list', 'aria-label': 'Saved playlist tracks' });
+    const findText = el('input', { type: 'search', maxlength: 1024, 'aria-label': 'Find saved tracks by title, artist or album' });
+    const find = el('button', { type: 'button', text: 'Find tracks' });
+    const findMore = el('button', { type: 'button', text: 'Search next section' });
+    const findStatus = el('p', { role: 'status', class: 'source-help' });
+    const matches = el('ol', { class: 'source-track-list', 'aria-label': 'Matching saved playlist occurrences' });
+    const finder = el('div', {}, el('label', {}, 'Title, artist or album ', findText), find, findMore, findStatus, matches);
+    let shownMatches, matchButtons = [];
     const contentsFields = el('div', { class: 'source-contents', hidden: true },
-      el('div', { class: 'row' }, readContents, previousContents, nextContents), contentsHelp, contentsList);
+      el('div', { class: 'row' }, readContents, previousContents, nextContents), finder, contentsHelp, contentsList);
     const playlistFields = el('div', { class: 'source-catalog', hidden: true },
       el('label', {}, 'Saved Sonos playlist ', playlist), refreshPlaylists, playlistHelp, contentsFields);
     const lineIn = el('select', { 'aria-label': 'Line-in source' });
@@ -2119,6 +2186,25 @@ const SourcePlayerRemote = (() => {
       readContents.textContent = state.contents ? 'Refresh tracks' : 'Read tracks';
       previousContents.hidden = !state.contentsHistory.length; previousContents.disabled = busy;
       nextContents.hidden = state.contents?.next_offset == null; nextContents.disabled = busy;
+      finder.hidden = !state.contents || !!state.managing.cached;
+      if (findText.value !== state.findText) findText.value = state.findText;
+      findText.disabled = writing || !!state.pending;
+      find.disabled = busy || !!state.pending || !state.findText.trim();
+      const result = state.contentsFind;
+      findMore.hidden = result?.next == null; findMore.disabled = busy || !!state.pending;
+      if (shownMatches !== result) {
+        shownMatches = result; matches.replaceChildren(); matchButtons = [];
+        for (const row of result?.items || []) {
+          const show = el('button', { type: 'button', text: 'Show in playlist', 'aria-label': 'Show saved track #' + row.position });
+          show.addEventListener('click', () => { void control.loadContents('match', row, result); });
+          matches.append(el('li', { value: row.position }, el('strong', { text: row.title || 'Untitled track' }),
+            el('span', { text: [row.creator, row.album].filter(Boolean).join(' · ') }), show));
+          matchButtons.push(show);
+        }
+        findStatus.textContent = result ? (result.items.length + ' matches. ' + (result.total ? 'Examined tracks '
+          + (result.offset + 1) + '–' + (result.offset + result.scanned) + ' of ' + result.total + '.' : 'The playlist is empty.')) : '';
+      }
+      for (const show of matchButtons) show.disabled = busy || !!state.pending;
       contentsHelp.textContent = contentsSummary(state.contents);
       selectionPanel.render(state.contents, state.contentsSelection, busy || !!state.managing.cached, {
         target: state.selectionTarget, group: state.groups.find(group => group.target === state.target), choices: state.targetSuggestions, basket: state.contentsBasket,
@@ -2243,6 +2329,12 @@ const SourcePlayerRemote = (() => {
     refreshPlaylists.addEventListener('click', () => { void control.loadPlaylists(); });
     lineIn.addEventListener('change', () => control.edit('lineIn', lineIn.value));
     refreshLineIn.addEventListener('click', () => { void control.loadLineInSources(); });
+    findText.addEventListener('input', () => { control.edit('findText', findText.value); });
+    findText.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); if (!find.disabled) void control.findContents(); }
+    });
+    find.addEventListener('click', () => { void control.findContents(); });
+    findMore.addEventListener('click', () => { if (shownMatches) void control.findContents(shownMatches); });
     readContents.addEventListener('click', () => { void control.loadContents(); });
     previousContents.addEventListener('click', () => { void control.loadContents('previous'); });
     nextContents.addEventListener('click', () => { void control.loadContents('next'); });
