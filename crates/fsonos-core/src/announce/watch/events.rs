@@ -1,6 +1,6 @@
 //! Ordered announcement observations, with one slow verification watchdog.
 
-use super::{Ending, Interrupted, Watch, soap};
+use super::{Ending, Interrupted, Watch};
 use crate::live::LiveEvent;
 use crate::reconcile::Health;
 use fsonos_proto::Transport;
@@ -229,9 +229,7 @@ pub(super) fn wait<T: Transport + ?Sized>(
                 }
             }
             if let Some(ending) = ending {
-                if ending == Ending::Deadline {
-                    soap::stop(watch.transport, watch.host)?;
-                } else if ending == Ending::Cancelled {
+                if matches!(ending, Ending::Deadline | Ending::Cancelled) {
                     stop_owned(watch, &mut evidence, incoming)?;
                 }
                 return Ok(ending);

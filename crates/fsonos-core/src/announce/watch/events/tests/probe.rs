@@ -4,7 +4,7 @@ use super::*;
 use crate::HouseholdState;
 use crate::announce::{Clip, plan_group};
 use fsonos_proto::topology::get_zone_group_state;
-use fsonos_proto::{ProtoError, Transport};
+use fsonos_proto::{ProtoError, Transport, control as soap};
 use fsonos_sim::{SimHousehold, SimLan, SimModel, SimPlayerSpec};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -215,4 +215,89 @@ fn a_short_clip_can_finish_before_the_first_watchdog_without_callbacks() {
     .unwrap();
     assert_eq!(ending, Ending::Finished);
     assert_eq!(transport.state_reads.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn deadline_respects_manual_pause_and_recovers_a_lost_stop_reply() {
+    struct DeadlineTransport {
+        lan: SimLan,
+        pause_before_stop: bool,
+        reads: AtomicUsize,
+        stops: AtomicUsize,
+    }
+
+    impl Transport for DeadlineTransport {
+        fn soap_post(
+            &self,
+            host: IpAddr,
+            path: &str,
+            action: &str,
+            body: &str,
+        ) -> Result<String, ProtoError> {
+            let action_name = action.trim_matches('"');
+            if self.pause_before_stop
+                && action_name.ends_with("#GetTransportInfo")
+                && self.reads.fetch_add(1, Ordering::Relaxed) == 1
+            {
+                soap::pause(&self.lan, host)?;
+            }
+            let reply = self.lan.soap_post(host, path, action, body)?;
+            if action_name.ends_with("#Stop") {
+                self.stops.fetch_add(1, Ordering::Relaxed);
+                return Err(ProtoError::Malformed("truncated Stop reply".into()));
+            }
+            Ok(reply)
+        }
+    }
+
+    let sim = SimHousehold::builder()
+        .s2([SimPlayerSpec::new("Alpha", SimModel::One)])
+        .spawn()
+        .unwrap();
+    let host = sim.player("Alpha").unwrap().ip;
+    let mut household = HouseholdState::default();
+    household.apply_topology(&get_zone_group_state(&sim.lan(), host).unwrap());
+    let plan = plan_group(&household, &[&household.rooms[0]]).unwrap();
+    let clip = Clip {
+        url: CLIP.into(),
+        title: "Deadline chime".into(),
+        duration: Duration::from_secs(1),
+    };
+    for event_driven in [false, true] {
+        for pause_before_stop in [false, true] {
+            let transport = DeadlineTransport {
+                lan: sim.lan(),
+                pause_before_stop,
+                reads: AtomicUsize::new(0),
+                stops: AtomicUsize::new(0),
+            };
+            soap::set_av_transport_uri(&transport.lan, host, CLIP, &clip.didl()).unwrap();
+            soap::play(&transport.lan, host).unwrap();
+            let (_sender, incoming) = mpsc::channel();
+            let outcome = super::super::super::wait(
+                &transport,
+                &household,
+                &plan,
+                &clip,
+                super::super::super::Start {
+                    at: Instant::now(),
+                    checkpoint: None,
+                },
+                Duration::ZERO,
+                Duration::from_millis(1),
+                event_driven.then_some(&incoming),
+                None,
+            );
+            let state = soap::get_transport_info(&transport.lan, host).unwrap().state;
+            if pause_before_stop {
+                assert!(matches!(outcome, Err(Interrupted::LeaveAlone(_))));
+                assert_eq!(state, TransportState::Paused);
+                assert_eq!(transport.stops.load(Ordering::Relaxed), 0);
+            } else {
+                assert_eq!(outcome.unwrap(), Ending::Deadline);
+                assert_eq!(state, TransportState::Stopped);
+                assert_eq!(transport.stops.load(Ordering::Relaxed), 1);
+            }
+        }
+    }
 }

@@ -252,11 +252,7 @@ pub(super) fn wait<T: Transport + ?Sized>(
             Err(interrupted) => return Err(interrupted),
         };
         if let Some(ending) = ending {
-            if ending == Ending::Deadline {
-                watch.owns_group()?;
-                watch.owns_source()?;
-                soap::stop(watch.transport, watch.host)?;
-            } else if ending == Ending::Cancelled {
+            if matches!(ending, Ending::Deadline | Ending::Cancelled) {
                 watch.stop_owned()?;
             }
             return Ok(ending);
