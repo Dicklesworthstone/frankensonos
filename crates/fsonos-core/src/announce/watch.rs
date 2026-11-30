@@ -63,6 +63,7 @@ impl From<String> for Interrupted {
 /// check can outlast a short chime and already knows whether it started.
 pub(super) struct Start {
     pub(super) at: Instant,
+    pub(super) playing_observed: bool,
     pub(super) checkpoint: Option<super::journal::ClipObservation>,
 }
 
@@ -231,7 +232,7 @@ pub(super) fn wait<T: Transport + ?Sized>(
         host,
         started: start.at,
         deadline,
-        began: start.checkpoint.is_some_and(|clip| clip.began),
+        began: start.playing_observed || start.checkpoint.is_some_and(|clip| clip.began),
         renderer_failed: start.checkpoint.is_some_and(|clip| clip.failed),
         observed: None,
         control,

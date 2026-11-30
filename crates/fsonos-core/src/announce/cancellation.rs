@@ -185,7 +185,7 @@ impl<'a, T: Transport + ?Sized> Starting<'a, T> {
     /// when this wrapper actually refused a write before sending it. A late
     /// cancellation flag alone cannot turn an ambiguous network failure into
     /// a confirmed cancellation.
-    pub fn finish(&self, result: Result<(), CoreError>) -> Result<(), CoreError> {
+    pub fn finish<R>(&self, result: Result<R, CoreError>) -> Result<R, CoreError> {
         if self.refused.load(Ordering::Acquire) {
             Err(ProtoError::NotWired(CANCELLED).into())
         } else {
@@ -270,7 +270,7 @@ mod tests {
             fsonos_proto::control::play(&starting, "127.0.0.1".parse().unwrap()).unwrap_err();
         assert!(matches!(refused, ProtoError::NotWired(reason) if reason == CANCELLED));
         let wrapped = CoreError::Uncertain(format!("source selection completed: {refused}"));
-        assert!(requested(&starting.finish(Err(wrapped)).unwrap_err()));
+        assert!(requested(&starting.finish::<()>(Err(wrapped)).unwrap_err()));
     }
 
     #[test]
@@ -282,7 +282,7 @@ mod tests {
         assert!(matches!(lost, ProtoError::Network { .. }));
         assert!(control.cancel());
         let uncertain = CoreError::Uncertain(format!("source selection completed: {lost}"));
-        let result = starting.finish(Err(uncertain)).unwrap_err();
+        let result = starting.finish::<()>(Err(uncertain)).unwrap_err();
         assert!(!requested(&result));
         assert!(matches!(result, CoreError::Uncertain(_)));
     }

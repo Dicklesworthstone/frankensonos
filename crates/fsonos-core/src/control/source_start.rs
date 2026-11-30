@@ -51,19 +51,20 @@ pub(super) fn play<T: Transport + ?Sized>(
     uri: &str,
     metadata: &str,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, uri, metadata, Start::Play)
+    start(transport, host, coordinator, uri, metadata, Start::Play).map(|_| ())
 }
 
 /// The announcement watcher owns the first playback observation. It can
 /// distinguish an owned failed clip from a newer pause or replacement source,
-/// and stop the failed clip before restoring the original rooms.
+/// and stop the failed clip before restoring the original rooms. Returns true
+/// when reconciling a lost Play reply already proved that this clip was playing.
 pub(crate) fn play_monitored<T: Transport + ?Sized>(
     transport: &T,
     host: IpAddr,
     coordinator: &PlayerId,
     uri: &str,
     metadata: &str,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     start(transport, host, coordinator, uri, metadata, Start::Monitored)
 }
 
@@ -103,13 +104,14 @@ fn start<T: Transport + ?Sized>(
     uri: &str,
     metadata: &str,
     intent: Start,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     if uri.trim().is_empty() {
         let detail = "cannot start an empty source URI";
         return Err(ProtoError::Malformed(detail.into()).into());
     }
     super::require_coordinator(transport, host, coordinator)?;
     let source = Source { uri, metadata };
+    let mut playing_observed = false;
     for stage in [Stage::Source, Stage::Play] {
         if matches!(stage, Stage::Play) && intent == Start::Load {
             continue;
@@ -148,12 +150,13 @@ fn start<T: Transport + ?Sized>(
                     Stage::Play => after_selection(error),
                 });
             }
+            playing_observed = matches!(stage, Stage::Play);
             tracing::warn!(cause = %error, "source start confirmed without replaying its write");
         } else if matches!(stage, Stage::Play) && intent == Start::Play {
             observe_acknowledged_play(transport, host)?;
         }
     }
-    Ok(())
+    Ok(playing_observed)
 }
 
 /// A successful SOAP reply can still accompany an immediate renderer failure.

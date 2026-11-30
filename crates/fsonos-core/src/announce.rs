@@ -789,7 +789,7 @@ impl Announcer {
             events = playback.live.map(Live::subscribe);
             let recorded = journal::recording(t, journal.as_ref());
             let starting = cancellation::Starting::new(&recorded, playback.control());
-            starting.finish(control::play_monitored(
+            let playing_observed = starting.finish(control::play_monitored(
                 &starting,
                 host,
                 &plan.lead,
@@ -800,7 +800,11 @@ impl Announcer {
             let at = Instant::now();
             let checkpoint = journal::established(journal, t, &mut effects)?;
             playback.phase(AnnouncementPhase::Playing);
-            Ok(watch::Start { at, checkpoint })
+            Ok(watch::Start {
+                at,
+                playing_observed,
+                checkpoint,
+            })
         })();
         let outcome = match prepared {
             Err(error) if cancellation::requested(&error) => Ok(Ending::Cancelled),

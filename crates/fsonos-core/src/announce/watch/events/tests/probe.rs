@@ -205,6 +205,7 @@ fn a_short_clip_can_finish_before_the_first_watchdog_without_callbacks() {
         &clip,
         super::super::super::Start {
             at: Instant::now(),
+            playing_observed: false,
             checkpoint: None,
         },
         clip.duration,
@@ -281,6 +282,7 @@ fn deadline_respects_manual_pause_and_recovers_a_lost_stop_reply() {
                 &clip,
                 super::super::super::Start {
                     at: Instant::now(),
+                    playing_observed: false,
                     checkpoint: None,
                 },
                 Duration::ZERO,
@@ -371,6 +373,7 @@ fn confirmed_renderer_failure_survives_a_topology_callback_and_healthy_eof() {
         &clip,
         super::super::super::Start {
             at: Instant::now(),
+            playing_observed: false,
             checkpoint: None,
         },
         clip.duration,

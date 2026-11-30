@@ -1168,7 +1168,8 @@ fn a_returning_original_zone_preserves_its_new_source_metadata_or_pause_independ
 
 // The clip can finish while the daemon validates and saves its ownership.
 // The first transport read can be the only record of either playback or an
-// immediate renderer error. Both must survive the second, healthy STOPPED read.
+// immediate renderer error. It can belong to lost-Play reconciliation or
+// to the checkpoint. Both must survive the second, healthy STOPPED read.
 #[test]
 fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
     struct ShortClip<'a> {
@@ -1176,6 +1177,7 @@ fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
         started: AtomicBool,
         reads: AtomicUsize,
         fail: bool,
+        lose_play_reply: bool,
     }
 
     impl Transport for ShortClip<'_> {
@@ -1193,8 +1195,11 @@ fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
                 soap::stop(self.lan, host)?;
             }
             let reply = self.lan.soap_post(host, path, action, body)?;
-            if verb == "Play" {
-                self.started.store(true, Ordering::Release);
+            if verb == "Play" && !self.started.swap(true, Ordering::AcqRel) && self.lose_play_reply {
+                return Err(ProtoError::Network {
+                    target: host.to_string(),
+                    detail: "lost reply after clip started".into(),
+                });
             }
             if read == Some(0) && self.fail {
                 return Ok(reply.replace(">OK<", ">ERROR_OCCURRED<"));
@@ -1204,7 +1209,7 @@ fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
     }
 
     for s2 in [false, true] {
-        for fail in [false, true] {
+        for (fail, lose_play_reply) in [(false, false), (true, false), (false, true)] {
             let sim = sim(s2, false);
             let lan = sim.lan();
             queue(&sim, &lan, "Alpha");
@@ -1215,6 +1220,7 @@ fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
                 started: AtomicBool::new(false),
                 reads: AtomicUsize::new(0),
                 fail,
+                lose_play_reply,
             };
             let journal = Journal::default();
             let since = sim.soap_log().len();
