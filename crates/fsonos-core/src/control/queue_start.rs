@@ -123,8 +123,20 @@ impl super::QueueSkip<'_> {
         coordinator: &PlayerId,
         before: &BrowseSnapshot,
         stage: Stage,
+        post_source: Option<&soap::PositionInfo>,
     ) -> Result<(), ProtoError> {
-        self.destination.confirm(transport, host, coordinator)?;
+        if stage == Stage::Source {
+            self.destination.confirm(transport, host, coordinator)?;
+        } else {
+            // Queue selection can legitimately clear the old source metadata.
+            // Retain its original audience and boot through the remaining writes.
+            let live = super::SourceDestination::read(transport, host, coordinator)?;
+            if !self.destination.same_group(&live) || !live.is_queue(coordinator) {
+                return Err(ProtoError::Malformed(
+                    "the reviewed group or queue source changed during skip".into(),
+                ));
+            }
+        }
         if *before != browse_range_snapshot(transport, host, QUEUE, self.target - 1, 1)? {
             return Err(ProtoError::Malformed(
                 "the reviewed queue target changed during skip".into(),
@@ -136,11 +148,13 @@ impl super::QueueSkip<'_> {
         let expected = match stage {
             Stage::Source => Some((self.current.track, self.current.uri.as_str())),
             Stage::Play => Some((self.target, self.target_uri)),
-            Stage::Mode | Stage::Track => None,
+            Stage::Mode | Stage::Track => post_source.map(|p| (p.track, p.uri.as_str())),
         };
         if let Some((position, uri)) = expected {
             let current = soap::get_position_info(transport, host)?;
-            if current.track != position || !same_track(&current.uri, uri) {
+            if current.track != position
+                || !(current.uri == uri || same_track(&current.uri, uri))
+            {
                 return Err(ProtoError::Malformed(
                     "the selected queue occurrence changed during skip".into(),
                 ));
@@ -214,6 +228,7 @@ fn start<T: Transport + ?Sized>(
     // The bounded queue read can outlive the endpoint's group membership.
     // A mismatch before our first write may still use ordinary target recovery.
     super::require_coordinator(transport, host, coordinator)?;
+    let mut post_source = None;
     for stage in [Stage::Source, Stage::Mode, Stage::Track, Stage::Play] {
         if (stage == Stage::Mode && !in_order) || (stage == Stage::Play && intent == Start::Load) {
             continue;
@@ -230,14 +245,21 @@ fn start<T: Transport + ?Sized>(
             )?;
         }
         if let Some(skip) = skip {
-            skip.confirm(transport, host, coordinator, &before, stage)
-                .map_err(|error| {
-                    if stage == Stage::Source {
-                        CoreError::from(error)
-                    } else {
-                        after_selection(error)
-                    }
-                })?;
+            skip.confirm(
+                transport,
+                host,
+                coordinator,
+                &before,
+                stage,
+                post_source.as_ref(),
+            )
+            .map_err(|error| {
+                if stage == Stage::Source {
+                    CoreError::from(error)
+                } else {
+                    after_selection(error)
+                }
+            })?;
         }
         let result = match stage {
             Stage::Source => soap::play_from_queue(transport, host, coordinator),
@@ -278,6 +300,20 @@ fn start<T: Transport + ?Sized>(
             }
         } else if stage == Stage::Play {
             observe_acknowledged_play(transport, host)?;
+        }
+        if stage == Stage::Source
+            && let Some(skip) = skip
+        {
+            // Queue reselection can unselect, reset to the first track, or
+            // retain the old occurrence. Do not adopt another listener's seek.
+            let selected = soap::get_position_info(transport, host).map_err(after_selection)?;
+            if selected.track > 1
+                && (selected.track != skip.current.track
+                    || !same_track(&selected.uri, &skip.current.uri))
+            {
+                return Err(after_selection("the cursor moved during queue reselection"));
+            }
+            post_source = Some(selected);
         }
         if intent == Start::Load {
             let inactive = (|| -> Result<bool, ProtoError> {

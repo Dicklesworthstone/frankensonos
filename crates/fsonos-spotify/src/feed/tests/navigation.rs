@@ -997,6 +997,7 @@ fn queue_or_source_changes_during_skip_reads_are_not_overwritten() {
 struct SwitchDuringSkip<'a> {
     inner: &'a SimLan,
     after: &'a str,
+    seek_to: Option<u32>,
     writes: std::cell::RefCell<Vec<String>>,
 }
 
@@ -1014,7 +1015,11 @@ impl Transport for SwitchDuringSkip<'_> {
             self.writes.borrow_mut().push(verb.to_owned());
         }
         if verb == self.after {
-            temporary_source(self.inner, host);
+            if let Some(position) = self.seek_to {
+                fsonos_proto::control::seek_track(self.inner, host, position)?;
+            } else {
+                temporary_source(self.inner, host);
+            }
         }
         Ok(reply)
     }
@@ -1075,6 +1080,7 @@ fn a_source_switch_during_skip_prevents_the_remaining_transport_writes() {
         let transport = SwitchDuringSkip {
             inner: &run.rig.lan,
             after,
+            seek_to: None,
             writes: Default::default(),
         };
         let result = run.feed.skip(
@@ -1095,6 +1101,46 @@ fn a_source_switch_during_skip_prevents_the_remaining_transport_writes() {
         let source = fsonos_proto::control::get_media_info(&run.rig.lan, run.rig.host()).unwrap();
         assert_eq!(source.uri, "http://example.invalid/announcement.wav");
     }
+}
+
+#[test]
+fn skip_accepts_a_queue_source_metadata_reset() {
+    let mut run = Running::classical();
+    let host = run.rig.host();
+    let lan = &run.rig.lan;
+    let queue_uri = format!("x-rincon-queue:{}#0", run.rig.coordinator.0);
+    fsonos_proto::control::set_av_transport_uri(lan, host, &queue_uri, "<DIDL-Lite/>").unwrap();
+    let original = run.started[2].first().unwrap();
+    fsonos_proto::control::seek_track(lan, host, original).unwrap();
+    fsonos_proto::control::play(lan, host).unwrap();
+    let skipped = run.skip().unwrap();
+    assert_eq!(skipped, run.started[3]);
+    assert_eq!(run.rig.position(), skipped.first().unwrap());
+}
+
+#[test]
+fn listener_navigation_after_the_mode_change_prevents_the_skip_seek() {
+    let mut run = Running::classical();
+    let transport = SwitchDuringSkip {
+        inner: &run.rig.lan,
+        after: "SetPlayMode",
+        seek_to: Some(2),
+        writes: Default::default(),
+    };
+    let result = run.feed.skip(
+        &run.rig.speakers(&transport),
+        plan(&run.pool, MIDNIGHT + 900),
+        &mut run.store,
+    );
+    assert!(matches!(
+        result,
+        Err(FeedError::Core(CoreError::Uncertain(_)))
+    ));
+    assert_eq!(
+        *transport.writes.borrow(),
+        ["SetAVTransportURI", "SetPlayMode"]
+    );
+    assert_eq!(run.rig.position(), 2);
 }
 
 #[test]
