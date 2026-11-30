@@ -32,7 +32,7 @@ pub(super) fn capture(
     if !replaces(command) {
         return None;
     }
-    actions::capture_queue_undo(
+    actions::capture_queue_replacement_undo(
         &*surface.transport,
         households,
         command.addressed()?,

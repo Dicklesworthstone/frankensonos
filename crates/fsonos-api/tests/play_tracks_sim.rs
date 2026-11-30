@@ -318,40 +318,91 @@ fn selected_mixed_occurrences_start_in_order_with_caps_and_complete_queue_undo()
 }
 
 #[test]
-fn direct_sources_and_empty_queues_start_without_claiming_unavailable_queue_undo() {
+fn a_replacement_of_direct_playback_retains_its_undo_barrier() {
     for generation in [1, 2] {
-        for radio in [false, true] {
-            let rig = Rig::new(generation);
-            if radio {
-                control::play_uri(&rig.sim.lan(), &rig.households, &rig.coordinator, RADIO, "")
-                    .unwrap();
-            } else {
-                soap::remove_all_tracks_from_queue(&rig.sim.lan(), rig.lead).unwrap();
-            }
-            let surface = rig.surface(policy());
-            assert!(
-                surface
-                    .play_tracks(&Client::McpStdio, &request())
-                    .unwrap()
-                    .changed
-            );
-            assert_eq!(rig.queue(), expected());
-            assert_eq!(rig.volumes(), [25, 25, 60]);
-            assert!(
-                !surface
-                    .preview_undo(&Client::McpStdio)
-                    .unwrap()
-                    .unwrap()
-                    .undoable
-            );
-            assert!(
-                surface
-                    .undo(&Client::McpStdio, false)
-                    .unwrap_err()
-                    .detail
-                    .contains("selected tracks queue replacement")
-            );
-        }
+        let rig = Rig::new(generation);
+        control::play_uri(&rig.sim.lan(), &rig.households, &rig.coordinator, RADIO, "")
+            .unwrap();
+        let surface = rig.surface(policy());
+        assert!(
+            surface
+                .play_tracks(&Client::McpStdio, &request())
+                .unwrap()
+                .changed
+        );
+        assert_eq!(rig.queue(), expected());
+        assert_eq!(rig.volumes(), [25, 25, 60]);
+        assert!(
+            surface
+                .preview_undo(&Client::McpStdio)
+                .unwrap_err()
+                .detail
+                .contains("selected tracks queue replacement")
+        );
+        assert!(
+            surface
+                .undo(&Client::McpStdio, false)
+                .unwrap_err()
+                .detail
+                .contains("selected tracks queue replacement")
+        );
+    }
+}
+
+#[test]
+fn undo_restores_an_empty_selected_queue_and_its_mode_without_starting_playback() {
+    for generation in [1, 2] {
+        let rig = Rig::new(generation);
+        let lan = rig.sim.lan();
+        soap::remove_all_tracks_from_queue(&lan, rig.lead).unwrap();
+        let surface = rig.surface(policy());
+        assert!(
+            surface
+                .play_tracks(&Client::McpStdio, &request())
+                .unwrap()
+                .changed
+        );
+        assert_eq!(rig.queue(), expected());
+        let preview = surface.preview_undo(&Client::McpStdio).unwrap().unwrap();
+        assert!(preview.undoable);
+        let start = rig.sim.soap_log().len();
+        let undo = surface.undo_checked(&Client::McpStdio, preview.id).unwrap();
+        assert!(undo.failures.is_empty(), "{undo:?}");
+        assert!(rig.queue().is_empty());
+        assert_eq!(
+            soap::get_transport_info(&lan, rig.lead).unwrap().state,
+            TransportState::Stopped
+        );
+        assert_eq!(soap::get_position_info(&lan, rig.lead).unwrap().track, 0);
+        assert_eq!(
+            get_play_mode(&lan, rig.lead).unwrap(),
+            PlayMode::ShuffleRepeatOne
+        );
+        assert_eq!(rig.volumes(), [25, 25, 60]);
+        let writes = rig.writes_since(start);
+        assert_eq!(
+            writes.iter().map(|w| w.action.as_str()).collect::<Vec<_>>(),
+            ["Stop", "SetPlayMode", "RemoveTrackRangeFromQueue"]
+        );
+        assert!(writes[2].args.iter().any(|(k, v)| k == "UpdateID" && v != "0"));
+    }
+}
+
+#[test]
+fn a_newer_queue_edit_prevents_even_the_first_stop_of_an_empty_queue_undo() {
+    for generation in [1, 2] {
+        let rig = Rig::new(generation);
+        let lan = rig.sim.lan();
+        soap::remove_all_tracks_from_queue(&lan, rig.lead).unwrap();
+        let surface = rig.surface(policy());
+        surface.play_tracks(&Client::McpStdio, &request()).unwrap();
+        let preview = surface.preview_undo(&Client::McpStdio).unwrap().unwrap();
+        soap::add_uri_to_queue(&lan, rig.lead, EXTERNAL, "", false).unwrap();
+        let after_edit = rig.queue();
+        let start = rig.sim.soap_log().len();
+        assert!(surface.undo_checked(&Client::McpStdio, preview.id).is_err());
+        assert!(rig.writes_since(start).is_empty());
+        assert_eq!(rig.queue(), after_edit);
     }
 }
 

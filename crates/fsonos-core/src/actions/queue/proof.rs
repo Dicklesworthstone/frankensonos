@@ -27,7 +27,7 @@ struct Physical {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Binding {
     pub(super) coordinator: PlayerId,
-    household: Option<HouseholdId>,
+    pub(super) household: Option<HouseholdId>,
     players: Vec<Physical>,
 }
 

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::time::Instant;
 
+mod empty;
 mod proof;
 mod replacement;
 mod scene;
@@ -30,10 +31,28 @@ fn unavailable(detail: impl std::fmt::Display) -> CoreError {
 #[derive(Debug)]
 pub struct PendingQueueUndo {
     snapshot: ZoneSnapshot,
-    backup: QueueBackup,
+    backup: Original,
     before: Proof,
     expected: Option<Expected>,
     observed: Instant,
+}
+
+/// Populated backups retain the original serialized shape of action versions
+/// 1–4. An empty queue has no track bookmark or metadata to reconstruct.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Original {
+    Populated(QueueBackup),
+    Empty { empty_revision: u32, boot_seq: u32 },
+}
+
+impl Original {
+    fn populated(&self) -> Result<&QueueBackup, CoreError> {
+        match self {
+            Self::Populated(backup) => Ok(backup),
+            Self::Empty { .. } => Err(unavailable("the action requires a populated queue backup")),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -146,6 +165,27 @@ pub fn capture_queue_undo<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     at: i64,
 ) -> Result<PendingQueueUndo, CoreError> {
+    capture(t, households, coordinator, at, false)
+}
+
+/// Capture an ordinary playback replacement, including a proven stopped and
+/// empty own queue. Scene and edit captures still require a selected slot.
+pub fn capture_queue_replacement_undo<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    at: i64,
+) -> Result<PendingQueueUndo, CoreError> {
+    capture(t, households, coordinator, at, true)
+}
+
+fn capture<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    at: i64,
+    allow_empty: bool,
+) -> Result<PendingQueueUndo, CoreError> {
     let started = Instant::now();
     let mut snapshot = snapshot::capture(t, households, coordinator, at)?;
     let SnapshotSource::Queue { track, .. } = snapshot.source else {
@@ -154,6 +194,9 @@ pub fn capture_queue_undo<T: Transport + ?Sized>(
         ));
     };
     if track == 0 {
+        if allow_empty {
+            return empty::capture(t, households, snapshot, at);
+        }
         return Err(unavailable(
             "an empty or unselected queue has no playback bookmark",
         ));
@@ -193,7 +236,7 @@ pub fn capture_queue_undo<T: Transport + ?Sized>(
     };
     Ok(PendingQueueUndo {
         snapshot,
-        backup,
+        backup: Original::Populated(backup),
         before,
         expected: None,
         observed: Instant::now(),
@@ -206,7 +249,7 @@ pub fn capture_queue_undo<T: Transport + ?Sized>(
 pub struct QueueUndo {
     version: u8,
     snapshot: ZoneSnapshot,
-    backup: QueueBackup,
+    backup: Original,
     after: Proof,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scene: Option<scene::SceneLevels>,
@@ -230,12 +273,20 @@ impl QueueUndo {
 
     #[must_use]
     pub fn has_play_mode(&self) -> bool {
-        self.backup.reference.play_mode.is_some()
+        self.snapshot.play_mode.is_some()
     }
 
     fn validate(&self) -> Result<(), CoreError> {
-        self.backup.validate().map_err(unavailable)?;
-        let saved = &self.backup.reference;
+        if let Original::Empty {
+            empty_revision,
+            boot_seq,
+        } = self.backup
+        {
+            return empty::validate(self, empty_revision, boot_seq);
+        }
+        let backup = self.backup.populated()?;
+        backup.validate().map_err(unavailable)?;
+        let saved = &backup.reference;
         if !matches!(self.version, 1..=4)
             || self.snapshot.coordinator != saved.coordinator
             || self.snapshot.household != saved.household
@@ -243,7 +294,7 @@ impl QueueUndo {
             || self.after.binding.boot() != saved.boot_seq
             || self.after.revision == 0
             || self.after.revision == saved.update_id
-            || (self.version == 1 && self.after.uris.len() > self.backup.entries.len())
+            || (self.version == 1 && self.after.uris.len() > backup.entries.len())
             || (self.version == 2 && !replacement::valid_result(&self.after))
             || (!matches!(self.version, 3 | 4) && self.scene.is_some())
             || (matches!(self.version, 3 | 4) && !scene::valid_result(self))
@@ -476,6 +527,9 @@ pub(super) fn restore<T: Transport + ?Sized>(
             "queue undo authorization changed the requested operation",
         ));
     }
+    if matches!(saved.backup, Original::Empty { .. }) {
+        return empty::restore(t, households, saved, at);
+    }
     if saved.scene.is_some() {
         return scene::restore(t, households, saved, later(at, started), vet);
     }
@@ -499,7 +553,7 @@ pub(super) fn restore<T: Transport + ?Sized>(
         &fenced,
         households,
         saved.coordinator(),
-        &saved.backup,
+        saved.backup.populated()?,
         saved.starts_playback(),
         Some(&baseline),
     )

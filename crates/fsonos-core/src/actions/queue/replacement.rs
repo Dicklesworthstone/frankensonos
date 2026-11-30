@@ -127,7 +127,10 @@ pub fn finish_queue_replacement<T: Transport + ?Sized>(
         ));
     }
     let undo = QueueUndo {
-        version: 2,
+        version: match pending.backup {
+            super::Original::Populated(_) => 2,
+            super::Original::Empty { .. } => 5,
+        },
         snapshot: pending.snapshot,
         backup: pending.backup,
         after,

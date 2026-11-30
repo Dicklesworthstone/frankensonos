@@ -452,6 +452,7 @@ fn quiet_queue_proof<T: Transport + ?Sized>(
     )?;
     let original_uris: Vec<_> = saved
         .backup
+        .populated()?
         .entries
         .iter()
         .map(|entry| entry.uri.clone())
@@ -508,7 +509,7 @@ pub(super) fn restore<T: Transport + ?Sized>(
             &fenced,
             households,
             saved.coordinator(),
-            &saved.backup,
+            saved.backup.populated()?,
             false,
             Some(&baseline),
         )
