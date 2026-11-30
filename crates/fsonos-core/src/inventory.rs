@@ -8,7 +8,7 @@
 use crate::{CoreError, HouseholdState};
 use fsonos_proto::description::{DeviceDescription, parse_device_description};
 use fsonos_proto::topology::{VanishedDevice, get_zone_group_state, host_of_location};
-use fsonos_proto::{Discovered, ProtoError, Transport, ssdp};
+use fsonos_proto::{Discovered, ProtoError, Transport, soap, ssdp};
 use fsonos_types::{Generation, HouseholdId, Player, PlayerId};
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -202,7 +202,7 @@ fn read_players<T: Transport + ?Sized>(
                     .filter_map(|(_, _, household)| household.as_ref()),
             )
             .collect();
-        let identity_advertised = !hints.is_empty();
+        let mut identity_current = !hints.is_empty();
         // A current advertisement is authoritative. Without one, retain a
         // compatible remembered identity before adoption, so two partial
         // responses cannot acquire the same ID only after reconciliation.
@@ -232,10 +232,17 @@ fn read_players<T: Transport + ?Sized>(
                 "player answered, but its topology conflicts with freshly described control addresses; this response was not adopted");
             continue;
         }
+        // A seed-only survey has no multicast household header. Resolve its
+        // identity on the same verified responder before publishing the model,
+        // so switching between a daemon survey and live discovery retains it.
+        if state.id.is_none() && desc.has_service(soap::DEVICE_PROPERTIES.service_type) {
+            state.id = read_household_id(t, *ip);
+            identity_current = state.id.is_some();
+        }
         state.players.sort_by(|a, b| a.room_name.cmp(&b.room_name));
         let observed = Observation {
             state,
-            identity_advertised,
+            identity_current,
             members,
             boot_seqs: zgs.boot_seqs().map(|(p, seq)| (p.clone(), seq)).collect(),
             vanished: zgs.vanished,
@@ -246,6 +253,17 @@ fn read_players<T: Transport + ?Sized>(
         }
     }
     out
+}
+
+fn read_household_id<T: Transport + ?Sized>(t: &T, host: IpAddr) -> Option<HouseholdId> {
+    let response = soap::call(t, host, &soap::DEVICE_PROPERTIES, "GetHouseholdID", "").ok()?;
+    let mut ids = response
+        .args
+        .iter()
+        .filter(|(key, _)| key == "CurrentHouseholdID");
+    let id = ids.next()?.1.trim();
+    (ids.next().is_none() && !id.is_empty() && !id.chars().any(char::is_control))
+        .then(|| HouseholdId(id.to_owned()))
 }
 
 /// Fresh descriptions may repair stale topology addresses, but must not turn
@@ -304,7 +322,7 @@ struct Observation {
     state: HouseholdState,
     /// Current discovery outranks a compatible identity retained from the
     /// previous model. Two current identities must never be collapsed.
-    identity_advertised: bool,
+    identity_current: bool,
     members: HashSet<PlayerId>,
     boot_seqs: Vec<(PlayerId, u32)>,
     vanished: Vec<VanishedDevice>,
@@ -327,16 +345,16 @@ fn adopt_observation(
         })
         .map(|(index, _)| index)
         .collect();
-    // A current advertisement can replace a stale cached identity. Resolve
+    // A current identity can replace a stale cached identity. Resolve
     // all current identities first so the result does not depend on which
     // overlapping response happened to be inserted first.
-    let advertised = fresh.identity_advertised
+    let current = fresh.identity_current
         || overlaps
             .iter()
-            .any(|&index| observations[index].identity_advertised);
+            .any(|&index| observations[index].identity_current);
     let mut identity = None;
     for observed in std::iter::once(&fresh).chain(overlaps.iter().map(|&i| &observations[i])) {
-        if advertised && !observed.identity_advertised {
+        if current && !observed.identity_current {
             continue;
         }
         if let Some(id) = &observed.state.id {
@@ -349,7 +367,7 @@ fn adopt_observation(
         }
     }
     fresh.state.id = identity;
-    fresh.identity_advertised = advertised;
+    fresh.identity_current = current;
     if observations.iter().enumerate().any(|(index, other)| {
         !overlaps.contains(&index)
             && fresh
@@ -683,7 +701,7 @@ mod tests {
                 id: identity.map(|id| HouseholdId(id.into())),
                 ..HouseholdState::default()
             },
-            identity_advertised: false,
+            identity_current: false,
             members: members.iter().map(|id| PlayerId((*id).into())).collect(),
             boot_seqs: Vec::new(),
             vanished: Vec::new(),

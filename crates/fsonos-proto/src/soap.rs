@@ -52,6 +52,14 @@ pub const GROUP_RENDERING_CONTROL: Service = Service {
     event_path: "/MediaRenderer/GroupRenderingControl/Event",
 };
 
+/// DeviceProperties — the identity and configuration of this player.
+pub const DEVICE_PROPERTIES: Service = Service {
+    name: "DeviceProperties",
+    service_type: "urn:schemas-upnp-org:service:DeviceProperties:1",
+    control_path: "/DeviceProperties/Control",
+    event_path: "/DeviceProperties/Event",
+};
+
 /// ZoneGroupTopology — the household's group structure and member list.
 pub const ZONE_GROUP_TOPOLOGY: Service = Service {
     name: "ZoneGroupTopology",

@@ -52,6 +52,9 @@ impl Transport for StartupLan {
         action: &str,
         _body: &str,
     ) -> Result<String, ProtoError> {
+        if action.ends_with("#GetHouseholdID\"") {
+            return Err(ProtoError::NotWired("no household ID action"));
+        }
         assert!(action.ends_with("#GetZoneGroupState\""), "{action}");
         if host == self.s1 {
             Ok(ZGS_S1.replace(

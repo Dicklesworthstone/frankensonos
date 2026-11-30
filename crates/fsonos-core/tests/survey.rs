@@ -65,6 +65,9 @@ impl Transport for FakeLan {
         soap_action: &str,
         _body: &str,
     ) -> Result<String, ProtoError> {
+        if soap_action.ends_with("#GetHouseholdID\"") {
+            return Err(ProtoError::NotWired("no household ID action"));
+        }
         assert!(
             soap_action.ends_with("#GetZoneGroupState\""),
             "{soap_action}"
@@ -189,7 +192,7 @@ fn seeds_stand_in_when_ssdp_fails() {
     assert_eq!(found.households[0].generation(), Some(Generation::S2));
     assert!(
         found.households[0].id.is_none(),
-        "seeds carry no household header"
+        "anonymous legacy players still work without a household header"
     );
 
     // Without seeds an SSDP failure is the survey's failure.
@@ -305,9 +308,7 @@ fn mdns_finds_players_when_ssdp_multicast_is_dead() {
         Some("Sonos_S2Household")
     );
     // The S1 player advertised without a household (S1 TXT has no hhid=),
-    // and with SSDP dead there is no USN hint either: the S1 household id
-    // stays unknown until SSDP or a seed names it. Its players, groups and
-    // rooms are all there.
+    // and its legacy device-properties service cannot identify it either.
     assert_eq!(found.households[0].id.as_ref().map(|h| h.0.as_str()), None);
     // Both channels running together dedupe by address: no double reads.
     assert_eq!(

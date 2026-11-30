@@ -5,7 +5,7 @@ use fsonos_core::events::{Service, Subscriber, Want};
 use fsonos_core::heal::{self, Recovery};
 use fsonos_core::inventory::{survey, survey_known};
 use fsonos_core::reconcile::{Health, Reconciler};
-use fsonos_core::{HouseholdState, control, resolve_room};
+use fsonos_core::{HouseholdState, control, playlists, resolve_room};
 use fsonos_proto::gena::Subscription;
 use fsonos_proto::net::{EventSink, Lan};
 use fsonos_proto::ssdp::{Advert, description_url};
@@ -14,12 +14,14 @@ use fsonos_proto::{ProtoError, Transport};
 use fsonos_sim::{SimHandle, SimHousehold, SimModel, SimPlayerSpec};
 use fsonos_types::HouseholdId;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 struct Filtered<T> {
     inner: T,
     visible: RefCell<Vec<IpAddr>>,
+    household_ids: HashMap<IpAddr, String>,
     gets: RefCell<Vec<IpAddr>>,
     searches: Cell<usize>,
     fail_discovery: Cell<bool>,
@@ -30,6 +32,7 @@ impl<T> Filtered<T> {
         Self {
             inner,
             visible: RefCell::new(visible),
+            household_ids: HashMap::new(),
             gets: RefCell::new(Vec::new()),
             searches: Cell::new(0),
             fail_discovery: Cell::new(false),
@@ -69,7 +72,7 @@ impl<T: Transport> Transport for Filtered<T> {
                 location: description_url(ip),
                 st: "urn:schemas-upnp-org:device:ZonePlayer:1".into(),
                 usn: None,
-                household: None,
+                household: self.household_ids.get(&ip).cloned(),
                 boot_seq: None,
             })
             .collect())
@@ -111,6 +114,57 @@ fn known(sim: &SimHandle) -> Vec<HouseholdState> {
         house.id = Some(HouseholdId(format!("synthetic-household-{index}")));
     }
     houses
+}
+
+#[test]
+fn seed_only_survey_keeps_live_saved_playlist_revisions_on_both_generations() {
+    let sim = sim();
+    let seeds: Vec<_> = sim.players().iter().map(|player| player.ip).collect();
+    let mut lan = Filtered::new(sim.lan(), seeds.clone());
+    lan.household_ids = sim
+        .players()
+        .iter()
+        .map(|player| (player.ip, player.household.clone()))
+        .collect();
+    let live = survey(&lan, &[], Duration::ZERO).unwrap().households;
+    assert_eq!(live.len(), 2);
+    assert!(
+        sim.soap_log()
+            .iter()
+            .all(|call| call.action != "GetHouseholdID")
+    );
+    lan.visible.borrow_mut().clear();
+    let start = sim.soap_log().len();
+    let direct = survey(&lan, &seeds, Duration::ZERO).unwrap().households;
+    assert_eq!(
+        sim.soap_log()[start..]
+            .iter()
+            .filter(|call| call.action == "GetHouseholdID")
+            .count(),
+        2,
+        "one identity read for each household, even with multiple seeds"
+    );
+    for room in ["Kitchen", "Living Room"] {
+        let id = &resolve_room(&live, room).unwrap().coordinator.id;
+        let expected = &sim.player(room).unwrap().household;
+        for houses in [&live, &direct] {
+            let house = houses
+                .iter()
+                .find(|house| house.player(id).is_some())
+                .unwrap();
+            assert_eq!(house.id.as_ref().map(|id| &id.0), Some(expected));
+        }
+        // Undo temporarily switches the daemon to a seed survey, then back
+        // to its live inventory. The selection must survive either transition.
+        for (source, destination) in [(&live, &direct), (&direct, &live)] {
+            let page = playlists::contents(&lan, source, id, "SQ:7", 0, 3, None).unwrap();
+            let tracks =
+                playlists::select_tracks(&lan, destination, id, "SQ:7", &[3, 2, 3], &page.revision)
+                    .unwrap();
+            assert_eq!(tracks.len(), 3);
+            assert_eq!(tracks[0].uri, tracks[2].uri);
+        }
+    }
 }
 
 #[test]

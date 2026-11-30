@@ -42,6 +42,11 @@ impl Transport for Views {
         action: &str,
         body: &str,
     ) -> Result<String, ProtoError> {
+        // Exercise anonymous and remembered-only discovery even when the
+        // backing simulator supports a native household identity read.
+        if action.ends_with("#GetHouseholdID\"") {
+            return Err(ProtoError::NotWired("anonymous household fixture"));
+        }
         let response = self.lan.soap_post(host, path, action, body)?;
         if action.ends_with("#GetZoneGroupState\"") {
             self.reads.borrow_mut().push(host);
