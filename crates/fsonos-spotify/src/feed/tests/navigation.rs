@@ -992,6 +992,111 @@ fn queue_or_source_changes_during_skip_reads_are_not_overwritten() {
     }
 }
 
+/// Switch sources after an acknowledged mutation, when ordinary ordered
+/// starts would already have dropped the original playing occurrence.
+struct SwitchDuringSkip<'a> {
+    inner: &'a SimLan,
+    after: &'a str,
+    writes: std::cell::RefCell<Vec<String>>,
+}
+
+impl Transport for SwitchDuringSkip<'_> {
+    fn soap_post(
+        &self,
+        host: IpAddr,
+        path: &str,
+        action: &str,
+        body: &str,
+    ) -> Result<String, ProtoError> {
+        let verb = action.trim_matches('"').rsplit('#').next().unwrap();
+        let reply = self.inner.soap_post(host, path, action, body)?;
+        if matches!(verb, "SetAVTransportURI" | "SetPlayMode" | "Seek" | "Play") {
+            self.writes.borrow_mut().push(verb.to_owned());
+        }
+        if verb == self.after {
+            temporary_source(self.inner, host);
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_listener_seek_during_target_lookup_prevents_the_first_skip_write() {
+    struct SeekDuringLookup<'a> {
+        lan: &'a SimLan,
+        offset: String,
+        switched: Cell<bool>,
+        writes: Cell<usize>,
+    }
+
+    impl Transport for SeekDuringLookup<'_> {
+        fn soap_post(
+            &self,
+            host: IpAddr,
+            path: &str,
+            action: &str,
+            body: &str,
+        ) -> Result<String, ProtoError> {
+            let verb = action.trim_matches('"').rsplit('#').next().unwrap();
+            if matches!(verb, "SetAVTransportURI" | "SetPlayMode" | "Seek" | "Play") {
+                self.writes.set(self.writes.get() + 1);
+            }
+            let reply = self.lan.soap_post(host, path, action, body)?;
+            if verb == "Browse" && body.contains(&self.offset) && !self.switched.replace(true) {
+                fsonos_proto::control::seek_track(self.lan, host, 1)?;
+            }
+            Ok(reply)
+        }
+    }
+
+    let mut run = Running::classical();
+    let target = run.started[3].first().unwrap();
+    let transport = SeekDuringLookup {
+        lan: &run.rig.lan,
+        offset: format!("<StartingIndex>{}</StartingIndex>", target - 1),
+        switched: Cell::new(false),
+        writes: Cell::new(0),
+    };
+    let result = run.feed.skip(
+        &run.rig.speakers(&transport),
+        plan(&run.pool, MIDNIGHT + 900),
+        &mut run.store,
+    );
+    assert!(result.is_err());
+    assert!(transport.switched.get());
+    assert_eq!(transport.writes.get(), 0);
+    assert_eq!(run.rig.position(), 1);
+}
+
+#[test]
+fn a_source_switch_during_skip_prevents_the_remaining_transport_writes() {
+    for after in ["SetPlayMode", "Seek"] {
+        let mut run = Running::classical();
+        let transport = SwitchDuringSkip {
+            inner: &run.rig.lan,
+            after,
+            writes: Default::default(),
+        };
+        let result = run.feed.skip(
+            &run.rig.speakers(&transport),
+            plan(&run.pool, MIDNIGHT + 900),
+            &mut run.store,
+        );
+        assert!(matches!(
+            result,
+            Err(FeedError::Core(CoreError::Uncertain(_)))
+        ));
+        let expected = if after == "Seek" {
+            vec!["SetAVTransportURI", "SetPlayMode", "Seek"]
+        } else {
+            vec!["SetAVTransportURI", "SetPlayMode"]
+        };
+        assert_eq!(*transport.writes.borrow(), expected);
+        let source = fsonos_proto::control::get_media_info(&run.rig.lan, run.rig.host()).unwrap();
+        assert_eq!(source.uri, "http://example.invalid/announcement.wav");
+    }
+}
+
 #[test]
 fn mode_repair_keeps_a_rewound_work_when_only_previously_played_works_remain() {
     let mut run = Running::classical();

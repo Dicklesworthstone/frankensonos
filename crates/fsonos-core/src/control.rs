@@ -561,6 +561,27 @@ pub fn play_queue_from_in_order<T: Transport + ?Sized>(
     queue_start::play_in_order(t, addr(households, coordinator)?, coordinator, position)
 }
 
+/// Move from a reviewed occurrence to another on the same active queue.
+/// Keep the original group, source, cursor and target revision through the
+/// source selection, mode change, Seek and Play.
+pub fn skip_queue_in_order<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    skip: QueueSkip<'_>,
+) -> Result<(), CoreError> {
+    queue_start::skip(t, addr(households, coordinator)?, coordinator, &skip)
+}
+
+/// The queue and occurrences an explicit skip was prepared against.
+pub struct QueueSkip<'a> {
+    pub destination: &'a SourceDestination,
+    pub current: &'a fsonos_proto::control::PositionInfo,
+    pub update_id: u32,
+    pub target: u32,
+    pub target_uri: &'a str,
+}
+
 /// Tracks [`enqueue_spotify`] added to a group's queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Queued {

@@ -139,22 +139,34 @@ mod navigation {
         }
     }
 
+    pub(super) struct SkipOrigin {
+        pub(super) destination: fsonos_core::control::SourceDestination,
+        pub(super) current: fsonos_proto::control::PositionInfo,
+        pub(super) revision: u32,
+    }
+
     /// A skip is an explicit request to advance the DJ, not permission to
     /// replace whatever source or queue the owner selected since the last event.
     /// Read into a clone so a failed prerequisite never publishes half a model.
     pub(super) fn prepare_skip<T: Transport + ?Sized>(
         feed: &mut QueueFeed,
         at: &Speakers<'_, T>,
-    ) -> Result<(), FeedError> {
+    ) -> Result<SkipOrigin, FeedError> {
         let host = host_of(at)?;
         let own_queue = format!("x-rincon-queue:{}#0", at.coordinator.0);
         let before = browse_range_snapshot(at.transport, host, QUEUE, 0, 1)?;
         // A rejected later observation must still leave the old cache invalid.
         feed.queue_len = None;
+        let destination =
+            fsonos_core::control::SourceDestination::read(at.transport, host, at.coordinator)?;
         let mut reconciled = feed.clone();
         let queue = reconciled.resync(at)?;
         if !reconciled.is_active() {
-            feed.release();
+            let after = browse_range_snapshot(at.transport, host, QUEUE, 0, 1)?;
+            destination.confirm(at.transport, host, at.coordinator)?;
+            if before == after {
+                feed.release();
+            }
             return Err(FeedError::Inactive);
         }
         if get_media_info(at.transport, host)?.uri != own_queue {
@@ -221,8 +233,13 @@ mod navigation {
             return Err(FeedError::Inactive);
         }
         reconciled.playing = Some(current.track);
+        destination.confirm(at.transport, host, at.coordinator)?;
         *feed = reconciled;
-        Ok(())
+        Ok(SkipOrigin {
+            destination,
+            current,
+            revision: after.update_id,
+        })
     }
 }
 mod trim;
@@ -1106,7 +1123,7 @@ impl QueueFeed {
         if !self.active {
             return Err(FeedError::Inactive);
         }
-        navigation::prepare_skip(self, at)?;
+        let origin = navigation::prepare_skip(self, at)?;
         let mut proof = enqueue::Batch::on_queue(at.coordinator)
             .retaining(self.queue_continuity.clone(), false);
         let playing = self.playing.unwrap_or(0);
@@ -1114,6 +1131,7 @@ impl QueueFeed {
             .queued
             .iter()
             .position(|w| w.intact_prefix().is_some_and(|first| first > playing));
+        let appending = waiting.is_none_or(|index| !self.queued[index].is_whole());
         let next = if let Some(next) = waiting {
             // Skip leaves the current work, including movements an earlier
             // enqueue could not add. Only the selected successor must be
@@ -1129,7 +1147,38 @@ impl QueueFeed {
         let first = self.queued[next]
             .first()
             .expect("a queued work has a queued movement");
-        mode::start(at, first)?;
+        let revision = if appending {
+            // Appends establish a new queue revision. Reconcile the completed
+            // work at that revision before carrying its occurrence into Seek.
+            let mut confirmed = self.clone();
+            let after = navigation::prepare_skip(&mut confirmed, at)
+                .inspect_err(|_| self.invalidate_queue())?;
+            if origin.destination != after.destination
+                || !confirmed.queued.contains(&self.queued[next])
+            {
+                self.invalidate_queue();
+                return Err(FeedError::Inactive);
+            }
+            after.revision
+        } else {
+            origin.revision
+        };
+        let result = control::skip_queue_in_order(
+            at.transport,
+            at.households,
+            at.coordinator,
+            control::QueueSkip {
+                destination: &origin.destination,
+                current: &origin.current,
+                update_id: revision,
+                target: first,
+                target_uri: &self.queued[next].movements[0].uri,
+            },
+        );
+        if let Err(error) = result {
+            self.invalidate_queue();
+            return Err(error.into());
+        }
         self.suspended = false;
         self.dry_end = None;
         self.playing = Some(first);

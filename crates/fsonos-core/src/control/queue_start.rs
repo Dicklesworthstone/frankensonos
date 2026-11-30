@@ -43,7 +43,7 @@ pub(super) fn play<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     position: u32,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, position, false, true).map(drop)
+    start(transport, host, coordinator, position, false, true, None).map(drop)
 }
 
 pub(super) fn play_in_order<T: Transport + ?Sized>(
@@ -52,7 +52,7 @@ pub(super) fn play_in_order<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     position: u32,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, position, true, true).map(drop)
+    start(transport, host, coordinator, position, true, true, None).map(drop)
 }
 
 /// Select a queue slot while stopped. Retain the pre-load revision so a
@@ -67,7 +67,7 @@ pub(super) fn load<T: Transport + ?Sized>(
     let offset = position
         .checked_sub(1)
         .ok_or_else(|| ProtoError::Malformed("queue positions start at one".into()))?;
-    let before = start(transport, host, coordinator, position, in_order, false)?;
+    let before = start(transport, host, coordinator, position, in_order, false, None)?;
     let loaded = (|| -> Result<bool, ProtoError> {
         Ok(confirmed(
             transport,
@@ -90,6 +90,66 @@ pub(super) fn load<T: Transport + ?Sized>(
     }
 }
 
+impl super::QueueSkip<'_> {
+    fn confirm<T: Transport + ?Sized>(
+        &self,
+        transport: &T,
+        host: IpAddr,
+        coordinator: &PlayerId,
+        before: &BrowseSnapshot,
+        stage: Stage,
+    ) -> Result<(), ProtoError> {
+        self.destination.confirm(transport, host, coordinator)?;
+        if *before != browse_range_snapshot(transport, host, QUEUE, self.target - 1, 1)? {
+            return Err(ProtoError::Malformed(
+                "the reviewed queue target changed during skip".into(),
+            ));
+        }
+        // Selecting the queue can reset the cursor. Before that first write,
+        // only the original occurrence authorizes leaving the current music.
+        // Before Play, the requested successor must be selected instead.
+        let expected = match stage {
+            Stage::Source => Some((self.current.track, self.current.uri.as_str())),
+            Stage::Play => Some((self.target, self.target_uri)),
+            Stage::Mode | Stage::Track => None,
+        };
+        if let Some((position, uri)) = expected {
+            let current = soap::get_position_info(transport, host)?;
+            if current.track != position || !same_track(&current.uri, uri) {
+                return Err(ProtoError::Malformed(
+                    "the selected queue occurrence changed during skip".into(),
+                ));
+            }
+        }
+        if soap::get_media_info(transport, host)?.uri
+            != format!("x-rincon-queue:{}#0", coordinator.0)
+        {
+            return Err(ProtoError::Malformed(
+                "the active source changed during skip".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn skip<T: Transport + ?Sized>(
+    transport: &T,
+    host: IpAddr,
+    coordinator: &PlayerId,
+    skip: &super::QueueSkip<'_>,
+) -> Result<(), CoreError> {
+    start(
+        transport,
+        host,
+        coordinator,
+        skip.target,
+        true,
+        true,
+        Some(skip),
+    )
+    .map(drop)
+}
+
 fn start<T: Transport + ?Sized>(
     transport: &T,
     host: IpAddr,
@@ -97,6 +157,7 @@ fn start<T: Transport + ?Sized>(
     position: u32,
     in_order: bool,
     autoplay: bool,
+    skip: Option<&super::QueueSkip<'_>>,
 ) -> Result<BrowseSnapshot, CoreError> {
     if position == 0 {
         return Err(ProtoError::Malformed("queue positions start at one".into()).into());
@@ -115,6 +176,16 @@ fn start<T: Transport + ?Sized>(
     {
         return Err(ProtoError::Malformed("the queue slot has no identity".into()).into());
     }
+    if let Some(skip) = skip
+        && (!skip.destination.is_queue(coordinator)
+            || before.update_id != skip.update_id
+            || item
+                .res
+                .as_ref()
+                .is_none_or(|res| !same_track(&res.uri, skip.target_uri)))
+    {
+        return Err(ProtoError::Malformed("the reviewed DJ queue target changed".into()).into());
+    }
     // The bounded queue read can outlive the endpoint's group membership.
     // A mismatch before our first write may still use ordinary target recovery.
     super::require_coordinator(transport, host, coordinator)?;
@@ -132,6 +203,16 @@ fn start<T: Transport + ?Sized>(
                 &before,
                 in_order,
             )?;
+        }
+        if let Some(skip) = skip {
+            skip.confirm(transport, host, coordinator, &before, stage)
+                .map_err(|error| {
+                    if stage == Stage::Source {
+                        CoreError::from(error)
+                    } else {
+                        after_selection(error)
+                    }
+                })?;
         }
         let result = match stage {
             Stage::Source => soap::play_from_queue(transport, host, coordinator),
