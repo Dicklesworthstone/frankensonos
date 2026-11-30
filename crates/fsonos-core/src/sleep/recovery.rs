@@ -458,7 +458,11 @@ impl SleepFade {
                     if soap::get_volume(t, host)? != current {
                         return Ok(());
                     }
-                    crate::control::require_player(t, host, player)?;
+                    if player == &self.before.coordinator {
+                        crate::control::require_coordinator(t, host, player)?;
+                    } else {
+                        crate::control::require_player(t, host, player)?;
+                    }
                     if !checkpoint.current(self) {
                         return Ok(());
                     }

@@ -129,8 +129,8 @@ impl Fixture {
 }
 
 /// Keep the acting player's first (joined) topology indefinitely. The leave
-/// itself is real; Peer first confirms it. Faults begin only when cleanup reads
-/// self-topology afterward, after the old fade has restored its volume.
+/// itself is real; Peer first confirms it. Inject an address change or read
+/// failure either before restoring the level or between restoration and clear.
 struct StaleMembership<'a> {
     sim: RefCell<&'a mut SimHandle>,
     inner: &'a SimLan,
@@ -138,6 +138,8 @@ struct StaleMembership<'a> {
     target_host: IpAddr,
     peer_host: IpAddr,
     fault: Fault,
+    before_restore: bool,
+    restores: Cell<usize>,
     stale: RefCell<Option<String>>,
     left: Cell<bool>,
     confirmed: Cell<bool>,
@@ -185,7 +187,10 @@ impl Transport for StaleMembership<'_> {
                 self.reads_after_clear.set(self.reads_after_clear.get() + 1);
             }
             if host == self.target_host {
-                if self.confirmed.get() && !self.cleanup.replace(true) {
+                if self.confirmed.get()
+                    && (self.before_restore || self.restores.get() > 0)
+                    && !self.cleanup.replace(true)
+                {
                     self.begin_cleanup();
                 }
                 if self.cleanup.get() {
@@ -223,6 +228,9 @@ impl Transport for StaleMembership<'_> {
             self.clears.set(self.clears.get() + 1);
         }
         let reply = self.inner.soap_post(host, path, action, body)?;
+        if name == "SetVolume" && host == self.target_host && self.confirmed.get() {
+            self.restores.set(self.restores.get() + 1);
+        }
         if name == "SetAVTransportURI" && body.contains(&format!("x-rincon:{}", self.target.0)) {
             self.left.set(true);
         }
@@ -243,6 +251,10 @@ fn retained(before: SleepTimerInfo, after: SleepTimerInfo, elapsed: Duration) {
 }
 
 fn check_cleanup(s2: bool, foreign_other: bool, fault: Fault) {
+    check_cleanup_timing(s2, foreign_other, fault, false);
+}
+
+fn check_cleanup_timing(s2: bool, foreign_other: bool, fault: Fault, before_restore: bool) {
     let mut f = Fixture::new(s2, foreign_other);
     let timers = SleepTimers::new();
     let fader = Fader::default();
@@ -263,6 +275,8 @@ fn check_cleanup(s2: bool, foreign_other: bool, fault: Fault) {
         target_host,
         peer_host,
         fault,
+        before_restore,
+        restores: Cell::new(0),
         stale: RefCell::new(None),
         left: Cell::new(false),
         confirmed: Cell::new(false),
@@ -310,6 +324,10 @@ fn check_cleanup(s2: bool, foreign_other: bool, fault: Fault) {
         assert_eq!(witnesses.first(), Some(&peer_host));
         assert_eq!(witnesses.contains(&other_host), !foreign_other);
     }
+    // Early faults in this fixture withhold proof before either cleanup write.
+    // Later faults take effect only after the original level reached Target.
+    let restored = !before_restore;
+    assert_eq!(wire.restores.get(), usize::from(restored));
     drop(wire);
     assert!(timers.all().is_empty());
     let after = f.timers();
@@ -326,7 +344,8 @@ fn check_cleanup(s2: bool, foreign_other: bool, fault: Fault) {
     }
     retained(before[1], after[1], observed.elapsed());
     retained(before[2], after[2], observed.elapsed());
-    for (room, level) in [("Target", 30), ("Peer", 20), ("Other", 15)] {
+    let target_level = if restored { 30 } else { 0 };
+    for (room, level) in [("Peer", 20), ("Other", 15), ("Target", target_level)] {
         assert_eq!(soap::get_volume(&f.lan, f.ip(room)).unwrap(), level);
     }
     for room in ["Peer", "Other"] {
@@ -356,6 +375,22 @@ fn post_leave_sleep_cleanup_rejects_moved_targets_and_witnesses() {
                 Fault::WitnessMoved,
             ] {
                 check_cleanup(s2, foreign_other, fault);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_address_change_before_sleep_restoration_cannot_set_another_rooms_volume() {
+    for s2 in [false, true] {
+        for foreign_other in [false, true] {
+            for fault in [
+                Fault::TargetMoved,
+                Fault::TargetMovedWithFreshSelf,
+                Fault::SelfUnavailable,
+                Fault::SelfMalformed,
+            ] {
+                check_cleanup_timing(s2, foreign_other, fault, true);
             }
         }
     }

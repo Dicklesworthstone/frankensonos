@@ -140,13 +140,14 @@ fn topology_player_at(topology: &ZoneGroupState, host: IpAddr, player: &PlayerId
         .iter()
         .flat_map(|group| &group.members)
         .flat_map(|member| std::iter::once(member).chain(&member.satellites))
-        .any(|member| member.uuid == *player && member.ip() == Some(host))
+        .any(|member| member.uuid == *player && member.ip() == Some(host) && !member.is_zone_bridge)
 }
 
 /// Cleanup immediately after a confirmed leave may use a household witness
 /// when the player's own coherent topology still shows its old membership.
 /// Address movement, missing players and unreadable self evidence stay strict.
-/// Every candidate is read once within the leave budget; no writes occur here.
+/// Each volume restore or native timer clear needs its own proof. Every candidate
+/// is read once within the leave budget; no writes occur here.
 pub(crate) fn require_coordinator_after_leave<T: Transport + ?Sized>(
     transport: &T,
     households: &[HouseholdState],

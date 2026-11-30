@@ -206,6 +206,32 @@ impl Run {
         }
     }
 
+    /// A joined timer faded only its own room. After its confirmed leave, old
+    /// membership at the cached address cannot authorize restoring that level.
+    fn restore_after_leave<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        fader: &Fader,
+    ) -> Result<(), CoreError> {
+        let claims = self
+            .restoration
+            .intents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let coordinator = &self.coordinator;
+        let Some((_, level)) = self.before.iter().find(|(room, _)| room == coordinator) else {
+            return Ok(());
+        };
+        fader
+            .with_claimed(&claims, || {
+                let host = ip(households, coordinator)?;
+                crate::control::require_coordinator_after_leave(t, households, host, coordinator)?;
+                Ok(soap::set_volume(t, host, (*level).min(100))?)
+            })
+            .unwrap_or(Ok(()))
+    }
+
     fn completed(&self, checkpoint: Option<&dyn SleepCheckpoint>) -> Result<(), CoreError> {
         if let (Some(recovery), Some(checkpoint)) = (&self.recovery, checkpoint) {
             checkpoint.complete(recovery)?;
@@ -266,7 +292,11 @@ impl Run {
         if let Some(stopped) = stopped {
             // A genuine failed stop keeps the fallback. An interruption
             // recorded before retiring this run takes precedence over it.
-            let restored = self.restore(t, households, fader, checkpoint);
+            let restored = if stopped.is_ok() && self.joined && checkpoint.is_none() {
+                self.restore_after_leave(t, households, fader)
+            } else {
+                self.restore(t, households, fader, checkpoint)
+            };
             let interrupted = timers.forget(&self.coordinator, self.generation);
             let cleared = if stopped.is_ok() && self.joined {
                 backstop::clear_after_leave(t, households, &self.coordinator)
