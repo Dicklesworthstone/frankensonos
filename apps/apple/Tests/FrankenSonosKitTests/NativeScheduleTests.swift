@@ -94,13 +94,30 @@ actor ScheduleTestTransport: DaemonTransport {
                 return try json(["code": "UNKNOWN_SCHEDULE", "detail": "Missing schedule"], status: 404)
             }
             var row = rows[index]
+            if let expected = body["expected_revision"], expected != row["revision"] {
+                return try json(["code": "CONFIG_CHANGED", "detail": "The routine changed"], status: 409)
+            }
             switch path {
             case "/schedules/pause": row["enabled"] = .bool(false); row.removeValue(forKey: "next"); rows[index] = row
             case "/schedules/resume":
                 row["enabled"] = .bool(true); row["last_fired"] = .string("2028-03-12T17:00:00Z")
                 row["next"] = .string("2028-03-13T07:30:00-04:00"); rows[index] = row
             case "/schedules/remove": rows.remove(at: index)
+            case "/schedules/update":
+                guard case .object(let definition) = body["schedule"] else {
+                    throw ContractError.invalid("Missing replacement schedule")
+                }
+                for field in ["when", "action", "zone", "scene", "mood", "direction", "announcement", "volume", "fade_secs"] {
+                    row[field] = definition[field]
+                }
+                row["last_fired"] = .string("2028-03-12T17:00:00Z")
+                if row["enabled"] == .bool(true) { row["next"] = .string("2028-03-13T08:45:00-04:00") }
+                else { row.removeValue(forKey: "next") }
+                rows[index] = row
             default: throw ContractError.invalid("Unexpected schedule mutation")
+            }
+            if path != "/schedules/remove", case .string(let revision) = row["revision"] {
+                row["revision"] = .string("after-" + revision); rows[index] = row
             }
             response = try json(row)
         } else if path == "/pause" { response = try json(["done": JSONValue.string("Paused"), "changed": .bool(true)]) }

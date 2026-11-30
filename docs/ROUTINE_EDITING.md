@@ -47,6 +47,41 @@ stored-routine recovery target even if the selected playback room changes.
 Lists from older daemons remain readable. Their edit buttons are disabled when
 the daemon has not supplied the required revision.
 
+## Native iPhone, iPad and Mac remote
+
+Open **Schedules**, refresh the list, then choose **More → Change schedule time**
+on a saved routine. Edit its house-local weekly days/time or its explicit one-time
+date and offset, then choose **Review time change**. The review shows the old and
+new times with the unchanged action, target, creator and paused state.
+
+Time edits retain the complete stored action for DJ, pause, volume, scene and
+announcement routines. Saved aliases and whole-house targets stay exact, DJ
+constraints and lifetimes retain their stored seconds, and omitted announcement
+volume stays omitted so the daemon's default still applies. This native editor
+changes the time only; use the CLI, HTTP/MCP or browser editors above to change
+the action or destination.
+
+The native client reads the routine again before review and before confirmation,
+then sends one revision-bound `POST /schedules/update`. A concurrent edit, toggle
+or claimed occurrence invalidates that revision. Pause, resume and removal also
+send the observed revision when the daemon provides one. Older daemon lists stay
+readable and their existing management remains available, but time editing is
+disabled without a revision. The selected playback room does not change the
+routine's saved target, and client-side review does not require speaker playback
+reads.
+
+The shared command session consumes each confirmation once. Lost or contradictory
+receipts remain uncertain and are never retried automatically; inspect the saved
+routine again before starting a new edit. Changing a routine's time keeps it
+paused if it was paused, and cannot replay a missed occurrence. A changed
+one-time routine must choose a future time according to the daemon.
+
+The native regression cases cover all five retained actions, exact revisions,
+occurrence races, legacy reads, paused ownership, invalid times, lost replies,
+contradictory receipts and cancellation. These additions require the Apple SDK
+workflow for execution; the local executor became unavailable before Swift
+compilation or test execution.
+
 ## CLI
 
 Read the routine and its current revision first:

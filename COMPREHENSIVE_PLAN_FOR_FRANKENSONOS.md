@@ -598,6 +598,11 @@ from a genre the DJ was built around.
   ordered track identities bind resumed listening to its recording. Manual
   name-based preferences and steering, classical composer grouping and songs
   without IDs retain their existing meaning. See [standing DJ preferences](docs/DJ_PREFERENCES.md).
+  Genre inheritance now follows those same Spotify artist identities, retaining
+  tags across display-name changes without assigning them to unrelated namesakes.
+  Legacy rows share name-based evidence only with other rows lacking an ID.
+  Added regression cases cover cached classification, strict genre steering and
+  standing avoids; their Rust execution remains pending after the executor failed.
 - **Start with a direction in one operation.** `dj start` accepts the same
   structured constraints as `dj steer`, with an optional mood and expiry.
   HTTP `POST /dj/start` takes `constraints` and `for_secs`; MCP `dj_start`
@@ -2020,6 +2025,17 @@ and results remain tied to the original routine across closing, stale reads
 and lost replies; explicit schedule refresh observes recovery before a new
 review. The dashboard also creates all five routine types through this shared
 form and uses its existing stored-command coordination for updates.
+
+The native iPhone, iPad and Mac remote can change a routine's time in place
+through **Schedules → More → Change schedule time**. Its complete saved action
+remains intact for all five types, including room aliases, exact DJ lifetimes,
+announcement defaults, creator and paused state. A shared one-use review reads
+the stored definition twice and sends its exact revision with one update.
+Pause, resume and removal also carry revisions when available; legacy lists
+remain readable, but time editing requires a revision. Lost replies and
+contradictory receipts remain uncertain without automatic retries. Ten native
+regression cases are included; Apple SDK execution remains pending after the
+local executor disconnected. See [routine editing](docs/ROUTINE_EDITING.md).
 
 Scheduled DJ starts and scenes now check the exact prospective steering,
 selectable music and required Spotify renderer before claiming an occurrence.

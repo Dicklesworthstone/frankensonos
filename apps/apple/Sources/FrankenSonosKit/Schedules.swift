@@ -97,6 +97,9 @@ public enum ScheduleTime: Equatable, Sendable {
 /// references are displayed verbatim, not guessed from the selected household.
 public struct SavedSchedule: Codable, Equatable, Sendable, Identifiable {
     public let id: Int64
+    /// Opaque daemon proof of the definition, enabled state and last occurrence.
+    /// Older daemons omit it; their schedules remain readable.
+    public let revision: String?
     public let when: String
     public let action: String
     public let zone: String?
@@ -114,11 +117,22 @@ public struct SavedSchedule: Codable, Equatable, Sendable, Identifiable {
 
     public init(id: Int64, when: String, action: String, zone: String?, scene: String?, mood: String?,
                 volume: Int?, fadeSecs: UInt32?, summary: String, creator: String, enabled: Bool,
-                next: String?, lastFired: String?, direction: DJDirection? = nil, announcement: SavedAnnouncement? = nil) {
-        self.id = id; self.when = when; self.action = action; self.zone = zone; self.scene = scene
+                next: String?, lastFired: String?, direction: DJDirection? = nil, announcement: SavedAnnouncement? = nil,
+                revision: String? = nil) {
+        self.id = id; self.revision = revision; self.when = when; self.action = action; self.zone = zone; self.scene = scene
         self.mood = mood; self.direction = direction; self.volume = volume; self.fadeSecs = fadeSecs
         self.summary = summary; self.creator = creator; self.enabled = enabled
         self.next = next; self.lastFired = lastFired; self.announcement = announcement
+    }
+
+    public var canReschedule: Bool { observedRevision != nil }
+    var observedRevision: String? { revision.flatMap { scheduleText($0) ? $0 : nil } }
+
+    func requiredRevision() throws -> String {
+        guard let revision = observedRevision else {
+            throw ContractError.invalid("This daemon has not supplied a routine revision. Refresh schedules or update the daemon before editing its time.")
+        }
+        return revision
     }
 
     public var stateLabel: String { !enabled ? "Paused" : (next == nil ? "No next run reported" : "Enabled") }
@@ -131,7 +145,8 @@ public struct SavedSchedule: Codable, Equatable, Sendable, Identifiable {
     }
 
     public func validated() throws -> Self {
-        guard id > 0, scheduleText(when, limit: 128), scheduleText(summary, limit: 262_144), scheduleText(creator),
+        guard revision.map({ $0.isEmpty || scheduleText($0) }) ?? true,
+              id > 0, scheduleText(when, limit: 128), scheduleText(summary, limit: 262_144), scheduleText(creator),
               next.map({ ScheduleTime.instant($0) != nil }) ?? true,
               lastFired.map({ ScheduleTime.instant($0) != nil }) ?? true,
               enabled || next == nil else { throw ContractError.invalid("The schedule response is incomplete or contradictory.") }
@@ -162,11 +177,15 @@ public struct SavedSchedule: Codable, Equatable, Sendable, Identifiable {
         return self
     }
 
-    /// Firings change next/last_fired without changing the owner's definition.
-    /// This is an inferred fingerprint, not a daemon revision or transaction.
+    /// Compare semantic definitions for receipts. Admission additionally uses
+    /// the daemon revision, which also changes when an occurrence is claimed.
     public func sameDefinition(as other: Self, includingEnabled: Bool = true) -> Bool {
         id == other.id && when == other.when && creator == other.creator &&
         fields == other.fields && (!includingEnabled || enabled == other.enabled)
+    }
+
+    func sameObservation(as other: Self) -> Bool {
+        sameDefinition(as: other) && observedRevision == other.observedRevision
     }
 
     var fields: [String: JSONValue] {
@@ -245,10 +264,13 @@ public enum ScheduleChange: String, CaseIterable, Sendable { case pause, resume,
 public enum ScheduleCommand: Equatable, Sendable {
     case add(ScheduleDraft)
     case change(SavedSchedule, ScheduleChange)
+    /// Replace only the time, retaining the exact saved action and its scope.
+    case reschedule(SavedSchedule, ScheduleTime)
 
     public var title: String {
         switch self {
         case .add: "Create schedule"
+        case .reschedule(let schedule, _): "Change time for schedule #\(schedule.id)"
         case .change(let schedule, let change): "\(change.rawValue.capitalized) schedule #\(schedule.id)"
         }
     }
@@ -258,6 +280,13 @@ public enum ScheduleCommand: Equatable, Sendable {
         case .change(let schedule, _):
             ["#\(schedule.id) • \(schedule.when)", schedule.summary, schedule.djSummary, schedule.announcement?.summary,
              schedule.targetLabel, "Runs as: \(schedule.creator)"].compactMap { $0 }.joined(separator: "\n")
+        case .reschedule(let schedule, let time):
+            ["#\(schedule.id) • From: \(schedule.when)",
+             "To: \((try? time.canonical()) ?? "Invalid time")",
+             schedule.summary, schedule.djSummary, schedule.announcement?.summary,
+             schedule.targetLabel, "Runs as: \(schedule.creator)", "Retains: \(schedule.stateLabel)",
+             "Only future run times change; the complete saved action stays the same."]
+                .compactMap { $0 }.joined(separator: "\n")
         }
     }
 
@@ -266,7 +295,18 @@ public enum ScheduleCommand: Equatable, Sendable {
         case .add(let draft): return (["schedules"], try draft.fields())
         case .change(let schedule, let change):
             _ = try schedule.validated()
-            return (["schedules", change.rawValue], ["id": .integer(schedule.id)])
+            var body: [String: JSONValue] = ["id": .integer(schedule.id)]
+            if let revision = schedule.observedRevision { body["expected_revision"] = .string(revision) }
+            return (["schedules", change.rawValue], body)
+        case .reschedule(let schedule, let time):
+            _ = try schedule.validated()
+            let revision = try schedule.requiredRevision()
+            var definition = schedule.fields
+            definition["when"] = .string(try time.canonical())
+            return (["schedules", "update"], [
+                "id": .integer(schedule.id), "expected_revision": .string(revision),
+                "schedule": .object(definition)
+            ])
         }
     }
 
@@ -291,9 +331,9 @@ public enum ScheduleCommand: Equatable, Sendable {
             }
             try Task.checkCancellation()
             return nil
-        case .change(let expected, _):
+        case .change(let expected, _), .reschedule(let expected, _):
             let current = try await client.schedules().first { $0.id == expected.id }
-            guard let current, expected.sameDefinition(as: current) else {
+            guard let current, expected.sameObservation(as: current) else {
                 throw ContractError.invalid("The reviewed schedule changed or was removed. Refresh schedules.")
             }
             try Task.checkCancellation()
@@ -309,8 +349,29 @@ public enum ScheduleCommand: Equatable, Sendable {
             guard actual.enabled, try actual.fields == draft.action.fields(),
                   try draft.time.sameTime(as: ScheduleTime.stored(actual.when)) else { throw ClientError.unreadable }
             title = "Created schedule #\(actual.id)"
+        case .reschedule(let expected, let time):
+            guard actual.id == expected.id, actual.creator == expected.creator,
+                  actual.enabled == expected.enabled, actual.fields == expected.fields,
+                  actual.observedRevision != nil,
+                  try time.sameTime(as: ScheduleTime.stored(actual.when)) else { throw ClientError.unreadable }
+            let unchanged = try time.sameTime(as: ScheduleTime.stored(expected.when))
+            guard unchanged || actual.observedRevision != expected.observedRevision else { throw ClientError.unreadable }
+            if let last = expected.lastFired.flatMap({ ScheduleTime.instant($0) }) {
+                guard let after = actual.lastFired.flatMap({ ScheduleTime.instant($0) }), after >= last else {
+                    throw ClientError.unreadable
+                }
+            }
+            title = "Changed time for schedule #\(actual.id)"
         case .change(let expected, let change):
             guard expected.sameDefinition(as: actual, includingEnabled: false) else { throw ClientError.unreadable }
+            if let revision = expected.observedRevision {
+                guard let after = actual.observedRevision else { throw ClientError.unreadable }
+                if change == .remove {
+                    guard after == revision else { throw ClientError.unreadable }
+                } else if actual.enabled != expected.enabled {
+                    guard after != revision else { throw ClientError.unreadable }
+                }
+            }
             switch change {
             case .pause: guard !actual.enabled else { throw ClientError.unreadable }
             case .resume: guard actual.enabled else { throw ClientError.unreadable }

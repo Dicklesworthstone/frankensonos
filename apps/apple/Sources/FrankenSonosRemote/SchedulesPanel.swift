@@ -5,6 +5,8 @@ import FrankenSonosKit
 @MainActor struct SchedulesPanel: View {
     @ObservedObject var bridge: RemoteBridge
     @State private var suggestedDate = Date().addingTimeInterval(3_600)
+    @State private var timeEdit: ScheduleTimeEdit?
+    @State private var timeEditProblem: String?
     private var model: RemoteModel { bridge.model }
     private var rooms: [RoomID] {
         Array(Set(model.house?.snapshot?.zones.flatMap { Array($0.rooms) } ?? []))
@@ -55,6 +57,25 @@ import FrankenSonosKit
                         }.disabled(!model.canManageSchedules)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
+            if let edit = timeEdit {
+                ScheduleTimeEditor(
+                    form: Binding(get: { timeEdit ?? edit }, set: { value in
+                        guard model.canManageSchedules, timeEdit?.original == edit.original else { return }
+                        timeEdit = value; timeEditProblem = nil
+                    }),
+                    enabled: model.canManageSchedules,
+                    problem: timeEditProblem,
+                    review: {
+                        do {
+                            guard model.canManageSchedules, let current = timeEdit else { return }
+                            let command = try current.command()
+                            timeEditProblem = nil
+                            model.prepareSchedule(command)
+                        } catch { timeEditProblem = error.localizedDescription }
+                    },
+                    cancel: { timeEdit = nil; timeEditProblem = nil }
+                )
             }
             GroupBox("Create a schedule") {
                 VStack(alignment: .leading, spacing: 14) {
@@ -187,6 +208,10 @@ import FrankenSonosKit
 
     private func scheduleMenu(_ schedule: SavedSchedule) -> some View {
         Menu {
+            Button("Change schedule time", systemImage: "calendar.badge.clock") {
+                do { timeEdit = try ScheduleTimeEdit(schedule); timeEditProblem = nil }
+                catch { timeEditProblem = error.localizedDescription }
+            }.disabled(!schedule.canReschedule)
             Button("Remove schedule", systemImage: "trash", role: .destructive) {
                 model.prepareSchedule(.change(schedule, .remove))
             }
@@ -221,6 +246,11 @@ import FrankenSonosKit
                         }
                         Text("The daemon assigns your caller identity as creator. Each run uses that creator’s permissions and the house’s current policy.")
                     }
+                    if case .reschedule = review.command {
+                        Text("The routine keeps its exact action, room or alias, creator and paused state. The daemon validates the saved action and its permissions again.")
+                        Text("The observed revision must still match, including any occurrence processed since review. Changed one-time schedules need a future time; missed runs are not made up.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("Pausing prevents future runs; resuming skips missed runs. Removing the definition does not stop a run already executing. No music is started by this confirmation itself.")
                         .font(.callout).foregroundStyle(.secondary)
                     Divider()
@@ -240,6 +270,69 @@ import FrankenSonosKit
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled()
+    }
+}
+
+@MainActor struct ScheduleTimeEditor: View {
+    @Binding var form: ScheduleTimeEdit
+    let enabled: Bool
+    let problem: String?
+    let review: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        GroupBox("Change schedule #\(form.original.id) time") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Current: \(form.original.when)").font(.headline)
+                Text(form.original.summary).textSelection(.enabled)
+                if let direction = form.original.djSummary { Text(direction).textSelection(.enabled) }
+                if let announcement = form.original.announcement { Text(announcement.summary).textSelection(.enabled) }
+                Text(form.original.targetLabel).textSelection(.enabled)
+                Text("Keeps \(form.original.stateLabel.lowercased()) • Runs as \(form.original.creator)")
+                    .font(.caption).textSelection(.enabled)
+                Picker("When", selection: $form.frequency) {
+                    Text("Weekly / recurring").tag(ScheduleForm.Frequency.weekly)
+                    Text("Once, at an explicit time").tag(ScheduleForm.Frequency.once)
+                }.pickerStyle(.menu)
+                if form.frequency == .weekly {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 66), spacing: 8)], spacing: 8) {
+                        ForEach(ScheduleDay.allCases, id: \.self) { day in
+                            Toggle(day.rawValue.capitalized, isOn: Binding(
+                                get: { form.days.contains(day) },
+                                set: { value in
+                                    if value { form.days.insert(day) } else { form.days.remove(day) }
+                                }
+                            )).toggleStyle(.button).frame(minHeight: 44)
+                        }
+                    }
+                    TextField("HH:MM", text: $form.time).textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("New schedule time at the house, HH:MM")
+                        #if os(iOS)
+                        .keyboardType(.numbersAndPunctuation)
+                        #endif
+                    Text("Use 24-hour time in the house’s time zone. The daemon handles daylight-saving changes.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    TextField("2028-03-12T07:30:00-04:00", text: $form.once)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("New one-time date with seconds and UTC offset")
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        #endif
+                    Text("Include seconds and an explicit UTC offset. A changed one-time schedule must be in the future.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text("The complete saved action stays unchanged, including room sets, DJ direction and announcement options. No music plays when you save.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+                HStack {
+                    Button("Review time change", action: review)
+                        .buttonStyle(.borderedProminent).foregroundStyle(RemoteStyle.accentInk)
+                    Button("Close editor", action: cancel).buttonStyle(.bordered)
+                }
+            }.padding(6).disabled(!enabled)
+        }
     }
 }
 #endif
