@@ -48,7 +48,7 @@ public struct RecordedPlay: Codable, Equatable, Sendable {
         guard value == value.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
         let parts = value.split(separator: ":", omittingEmptySubsequences: false)
-        if parts.count == 3, parts[0] == "spotify", ["track", "album", "playlist"].contains(parts[1]),
+        if parts.count == 3, parts[0] == "spotify", ["track", "album", "playlist", "artist", "show", "episode"].contains(parts[1]),
            parts[2].utf8.count == 22,
            parts[2].utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }) {
             return value

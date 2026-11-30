@@ -1,80 +1,111 @@
-# Activity and listening history in the native Mac remote
+# Activity and listening history in the native Apple remote
 
-Choose **Activity & History** in the connected remote's toolbar. It works without
-a selected speaker. The action log and listening history are separate reads of
-the existing daemon store endpoints, not a second logger, a subscription to all
-speaker traffic, or a complete listening archive. The panel starts no playback,
-changes no policy and never treats a log entry as an acknowledgement of an
-uncertain command.
+Choose **Activity & History** in the connected iPhone, iPad or Mac remote.
+The panel reads the daemon's action log and retained listening archive without
+requiring a selected speaker. Browsing changes no playback or policy and never
+treats a history record as acknowledgement of an uncertain command.
 
-## Inspect recorded activity
+## Inspect recorded actions
 
 The action log preserves the daemon's exact Int64 identity, timestamp, client,
-surface, intent, policy decision, result, and optional undo reference. The
-before-state indicator describes what was recorded; it is not a promise that a
-particular row is currently eligible for undo. This panel has no Undo button:
-the current daemon undo operation chooses its newest eligible action, not an
-arbitrary selected record.
+surface, intent, policy decision, result, and optional undo reference. Its
+before-state indicator describes what was recorded; it does not promise that
+a particular row remains eligible for undo. **Review available undo** uses the
+daemon's current newest eligible action, independently of log filters.
 
-Listening history shows the recorded source, timestamp and any known title,
-artist and coordinator-room label. The API has no stable play-record or household
-ID. Repeated identical records remain separate entries, and missing metadata is
-not invented. Historical room labels may be absent or ambiguous across households;
-they are not playback destinations. A record does not prove a complete listen.
+Action-log filters take an exact client and an optional starting time, with
+25, 50, 100 or 200 recent rows. The start-time editor and displayed timestamps
+use the device's local time zone; requests carry Unix seconds. The action-log
+search field filters only those loaded rows.
 
-Filters are applied explicitly: exact client and optional starting time for the
-action log, a household-qualified group for history, and a maximum of 25, 50, 100
-or 200 rows per feed. These are the newest matching records, not paginated full
-archives. The start-time editor and displayed timestamps use this Mac's local
-time zone; the API receives Unix seconds. Search affects only the loaded records
-and does not send requests. Literal plus signs, ampersands, Unicode and other
-query data remain data through the daemon's form-style decoder.
+## Search the retained listening archive
 
-Both feeds run independently with at most two reads in flight. Each shows its
-own last-successful-read time and error. A failed refresh retains its old rows
-as explicitly stale; a failed first read never masquerades as an empty successful
-history. Changing server filters clears the old query's rows and fences delayed
-responses. Closing or backgrounding cancels outstanding reads; rapid reopening
-waits for cancelled I/O to drain. Refresh bursts coalesce to one following batch.
-There is no idle polling or automatic retry loop.
+Listening history uses the existing `GET /history/page` endpoint. Search by
+title, artist or source URI across the daemon's retained records, including
+matches older than the most recent 500 plays. Search is a literal,
+case-insensitive substring match: percent signs and underscores are ordinary
+text. Surrounding whitespace is removed, a blank query searches all retained
+plays, and the trimmed text may contain at most 200 Unicode scalar values and
+no control characters.
+
+Choose **Search listening history** or submit the field. Select 20, 50, 100 or
+500 plays per page. **Older plays** makes one request using the returned string
+cursor and the same query and group; **Back to newest matches** starts again
+without a cursor. There is no archive prefetch, idle polling or automatic retry.
+A page replaces the displayed page, bounding memory even for a long archive.
+
+**Recorded under current group** resolves a household-qualified room to its
+current coordinator. It does not reconstruct historical group membership.
+**All recorded groups** includes offline players and former groups, and works
+without current speakers. A selected group that disappears stays selected and
+visible; it is never silently replaced by an unscoped request. Changes to its
+current grouping retire old continuation and replay authority until another
+explicit search.
+
+Each row retains source URI, timestamp and any available title, artist and
+coordinator-room label. Missing metadata remains missing. The endpoint exposes
+a recording-position cursor, not a persistent ID on each row; identical
+records therefore remain separate occurrences with distinct observation tokens.
+Full-width cursor strings remain exact, including values above JavaScript's
+safe integer range. A record establishes an observed play, not a full listen.
+
+Editing search text retires the old results immediately without a request.
+Previous rows stay visible under their original displayed query, group and page
+number while a new search is pending or fails. They cannot initiate replay.
+A failed continuation retains the earlier page and offers **Retry failed page**,
+which repeats only that exact read and cursor. A failed or unsupported archive
+endpoint never falls back to searching the recent `/history` window.
+
+## Lifecycle and concurrent reads
+
+The action log and listening history have independent success times and errors.
+At most two reads run in flight: the initial or refreshed action read and one
+history page. Explicit history searches and page navigation do not reread the
+action log. A failed action read leaves successfully loaded history available.
+
+**Refresh activity and history** rereads the action log and the newest page of
+the current history draft. Closing or backgrounding invalidates selection and
+cancels reads; reopening waits for cancelled I/O to drain before another batch.
+Refresh bursts coalesce to one following batch. Delayed replies from obsolete
+drafts, groups or sessions cannot publish under a newer request.
 
 ## Review a recorded source for playback
 
-Select a portable source in Listening history, explicitly choose a current group
-and household, then choose **Play now**, **Queue next**, or **Append to queue**.
-**Review in remote** closes Activity, selects that chosen group, and opens the
-existing native command review. Nothing is sent until its separate confirmation
-and fresh state checks succeed. Changing the destination's membership or
-coordinator invalidates the handoff rather than selecting a replacement group.
-Closing Activity without this explicit action does not open a command review.
+Select a portable source, explicitly choose a current group and household, then
+choose **Play now**, **Queue next**, or **Append to queue**. **Review in remote**
+closes Activity and opens that destination's ordinary one-use command review.
+Nothing is sent until its separate confirmation and fresh state checks succeed.
+A changed destination invalidates the handoff instead of choosing another group.
 
-The history model offers canonical Spotify track/album/playlist URIs and ordinary
-HTTP(S) sources without embedded credentials or fragments. It does not guess how
-to translate renderer-specific Sonos/Spotify URIs, recover a whole work from one
-movement, or reuse an old queue position. Unsupported sources remain readable.
-History refresh, filter changes, and suspension invalidate old selection tokens.
-The destination always comes from the current house, never the historical label.
+Portable sources include canonical Spotify tracks, albums, playlists, artists,
+shows and episodes, and ordinary HTTP(S) sources without embedded credentials
+or fragments. Artist/show sources retain the existing bounded catalog selection
+and queue review. Raw renderer URIs and old queue positions are never borrowed
+from history to reconstruct playback. Unsupported sources remain inspectable.
 
-Play can replace the chosen group's current source and queue. Queue operations
-use the existing daemon behavior and do not start playback. All three use the
-same RemoteModel and CommandReviewSession path as the existing controls; this
-feature adds no writer, request replay, or new daemon endpoint. A cancelled
-request is not Undo. The daemon remains authoritative for policy and final
-concurrent device changes.
+Play can replace the destination's source and queue. Queue actions use the
+existing daemon behavior without starting playback. History adds no independent
+writer, speaker-command retry or new server endpoint. The daemon remains
+authoritative for policy and concurrent device changes.
 
-## Checks and remaining acceptance
+## Verification
 
-Run `swift test --package-path apps/apple -Xswiftc -warnings-as-errors`.
-Twenty-five new tests cover exact queries, full-width IDs, missing and repeated
-history entries, bounded reads, filter changes, isolated failures, cancelled
-requests, rapid reopen, current-target selection and all three replay actions
-through the existing command actor. The plus-encoding regressions fail against
-the previous encoder and pass with this change.
+Run:
 
-Local Swift 6.2.1/Linux checks use production sources and exact relevant ranges
-of the existing client/command implementation, not the full upstream package.
-A separate real localhost HTTP smoke check exercises the production URLSession
-transport, form decoding, history-to-queue handoff, denial and an unfollowed 307.
-Its server is synthetic. The native Mac workflow is the full package and Apple
-SDK build gate. These checks do not establish interactive Mac behavior, real
-daemon history, physical-Sonos playback, Tailscale access or Rust-workspace health.
+`swift test --package-path apps/apple -Xswiftc -warnings-as-errors`
+
+Existing `ActivityTests.swift` covers action/history isolation, bounded reads,
+filter changes, cancellation, current-target selection and one-use playback
+dispatch. It now supplies page responses to the production Activity model while
+preserving the legacy `/history` client tests.
+
+`ListeningHistoryTests.swift` adds archive request/response contracts, literal
+query encoding, Unicode bounds, full-width cursors, duplicate occurrences,
+explicit continuation, failed-read retry, stale draft and group rejection,
+offline archive access, and the supported portable Spotify source kinds.
+
+These new Swift tests have not been executed in the implementation environment:
+the executor became unavailable before a Swift toolchain could be used.
+The repository's native Apple workflow remains the package and Apple SDK gate.
+Static review is not a Swift build, interactive device test, live daemon test,
+physical-speaker acceptance or Tailscale test.

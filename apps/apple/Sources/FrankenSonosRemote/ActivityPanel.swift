@@ -20,7 +20,6 @@ import FrankenSonosKit
     @State private var tab = 0
     @State private var search = ""
     @State private var clientFilter = ""
-    @State private var historyRoom: RoomID?
     @State private var limit = 50
     @State private var useStart = false
     @State private var start = Date().addingTimeInterval(-86_400)
@@ -34,9 +33,7 @@ import FrankenSonosKit
     private var actions: [LoggedAction] {
         model.actions.filter { matches([$0.client, $0.surface, $0.intent, $0.decision, $0.result, String($0.id)]) }
     }
-    private var history: [ActivityModel.Entry] {
-        model.history.filter { matches([$0.play.title, $0.play.artist, $0.play.room, $0.play.sourceUri].compactMap { $0 }) }
-    }
+    private var history: [ActivityModel.Entry] { model.history }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -53,17 +50,16 @@ import FrankenSonosKit
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("\(bridge.endpoint) • Latest records, not a complete archive. Times are displayed in this device’s time zone.")
+                        Text("\(bridge.endpoint) • Recent actions and the daemon’s retained listening archive. Times use this device’s time zone.")
                             .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        filters
                         if let problem = model.filterProblem { Text(problem).foregroundStyle(.red) }
                         Picker("Records", selection: $tab) {
                             Text("Action log").tag(0)
                             Text("Listening history").tag(1)
                         }.pickerStyle(.segmented)
-                        TextField("Search the loaded records (does not make a request)", text: $search).textFieldStyle(.roundedBorder)
-                            .onChange(of: search) { _, _ in selectedPlay = nil }
                         if tab == 0 {
+                            filters
+                            TextField("Search loaded actions (does not make a request)", text: $search).textFieldStyle(.roundedBorder)
                             undoSection
                             freshness(model.actionsObservedAt, stale: model.actionsStale, problem: model.actionsProblem)
                             Text("Active filter: \(model.query.client ?? "all clients"); \(model.query.since.map { "from unix second " + String($0) } ?? "all recorded times").")
@@ -73,12 +69,19 @@ import FrankenSonosKit
                                 if actions.isEmpty { empty(model.actionsObservedAt, problem: model.actionsProblem) }
                             }
                         } else {
+                            historyControls
                             freshness(model.historyObservedAt, stale: model.historyStale, problem: model.historyProblem)
-                            Text("Active filter: \(model.query.historyRoom?.address ?? "all recorded groups"). Room labels may be absent or ambiguous across households. A recorded play is not proof of a full listen.")
-                                .font(.caption)
+                            if let observed = model.historyRequest {
+                                Text("Displayed page \(model.historyPage): \(observed.query.isEmpty ? "all music" : "“" + observed.query + "”") • \(observed.room?.address ?? "all recorded groups") • up to \(observed.limit) plays.")
+                                    .font(.caption).textSelection(.enabled)
+                            }
                             LazyVStack(alignment: .leading, spacing: 12) {
                                 ForEach(history) { entry in historyRow(entry) }
-                                if history.isEmpty { empty(model.historyObservedAt, problem: model.historyProblem) }
+                                if history.isEmpty {
+                                    Text(model.historyProblem != nil ? "The read failed; this is not evidence of an empty history." :
+                                            model.historyObservedAt == nil ? "Search the retained listening history." : "No recorded plays matched this page.")
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             replayControls.id("activity-replay")
                         }
@@ -105,7 +108,8 @@ import FrankenSonosKit
             UndoReviewSheet(review: review, confirm: { bridge.model.confirmUndo(review.id) }, cancel: { bridge.model.cancelUndo() })
         }
         .onAppear {
-            clientFilter = model.query.client ?? ""; historyRoom = model.query.historyRoom; limit = model.query.limit
+            clientFilter = model.query.client ?? ""; limit = model.query.limit
+            model.observeGroups(zones)
             useStart = model.query.since != nil
             if let since = model.query.since { start = Date(timeIntervalSince1970: Double(since)) }
             if bridge.model.active { model.resume() }
@@ -115,6 +119,8 @@ import FrankenSonosKit
             if value != nil && bridge.model.undoResult?.action != nil { model.refresh() }
         }
         .onChange(of: zones) { _, current in
+            model.observeGroups(current)
+            if model.historyStale { selectedPlay = nil }
             if let chosen = target, !current.contains(where: { $0.sameGroup(as: chosen) }) {
                 target = nil; selectionProblem = "The destination group changed. Choose it again."
             }
@@ -172,7 +178,7 @@ import FrankenSonosKit
     }
 
     private var filters: some View {
-        DisclosureGroup("Read filters (apply explicitly)") {
+        DisclosureGroup("Action-log filters (apply explicitly)") {
             VStack(alignment: .leading, spacing: 10) {
                 TextField("Exact action-log client; blank means all", text: $clientFilter).textFieldStyle(.roundedBorder)
                 VStack(alignment: .leading, spacing: 8) {
@@ -180,27 +186,75 @@ import FrankenSonosKit
                     DatePicker("This device’s local time", selection: $start, displayedComponents: [.date, .hourAndMinute])
                         .disabled(!useStart)
                 }
-                Picker("Listening-history group", selection: $historyRoom) {
-                    Text("All recorded groups").tag(Optional<RoomID>.none)
-                    ForEach(zones) { zone in Text("\(zone.title) [\(zone.household)]").tag(Optional(zone.id)) }
-                    if let historyRoom, !zones.contains(where: { $0.id == historyRoom }) {
-                        Text("\(historyRoom.address) (not currently listed)").tag(Optional(historyRoom))
-                    }
-                }
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("Maximum rows per feed", selection: $limit) {
+                    Picker("Maximum recent actions", selection: $limit) {
                         ForEach([25, 50, 100, 200], id: \.self) { Text(String($0)).tag($0) }
                     }
                     Button("Apply filters") {
                         let since = useStart ? Int64(exactly: start.timeIntervalSince1970.rounded(.down)) : nil
                         guard !useStart || since != nil else { selectionProblem = "Choose a valid start time."; return }
                         let client = clientFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-                        model.apply(ActivityQuery(client: client.isEmpty ? nil : client, since: since, historyRoom: historyRoom, limit: limit))
+                        model.apply(ActivityQuery(client: client.isEmpty ? nil : client, since: since, historyRoom: model.query.historyRoom, limit: limit))
                         selectedPlay = nil; selectionProblem = nil
                     }.disabled(!model.active)
                 }
             }.padding(.top, 8)
         }
+    }
+
+    private var historyControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Search retained titles, artists or source URIs", text: Binding(
+                get: { model.historySearch },
+                set: { model.editHistorySearch($0); selectedPlay = nil; selectionProblem = nil }
+            )).textFieldStyle(.roundedBorder)
+                .onSubmit { searchHistory() }
+            HStack {
+                Button("Search listening history", action: searchHistory)
+                    .buttonStyle(.borderedProminent).foregroundStyle(RemoteStyle.accentInk)
+                    .disabled(!model.canSearchHistory)
+                Picker("Plays per page", selection: Binding(
+                    get: { model.historyLimit },
+                    set: { selectedPlay = nil; selectionProblem = nil; model.selectHistoryLimit($0) }
+                )) {
+                    ForEach([20, 50, 100, 500], id: \.self) { Text(String($0)).tag($0) }
+                }.disabled(!model.active)
+            }
+            Picker("Recorded under current group", selection: Binding<RoomID?>(
+                get: { model.query.historyRoom },
+                set: { selectedPlay = nil; selectionProblem = nil; model.selectHistoryRoom($0) }
+            )) {
+                Text("All recorded groups").tag(Optional<RoomID>.none)
+                ForEach(zones) { zone in Text("\(zone.title) [\(zone.household)]").tag(Optional(zone.id)) }
+                if let room = model.query.historyRoom, !zones.contains(where: { $0.id == room }) {
+                    Text("\(room.address) (not currently listed)").tag(Optional(room))
+                }
+            }.disabled(!model.active)
+            Text("Search matches a literal title, artist or source URI across retained plays. A group filter uses its current coordinator; All recorded groups includes offline players and earlier groups. A recorded play is not proof of a full listen.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Older plays") {
+                    selectedPlay = nil; selectionProblem = nil; model.olderHistory()
+                }.disabled(!model.canReadOlderHistory)
+                Button("Back to newest matches", action: searchHistory)
+                    .disabled(!model.canReadNewestHistory)
+                if model.canRetryHistory {
+                    Button("Retry failed page") {
+                        selectedPlay = nil; selectionProblem = nil; model.retryHistory()
+                    }
+                }
+            }.buttonStyle(.bordered)
+            if !model.historyStale && model.historyObservedAt != nil && model.historyNextBefore == nil {
+                Text("End of the currently retained matches.").font(.caption).foregroundStyle(.secondary)
+            }
+            if model.historySearch.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 200 {
+                Text("Use at most 200 characters for a history search.").font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func searchHistory() {
+        selectedPlay = nil; selectionProblem = nil; model.searchHistory()
     }
 
     private func actionRow(_ row: LoggedAction) -> some View {

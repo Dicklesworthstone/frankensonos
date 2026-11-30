@@ -1082,6 +1082,16 @@ Browser draft changes retire stale results and replay selection, while failed
 reads preserve the draft and visibly identify the previous observation.
 See [Listening history](docs/LISTENING_HISTORY.md).
 
+The native Apple Activity panel now searches that same retained archive, with
+explicit older/newest navigation and exact failed-page read retry. Decimal
+cursor strings remain exact, repeated listens remain distinct, and query or
+group changes retire stale continuation and playback selection. Previous pages
+keep their original filter labels after a failed search. Unscoped history works
+without online speakers; replay still requires an explicitly chosen current
+group and the existing one-use command review. The new Swift regressions await
+execution because the implementation executor became unavailable. See
+[Apple activity and history](docs/APPLE_ACTIVITY.md).
+
 Native playback reads distinguish explicitly empty source URIs from omitted
 `CurrentURI` or `TrackURI` arguments. Missing identity or malformed supplied
 track counters fail the observation instead of becoming an empty source or

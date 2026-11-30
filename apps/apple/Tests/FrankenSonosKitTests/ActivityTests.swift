@@ -49,6 +49,11 @@ private actor ActivityTransport: DaemonTransport {
         case "/history":
             if historyFailure { throw URLError(.cannotConnectToHost) }
             reply = try historyOverride.map { HTTPReply(data: $0, status: 200) } ?? activityWire([activityPlay(), activityPlay()])
+        case "/history/page":
+            if historyFailure { throw URLError(.cannotConnectToHost) }
+            let rows = try historyOverride.map { try JSONSerialization.jsonObject(with: $0) }
+                ?? [activityPlay(), activityPlay()]
+            reply = try activityWire(["items": rows, "next_before": NSNull()])
         case "/zones":
             let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
             reply = HTTPReply(data: try encoder.encode([activityZone()]), status: 200)
@@ -204,7 +209,7 @@ private func activityWaitForGate(_ transport: ActivityTransport) async throws {
 }
 @Test @MainActor func activityChangedQueryFencesLateOldResultsAndBoundsConcurrency() async throws {
     let transport = ActivityTransport(), model = try ActivityModel(client: activityClient(transport)); defer { model.stop() }
-    await transport.hold("/history"); model.resume()
+    await transport.hold("/history/page"); model.resume()
     try await activityWaitForGate(transport)
     try await activityEventually { model.actionsObservedAt != nil }
     #expect(model.actions.count == 1) // Slow history does not hold the actions hostage.
@@ -218,7 +223,7 @@ private func activityWaitForGate(_ transport: ActivityTransport) async throws {
 }
 @Test @MainActor func activitySuspendAndImmediateReopenDrainOldReads() async throws {
     let transport = ActivityTransport(), model = try ActivityModel(client: activityClient(transport)); defer { model.stop() }
-    await transport.hold("/history"); model.resume(); try await activityWaitForGate(transport)
+    await transport.hold("/history/page"); model.resume(); try await activityWaitForGate(transport)
     model.suspend(); model.resume(); await transport.bump()
     #expect(model.loading)
     await transport.release()
@@ -228,7 +233,7 @@ private func activityWaitForGate(_ transport: ActivityTransport) async throws {
 }
 @Test @MainActor func activityRefreshBurstsCoalesceToOneFollowingBatch() async throws {
     let transport = ActivityTransport(), model = try ActivityModel(client: activityClient(transport)); defer { model.stop() }
-    await transport.hold("/history"); model.resume(); try await activityWaitForGate(transport)
+    await transport.hold("/history/page"); model.resume(); try await activityWaitForGate(transport)
     for _ in 0..<100 { model.refresh() }
     await transport.release(); try await activityEventually { !model.loading }
     #expect(await transport.requests.count == 4)

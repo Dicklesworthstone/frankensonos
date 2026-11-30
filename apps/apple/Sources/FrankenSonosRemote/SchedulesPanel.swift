@@ -90,6 +90,12 @@ import FrankenSonosKit
                 }.padding(6)
             }
         }
+        .onChange(of: model.scheduleResult?.id) { _, _ in
+            guard let result = model.scheduleResult, result.kind == .confirmed,
+                  case .reschedule(let original, _) = result.command,
+                  timeEdit?.original == original else { return }
+            timeEdit = nil; timeEditProblem = nil
+        }
     }
 
     private var timeFields: some View {
