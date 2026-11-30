@@ -8,6 +8,21 @@ and keep the rooms' current playback.
 The existing synchronous announcement commands and `POST /announce` still
 wait for the final restoration report.
 
+## Synchronous completion
+
+Without `--background`, the CLI prints the final household receipt and exits
+unsuccessfully if delivery or restoration is incomplete. `--json` keeps that
+complete receipt on stdout, with the failure diagnostic on stderr. MCP
+`announce` reports `isError: true` for the same outcomes while preserving its
+structured household results.
+
+Completion requires a nonempty receipt, `clean: true`, and every household
+finishing without an error or a `not_restored` entry. Cancelled, timed-out,
+never-started and contradictory reports cannot claim completed delivery.
+Inspect the receipt and current room state before another action; these clients
+never automatically replay an incomplete or uncertain announcement. Background
+admission and job inspection keep their separate accepted-job semantics below.
+
 ## CLI
 
 Run `fsonos serve`, then start an announcement with `--background`:

@@ -362,7 +362,7 @@ pub struct AnnouncedDto {
     /// Each room's level, after the policy's cap.
     pub levels: Vec<LevelDto>,
     /// `finished`, `deadline` (stopped at its length plus a grace),
-    /// `never_started` (the players could not fetch it), or `failed`.
+    /// `never_started` (the players could not fetch it), `cancelled`, or `failed`.
     pub outcome: String,
     /// Why it failed, for `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -930,6 +930,19 @@ fn clip_failure(e: &ClipError) -> Failure {
 }
 
 impl AnnounceDto {
+    /// Every selected household finished playback and restored its prior state.
+    /// Empty or contradictory receipts cannot confirm a completed announcement.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.clean
+            && !self.households.is_empty()
+            && self.households.iter().all(|household| {
+                household.outcome == "finished"
+                    && household.error.is_none()
+                    && household.not_restored.is_empty()
+            })
+    }
+
     fn from_report(households: &[HouseholdState], report: &AnnounceReport) -> Self {
         let name = |id: &PlayerId| {
             households

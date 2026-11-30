@@ -6,7 +6,7 @@ use fsonos_api::surface::announce::{
     AbandonAnnouncementRecoveryRequest, AnnounceDto, AnnounceRequest, AnnouncementJobDto,
 };
 
-use super::{Backend, respond, with_backend_off_thread};
+use super::{Backend, from_daemon, respond, with_backend_off_thread};
 
 impl Backend {
     pub fn announce_start(&self, req: &AnnounceRequest) -> McpResult<FinalCallToolResult> {
@@ -103,23 +103,36 @@ impl Backend {
     /// The `announce` tool: on the daemon when one runs (its media listener
     /// serves the clip to the players), else here.
     pub fn announce(&self, req: &AnnounceRequest) -> McpResult<FinalCallToolResult> {
-        let body = serde_json::to_value(req).ok();
-        if let Some(answer) =
-            self.on_daemon("POST", "/announce", body.as_ref(), |a: &AnnounceDto| {
-                a.done.clone()
-            })
-        {
-            return answer;
-        }
-        respond(|| {
-            let announced = self.surface.announce(&self.client, req)?;
-            Ok((announced.done.clone(), announced))
-        })
+        let body = serde_json::to_value(req).map_err(|error| {
+            crate::tool_error(&fsonos_api::Failure::new(
+                fsonos_api::ErrorCode::Internal,
+                error.to_string(),
+            ))
+        })?;
+        let mut clean = false;
+        let mut result = respond(|| {
+            let announced = match self
+                .daemon
+                .as_ref()
+                .and_then(|daemon| daemon.call("POST", "/announce", Some(&body)))
+            {
+                Some(answer) => from_daemon::<AnnounceDto>(answer, "POST", "/announce")?,
+                None => self.surface.announce(&self.client, req)?,
+            };
+            clean = announced.complete();
+            let mut text = announced.done.clone();
+            if !clean {
+                text.push_str("\nAnnouncement delivery or restoration was incomplete. Inspect the household receipts and current room state before another action; do not replay the announcement automatically.");
+            }
+            Ok((text, announced))
+        })?;
+        result.is_error = !clean;
+        Ok(result)
     }
 }
 
 #[tool(
-    description = "Requires the daemon's media listener (fsonos serve). Give exactly one of `text` (local offline speech backend, at most 1000 characters; optional `voice`), `chime` (bell, beep, rise), or `wav_base64` (16-bit PCM WAV bytes as standard padded base64, at most 16 MiB decoded and five minutes; never a file path). Play it in `rooms` (names, aliases or 'all'; every room when omitted), then restore grouping, source, position, volumes and mute. `volume` 0-100, default 35, capped per room by the house policy. Waits until the clip has played and the music is back. Not undoable: there is nothing left to undo."
+    description = "Requires the daemon's media listener (fsonos serve). Give exactly one of `text` (local offline speech backend, at most 1000 characters; optional `voice`), `chime` (bell, beep, rise), or `wav_base64` (16-bit PCM WAV bytes as standard padded base64, at most 16 MiB decoded and five minutes; never a file path). Play it in `rooms` (names, aliases or 'all'; every room when omitted), then restore grouping, source, position, volumes and mute. `volume` 0-100, default 35, capped per room by the house policy. Waits through playback and restoration. Incomplete delivery or restoration returns isError=true while preserving every household's outcome, error and not_restored receipt. Inspect those receipts and current room state before another action; never automatically replay an incomplete or uncertain announcement. Not undoable through action history."
 )]
 async fn announce(
     ctx: &McpContext,

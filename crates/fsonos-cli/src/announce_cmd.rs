@@ -161,7 +161,7 @@ pub fn run_and_emit(
         return through(&daemon, global.json, req, true);
     }
     let announced = run(global, req)?;
-    crate::emit(global.json, &announced, text)
+    emit_result(global.json, &announced)
 }
 
 fn required_daemon(global: &GlobalArgs) -> Result<crate::remote::Daemon, Failure> {
@@ -182,7 +182,24 @@ pub fn through(
         crate::emit(json, &job, AnnouncementJobDto::text)
     } else {
         let announced = daemon.announce(req)?;
-        crate::emit(json, &announced, text)
+        emit_result(json, &announced)
+    }
+}
+
+/// Preserve the complete receipt before reporting an incomplete synchronous action.
+fn emit_result(json: bool, announced: &AnnounceDto) -> anyhow::Result<()> {
+    crate::emit(json, announced, text)?;
+    if announced.complete() {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            ErrorCode::OutcomeUncertain,
+            "announcement delivery or restoration was incomplete",
+        )
+        .with_hint(
+            "Inspect the household receipt and current room state before another action; do not automatically replay the announcement.",
+        )
+        .into())
     }
 }
 
@@ -260,6 +277,53 @@ pub fn text(announced: &AnnounceDto) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn finished_receipt() -> AnnounceDto {
+        serde_json::from_value(serde_json::json!({
+            "done": "announced; everything put back",
+            "clean": true,
+            "households": [{
+                "lead": "Fixture room", "rooms": ["Fixture room"], "levels": [],
+                "outcome": "finished"
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn synchronous_emission_succeeds_only_after_completed_delivery_and_restoration() {
+        for json in [false, true] {
+            let completed = finished_receipt();
+            assert!(emit_result(json, &completed).is_ok());
+
+            let mut unclean = completed.clone();
+            unclean.clean = false;
+            let mut empty = completed.clone();
+            empty.households.clear();
+            let mut unrestored = completed.clone();
+            unrestored.households[0]
+                .not_restored
+                .push("previous queue".into());
+            let mut errored = completed.clone();
+            errored.households[0].error = Some("clip failed".into());
+            let mut cases = vec![unclean, empty, unrestored, errored];
+            for outcome in ["failed", "never_started", "deadline", "cancelled"] {
+                let mut incomplete = completed.clone();
+                incomplete.households[0].outcome = outcome.into();
+                cases.push(incomplete);
+            }
+            for receipt in cases {
+                let before = serde_json::to_value(&receipt).unwrap();
+                let error = emit_result(json, &receipt).unwrap_err();
+                let failure = error.downcast_ref::<Failure>().unwrap();
+                assert_eq!(failure.code, ErrorCode::OutcomeUncertain);
+                assert_eq!(failure.exit_code(), 1);
+                assert!(!failure.retryable());
+                assert!(failure.hint.contains("do not automatically replay"));
+                assert_eq!(serde_json::to_value(&receipt).unwrap(), before);
+            }
+        }
+    }
 
     #[test]
     fn abandoning_recovery_requires_a_deliberate_confirmation_flag() {

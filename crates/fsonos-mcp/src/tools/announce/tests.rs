@@ -50,6 +50,109 @@ fn job() -> Value {
         "can_cancel":true,"progress":[],"result":null,"error":null})
 }
 
+fn synchronous_request() -> AnnounceRequest {
+    AnnounceRequest {
+        chime: Some("bell".into()),
+        rooms: vec!["Fixture one@S1".into(), "Fixture two@S2".into()],
+        volume: Some(20),
+        ..AnnounceRequest::default()
+    }
+}
+
+fn finished_report() -> Value {
+    json!({
+        "done": "announced in both households; everything put back",
+        "clean": true,
+        "households": [
+            {"lead": "Fixture one", "rooms": ["Fixture one"],
+             "levels": [{"room": "Fixture one", "volume": 20}], "outcome": "finished"},
+            {"lead": "Fixture two", "rooms": ["Fixture two"],
+             "levels": [{"room": "Fixture two", "volume": 20}], "outcome": "finished"}
+        ]
+    })
+}
+
+#[test]
+fn synchronous_announcements_preserve_successful_and_failed_household_receipts() {
+    let mut reports = vec![(finished_report(), false)];
+    for outcome in ["failed", "never_started", "deadline", "cancelled"] {
+        let mut report = finished_report();
+        report["clean"] = json!(false);
+        report["households"][1]["outcome"] = json!(outcome);
+        if outcome == "failed" {
+            report["households"][1]["error"] = json!("speaker rejected the clip");
+        }
+        reports.push((report, true));
+    }
+    let mut unrestored = finished_report();
+    unrestored["clean"] = json!(false);
+    unrestored["households"][1]["not_restored"] =
+        json!(["Fixture two volume: changed by listener"]);
+    reports.push((unrestored, true));
+    for (report, incomplete) in reports {
+        let reply = Arc::new(Reply {
+            calls: Mutex::default(),
+            answer: Ok(report.clone()),
+        });
+        let request = synchronous_request();
+        let result = backend(&reply).announce(&request).unwrap();
+        assert_eq!(result.is_error, incomplete);
+        assert_eq!(result.structured_content, Some(report));
+        let content = serde_json::to_string(&result.content).unwrap();
+        assert_eq!(content.contains("do not replay"), incomplete);
+        assert_eq!(
+            *reply.calls.lock().unwrap(),
+            [json!(["POST", "/announce", request])]
+        );
+    }
+}
+
+#[test]
+fn contradictory_or_empty_announcement_reports_cannot_claim_completed_delivery() {
+    let mut failed = finished_report();
+    failed["households"][1]["outcome"] = json!("failed");
+    let mut error = finished_report();
+    error["households"][1]["error"] = json!("clip error");
+    let mut unrestored = finished_report();
+    unrestored["households"][1]["not_restored"] = json!(["previous queue not restored"]);
+    let mut empty = finished_report();
+    empty["households"] = json!([]);
+    let mut unclean = finished_report();
+    unclean["clean"] = json!(false);
+    for report in [failed, error, unrestored, empty, unclean] {
+        let reply = Arc::new(Reply {
+            calls: Mutex::default(),
+            answer: Ok(report.clone()),
+        });
+        let result = backend(&reply).announce(&synchronous_request()).unwrap();
+        assert!(result.is_error);
+        assert_eq!(result.structured_content, Some(report));
+        assert_eq!(reply.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn failed_or_malformed_synchronous_announcement_replies_never_repeat_delivery() {
+    for answer in [
+        Err(Failure::new(
+            ErrorCode::OutcomeUncertain,
+            "reply lost after playback",
+        )),
+        Err(Failure::new(ErrorCode::PolicyDenied, "not permitted")),
+        Ok(json!({"done": "missing household receipt", "clean": true})),
+    ] {
+        let reply = Arc::new(Reply {
+            calls: Mutex::default(),
+            answer,
+        });
+        assert!(backend(&reply).announce(&synchronous_request()).is_err());
+        assert_eq!(
+            *reply.calls.lock().unwrap(),
+            [json!(["POST", "/announce", synchronous_request()])]
+        );
+    }
+}
+
 #[test]
 fn start_forwards_once_with_original_target_and_returns_the_retained_job() {
     let reply = Arc::new(Reply {
