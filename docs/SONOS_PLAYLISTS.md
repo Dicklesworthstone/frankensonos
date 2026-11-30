@@ -118,9 +118,10 @@ still uses the speaker's current saved contents when that separate action runs.
 In the desktop dashboard, open **Spotify, links & playlists**, choose a saved
 Sonos playlist and select **Read tracks**. Enter a title, artist or album under
 **Find a saved track**. **Find next** opens the matching numbered occurrence
-on its original page. Additional words can match across fields. Use the row’s
-ordinary play, queue or selection controls. A search click reads at most four
-pages. **Continue search** checks the next section of a long playlist. Existing
+at its original position. Additional words can match across fields. Use the row’s
+ordinary play, queue or selection controls. Each click asks the daemon for the next match across up to 500 positions.
+The dashboard opens the matched contents page only if it is outside the current
+page. **Continue search** checks the next section of a long playlist. Existing
 track selections survive the search, and changing the query starts from the
 beginning. If the speaker reports a changed playlist revision, read tracks
 again before choosing an occurrence.

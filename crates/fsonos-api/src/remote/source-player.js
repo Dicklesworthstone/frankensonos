@@ -528,6 +528,7 @@ const SourcePlayerRemote = (() => {
       last = item.position;
       return Object.freeze({ position: item.position, title: item.title, creator: item.creator, album: item.album, uri: item.uri });
     });
+    if (items.length === query.limit && last !== end) bad();
     return Object.freeze({ query: query.query, revision: value.revision, total, offset: query.offset,
       scanned: value.scanned, next: value.next_offset ?? null, items: Object.freeze(items) });
   }
@@ -2392,7 +2393,7 @@ const SourcePlayerRemote = (() => {
     } };
   }
 
-  return { source, prepare, playlists, preparePlaylist, verifyPlaylist, contentsRequest, playlistContents, contentsSummary, renderContents,
+  return { source, prepare, playlists, preparePlaylist, verifyPlaylist, contentsRequest, playlistContents, playlistSearch, contentsSummary, renderContents,
     nativePlaylistTitle, playlistTrackEdit, playlistAppendSelection, appendedPlaylist, cachedPlaylistSelection, addedCachedPlaylist, managedPlaylist, playlistManager, playlistManagerPanel,
     lineInSources, lineInLabel, lineInHelp, prepareLineIn, verifyLineIn,
     preparePlaylistTrack, trackQuery, verifyPlaylistTrack, trackOutcome,

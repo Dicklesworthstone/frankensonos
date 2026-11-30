@@ -268,50 +268,50 @@ const DashboardSource = (() => {
     }
 
     async function findContents() {
-      const start = state.contents, term = state.findText.trim().toLowerCase(), prior = state.contentsFind;
-      const terms = term.split(/\s+/u);
+      const start = state.contents, term = state.findText.trim(), prior = state.contentsFind;
       if (!ready() || state.pending || manager.state.cached || !start || !term || prior?.done
           || targetSet() || state.sourceType !== 'playlist' || start.playlist.id !== state.playlist) return false;
       retire();
       const v = version, abort = new AbortController(), group = state.group;
       const current = () => live() && v === version && !abort.signal.aborted && matching();
-      let offset = prior?.offset ?? 0, after = prior?.after ?? 0, history = [...(prior?.history || [])];
+      const query = { zone: group.target, playlist: start.playlist.id, query: term,
+        offset: prior?.offset ?? 0, limit: 1, expected_revision: start.revision };
       let received = false;
       reading = abort; state.finding = true; state.loading = true; state.message = 'Searching saved tracks…'; publish();
       try {
-        // Speakers may return short pages. Always follow the actual next offset.
-        for (let pages = 0; pages < 4; pages++) {
-          const query = { zone: group.target, playlist: start.playlist.id, offset, limit: 100, expected_revision: start.revision };
+        const value = await targetCall('sourcePlaylistSearch', { query, signal: abort.signal });
+        if (!current()) return false;
+        received = true;
+        const result = P.playlistSearch(value, query, start.playlist, group, start.total);
+        const hit = result.items[0], done = result.next === null;
+        if (!hit) {
+          state.contentsFind = { position: null, offset: result.next, done };
+          state.message = done ? (query.offset ? 'End of playlist. No further matches.' : 'No matching tracks in this playlist.')
+            : 'Searched through track #' + result.next + '. Continue to search the rest of the playlist.';
+          return false;
+        }
+        let page = start;
+        if (!page.items.some(row => row.position === hit.position)) {
+          const request = { zone: group.target, playlist: start.playlist.id, offset: hit.position - 1,
+            limit: Math.min(100, result.total - hit.position + 1), expected_revision: result.revision };
           received = false;
-          const value = await call('/sonos/playlists/contents?' + new URLSearchParams(query), undefined, { signal: abort.signal });
+          const contents = await targetCall('sourcePlaylistContents', { query: request, signal: abort.signal });
           if (!current()) return false;
           received = true;
-          const page = P.playlistContents(value, query, start.playlist, group);
-          if (page.total !== start.total) throw new Error('The saved playlist length changed. Read tracks again.');
-          P.verifyPlaylistBasket(state.contentsBasket, page, group);
-          const hit = page.items.find(row => {
-            if (row.position <= after) return false;
-            const metadata = [row.title, row.creator, row.album].filter(Boolean).join(' ').toLowerCase();
-            return terms.every(word => metadata.includes(word));
-          });
-          if (hit) {
-            state.contents = page; state.contentsHistory = history;
-            const end = hit.position === page.offset + page.items.length;
-            state.contentsFind = { position: hit.position, offset: end ? page.next_offset : offset,
-              history: end ? [...history, offset] : history, after: hit.position, done: hit.position === page.total };
-            state.message = `Track #${hit.position}: ${hit.title || 'Untitled track'}.`;
-            return true;
-          }
-          if (page.next_offset === null) {
-            state.contentsFind = { position: null, done: true };
-            state.message = after ? 'End of playlist. No further matches.' : 'No matching tracks in this playlist.';
-            return false;
-          }
-          history.push(offset); offset = page.next_offset;
+          page = P.playlistContents(contents, request, start.playlist, group);
         }
-        state.contentsFind = { position: null, offset, history, after, done: false };
-        state.message = `Searched through track #${offset}. Continue to search the rest of the playlist.`;
-        return false;
+        const row = page.items.find(item => item.position === hit.position);
+        if (!row || page.total !== result.total || row.title !== hit.title || row.uri !== hit.uri) {
+          throw new Error('The matched saved track changed. Read tracks again.');
+        }
+        P.verifyPlaylistBasket(state.contentsBasket, page, group);
+        if (page !== start) {
+          state.contentsHistory = page.offset > start.offset ? [...state.contentsHistory, start.offset] : [];
+          state.contents = page;
+        }
+        state.contentsFind = { position: hit.position, offset: result.next, done };
+        state.message = 'Track #' + hit.position + ': ' + (hit.title || 'Untitled track') + '.';
+        return true;
       } catch (error) {
         if (current()) {
           if (received || error?.code === 'QUEUE_CHANGED') clearContents();

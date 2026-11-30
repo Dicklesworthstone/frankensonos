@@ -36,7 +36,7 @@ function descendants(node) {
 
 // Keep the native source separate from the reviewed destination groups.
 // Pages contain repeated resources as distinct saved occurrences.
-async function fixture({ household = 'S1', dom = false } = {}) {
+async function fixture({ household = 'S1', dom = false, scanLimit = 500 } = {}) {
   const foreign = household === 'S1' ? 'S2' : 'S1', origin = 'Den@' + household;
   const zones = [
     { household, coordinator_room: 'Den', members: ['Den'], transport_state: 'paused' },
@@ -80,6 +80,23 @@ async function fixture({ household = 'S1', dom = false } = {}) {
     if (parsed.pathname === '/sonos/playlists') {
       assert.equal(query.zone, origin, 'read the catalog from the original source group');
       return copy(catalog);
+    }
+    if (parsed.pathname === '/sonos/playlists/search') {
+      assert.equal(query.zone, origin);
+      assert.equal(query.playlist, 'SQ:7'); assert.equal(query.limit, '1');
+      if (query.expected_revision !== nativeRevision) {
+        throw Object.assign(new Error('The saved playlist changed.'), { code: 'QUEUE_CHANGED' });
+      }
+      const offset = Number(query.offset), terms = query.query.toLowerCase().split(/\s+/);
+      const items = []; let cursor = offset;
+      while (cursor < entries.length && cursor - offset < scanLimit && !items.length) {
+        const row = entries[cursor++];
+        const metadata = [row.title, row.creator, row.album].filter(Boolean).join(' ').toLowerCase();
+        if (terms.every(word => metadata.includes(word))) items.push({ ...row, position: cursor });
+      }
+      return { zone: 'Den', playlist: copy(catalog[0]), query: query.query, revision: nativeRevision,
+        total: entries.length, offset, scanned: cursor - offset, complete: cursor === entries.length,
+        next_offset: cursor < entries.length ? cursor : null, items };
     }
     if (parsed.pathname === '/sonos/playlists/contents') {
       assert.equal(query.zone, origin, 'reread saved occurrences at the source, never the destination');
@@ -396,7 +413,7 @@ for (const household of ['S1', 'S2']) {
     assert.equal(f.source.selectTrack(102), true);
     search.fire('keydown', { key: 'Enter' }); await until(() => !f.source.state.loading);
     assert.equal(f.source.state.contentsFind.position, 204);
-    assert.deepEqual(f.source.state.contentsHistory, [0, 100]);
+    assert.deepEqual(f.source.state.contentsHistory, [0, 101]);
     assert.deepEqual(f.source.state.contentsSelection, [2, 102]);
     assert.ok(f.calls.slice(start).every(c => !c.body && c.url.includes('expected_revision=native%3A1')));
     assert.equal(await f.source.findContents(), false);
@@ -412,26 +429,21 @@ for (const household of ['S1', 'S2']) {
   });
 }
 
-test('search follows short native pages in bounded batches and preserves navigation', async () => {
-  const f = await fixture();
-  f.entries[6].title = 'A rare find';
-  f.read((url, read) => {
-    if (!url.startsWith('/sonos/playlists/contents?')) return read(url);
-    const parsed = new URL(url, 'http://localhost');
-    parsed.searchParams.set('limit', '1');
-    return read(parsed.pathname + parsed.search);
-  });
+test('search continues from a sparse native section and opens only the matching page', async () => {
+  const f = await fixture({ scanLimit: 4 });
+  f.entries[6].title = 'A rare find'; await f.source.loadContents();
   f.source.edit('findText', 'rare');
   const start = f.calls.length;
   assert.equal(await f.source.findContents(), false);
-  assert.equal(f.calls.length - start, 4);
+  assert.equal(f.calls.length - start, 1);
+  assert.ok(f.calls.at(-1).url.startsWith('/sonos/playlists/search?'));
   assert.equal(f.source.state.contentsFind.offset, 4);
   assert.equal(f.source.state.contentsFind.done, false);
   assert.equal(await f.source.findContents(), true);
   assert.equal(f.source.state.contentsFind.position, 7);
-  assert.deepEqual(f.source.state.contentsHistory, [0, 1, 2, 3, 4, 5]);
-  assert.equal(await f.source.loadContents('previous'), true);
-  assert.equal(f.source.state.contents.offset, 5);
+  assert.deepEqual(f.source.state.contentsHistory, []); // The first page already contains this occurrence.
+  assert.equal(f.calls.length - start, 2);
+  assert.equal(f.source.state.contents.offset, 0);
   assert.equal(f.writes().length, 0);
 });
 
@@ -454,5 +466,18 @@ test('a stale playlist and a late cancelled search cannot replace the current pa
   assert.equal(f.source.state.contents, start);
   assert.equal(f.source.state.contentsFind, null);
   assert.equal(f.source.state.findText, 'replacement');
+  assert.equal(f.writes().length, 0);
+});
+
+test('a source page that contradicts the native search cannot open a different occurrence', async () => {
+  const f = await fixture(); f.source.edit('findText', 'track 120');
+  f.read((url, read) => {
+    const response = read(url);
+    if (url.startsWith('/sonos/playlists/contents?')) response.items[0].uri = 'fixture:replacement';
+    return response;
+  });
+  assert.equal(await f.source.findContents(), false);
+  assert.equal(f.source.state.contents, null);
+  assert.match(f.source.state.message, /changed/);
   assert.equal(f.writes().length, 0);
 });
