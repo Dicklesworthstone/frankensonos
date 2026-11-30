@@ -31,7 +31,7 @@ function harness(options = {}) {
     }
     return { done: 'Collective request completed', changed: true, notes: [] };
   }, execute: async (groups, work) => { h.executions++; h.locked = groups; return work(); }, ...options });
-  h.writeCalls = () => h.calls.filter(([name]) => ['setPause', 'setResume', 'setMute', 'setVolume'].includes(name));
+  h.writeCalls = () => h.calls.filter(([name]) => ['setPause', 'setResume', 'setNext', 'setPrevious', 'setMute', 'setVolume'].includes(name));
   h.open = async (action = 'pause', amount = '5') => { h.api.open(); h.api.edit('input', 'downstairs'); h.api.edit('action', action); h.api.edit('amount', amount); };
   h.review = async (action, amount) => { await h.open(action, amount); assert.equal(await h.api.review(), true); return h.api.state.preview; };
   return h;
@@ -74,7 +74,7 @@ test('suggestions reject duplicates and malformed aliases; empty inventory still
 
 for (const [action, amount, route, fields] of [
   ['pause', '5', 'setPause', {}], ['resume', '5', 'setResume', {}], ['mute', '5', 'setMute', { mute: true }],
-  ['unmute', '5', 'setMute', { mute: false }], ['lower', '7', 'setVolume', { group: false, delta: -7 }],
+  ['next', '5', 'setNext', {}], ['previous', '5', 'setPrevious', {}], ['unmute', '5', 'setMute', { mute: false }], ['lower', '7', 'setVolume', { group: false, delta: -7 }],
   ['raise', '3', 'setVolume', { group: false, delta: 3 }], ['volume', '0', 'setVolume', { group: false, volume: 0 }],
 ]) test(`${action} uses exactly one existing set endpoint after review`, async () => {
   const h = harness(), preview = await h.review(action, amount);
@@ -82,7 +82,7 @@ for (const [action, amount, route, fields] of [
   assert.equal(await h.api.confirm(preview), true);
   assert.deepEqual(h.writeCalls(), [[route, { body: { zone: 'downstairs', ...fields } }]]);
   assert.equal(h.locked.length, 2); assert.equal(h.api.state.result.status, 'accepted');
-  assert.equal(h.calls.filter(([name]) => name === 'state').length, action === 'resume' ? 4 : 0);
+  assert.equal(h.calls.filter(([name]) => name === 'state').length, ['resume', 'next', 'previous'].includes(action) ? 4 : 0);
 });
 
 test('invalid amounts and target names never reach the daemon', async () => {
@@ -124,6 +124,33 @@ test('a disappearing or changing source blocks a collective resume but position 
   h.custom = (name, args) => { if (name === 'state') { const s = stateOf(h.value.groups.find(g => `${g.coordinator_room}@${g.household}` === args.params.room)); s.track.position_secs = 90; return s; } };
   assert.equal(await h.api.confirm(p), true);
 });
+
+for (const action of ['next', 'previous']) {
+  test(`${action} rechecks the exact queue occurrence in every group before dispatch`, async () => {
+    const h = harness(), preview = await h.review(action);
+    assert.equal(Sets.transport(action), true);
+    assert.deepEqual(Sets.routes[preview.request.route], ['POST', '/' + action]);
+    assert.equal(preview.sources.length, 2);
+    h.custom = (name, args) => {
+      if (name !== 'state' || args.params.room !== 'Kitchen@S2') return;
+      const value = stateOf(h.value.groups[1]); value.track.queue_position++; return value;
+    };
+    assert.equal(await h.api.confirm(preview), false);
+    assert.equal(h.api.state.result.status, 'not_sent'); assert.equal(h.writeCalls().length, 0);
+  });
+
+  test(`${action} detects an alias changing during the source reads`, async () => {
+    const h = harness(), preview = await h.review(action);
+    let reads = 0;
+    h.custom = name => {
+      if (name === 'resolveRooms' && ++reads === 2) {
+        return { ...sample(), rooms: [k1], groups: [group(den, [den, k1])] };
+      }
+    };
+    assert.equal(await h.api.confirm(preview), false); assert.equal(h.writeCalls().length, 0);
+    assert.match(h.api.state.result.detail, /room set changed/);
+  });
+}
 
 test('resume preflight has at most four group state reads in flight', async () => {
   const h = harness();

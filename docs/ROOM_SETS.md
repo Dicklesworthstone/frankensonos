@@ -7,16 +7,18 @@ or a household-qualified target such as `all@S1`. Reading suggestions does not
 select a target or send a command. Aliases and defaults are configured through
 the existing CLI/local `aliases.toml` workflow; this screen does not edit them.
 
-Choose pause, resume, mute, unmute, a volume increase/decrease, or an absolute
-volume. **Resolve and review** shows the target's current meaning before the
-confirmation button becomes available. Resume also reads the source and
-transport state of each affected group before review and again before sending.
-An unknown or changed source requires another review. Merely advancing within
-the same track does not invalidate it.
+Choose pause, resume, next track, previous track, mute, unmute, a volume
+increase/decrease, or an absolute volume. **Resolve and review** shows the target's current meaning before the
+confirmation button becomes available. Resume, next and previous show each
+group's current track and transport state. Confirmation rechecks the source and
+its queue position in every group. A changed occurrence requires another review.
+Elapsed time can advance while you review. Next and previous also recheck group
+membership after reading the tracks.
 
 ## Room-level and group-level scope
 
-Pause and resume act once per complete group. If an alias names only one
+Pause, resume, next and previous act once per complete group. Each group
+navigates its own music. If an alias names only one
 member of a group, the review explicitly lists the other members that will be
 affected. This command does not group independent rooms together and does not
 replace their queues.

@@ -3,9 +3,11 @@
 const RoomSetsRemote = (() => {
   const routes = { setRooms: ['GET', '/rooms'], resolveRooms: ['GET', '/rooms/resolve'],
     setPause: ['POST', '/pause'], setResume: ['POST', '/resume'],
+    setNext: ['POST', '/next'], setPrevious: ['POST', '/previous'],
     setMute: ['POST', '/mute'], setVolume: ['POST', '/volume'],
     setSleepRead: ['GET', '/sleep'], setSleep: ['POST', '/sleep'], setFadePause: ['POST', '/pause/fade'] };
   const actions = Object.freeze({ pause: 'Pause groups', resume: 'Resume groups',
+    next: 'Next track in each group', previous: 'Previous track in each group',
     mute: 'Mute selected rooms', unmute: 'Unmute selected rooms',
     lower: 'Lower each room', raise: 'Raise each room', volume: 'Set each room’s volume',
     sleep_set: 'Set sleep timers', sleep_extend: 'Extend sleep timers', sleep_cancel: 'Cancel sleep timers',
@@ -27,7 +29,8 @@ const RoomSetsRemote = (() => {
   const roomName = r => `${r.room}@${r.household}`;
   const identity = r => [r.household, r.room, r.player, r.coordinator];
   const order = (a, b) => roomKey(a) < roomKey(b) ? -1 : roomKey(a) > roomKey(b) ? 1 : 0;
-  const transport = action => action === 'pause' || action === 'resume' || bedtime(action);
+  const transportRoutes = Object.freeze({ pause: 'setPause', resume: 'setResume', next: 'setNext', previous: 'setPrevious' });
+  const transport = action => Object.hasOwn(transportRoutes, action) || bedtime(action);
 
   function resolutionOf(value, target) {
     const bad = () => { throw new Error('The resolved room set is incomplete or contradictory. Resolve it again.'); };
@@ -109,7 +112,7 @@ const RoomSetsRemote = (() => {
           if (action === 'sleep_extend') body.extend = true;
         }
       }
-    } else if (action === 'pause' || action === 'resume') route = action === 'pause' ? 'setPause' : 'setResume';
+    } else if (Object.hasOwn(transportRoutes, action)) route = transportRoutes[action];
     else if (action === 'mute' || action === 'unmute') { route = 'setMute'; body.mute = action === 'mute'; }
     else {
       if (typeof amount !== 'string' || !/^\d{1,3}$/.test(amount.trim())) throw new Error('Enter a whole-number volume or step.');
@@ -215,9 +218,9 @@ const RoomSetsRemote = (() => {
         || !Array.isArray(z.members) || !z.members.every(v => text(v))
         || JSON.stringify([z.household, z.coordinator_room, [...z.members].sort()]) !== group.shape
         || !['playing', 'paused', 'stopped'].includes(value.transport_state)
-        || !track || !text(track.uri, 65536)
+        || value.track_error != null || !track || !text(track.uri, 65536) || track.uri === 'NOT_IMPLEMENTED'
         || (track.queue_position != null && (!Number.isInteger(track.queue_position) || track.queue_position < 1 || track.queue_position > 4294967295))) {
-      throw new Error('A group has no confirmed resumable source, or changed while it was read. Review it again.');
+      throw new Error('A group has no confirmed current track or its playback changed. Review it again.');
     }
     return Object.freeze({ group: group.shape, label: `${group.coordinator_room} (${group.household}): ${text(track.title) ? track.title : track.uri} · ${value.transport_state}`,
       signature: JSON.stringify([group.shape, value.transport_state, track.uri, track.queue_position ?? null]) });
@@ -264,7 +267,8 @@ const RoomSetsRemote = (() => {
       const view = await resolve();
       if (!valid()) return null;
       const sources = new Array(view.groups.length);
-      if (action === 'resume' || bedtime(action)) {
+      const readSources = transport(action) && action !== 'pause';
+      if (readSources) {
         let next = 0, failure = null;
         await Promise.all(Array.from({ length: Math.min(4, view.groups.length) }, async () => {
           while (valid() && !failure && next < view.groups.length) {
@@ -281,11 +285,11 @@ const RoomSetsRemote = (() => {
         if (failure) throw failure;
       }
       if (!valid()) return null;
-      if (bedtime(action) && (await resolve()).signature !== view.signature) {
-        throw new Error('The room set changed while its timers and playback were read. Review the current groups again.');
+      if ((bedtime(action) || action === 'next' || action === 'previous') && (await resolve()).signature !== view.signature) {
+        throw new Error('The room set changed while its playback was read. Review the current groups again.');
       }
       if (!valid()) return null;
-      const entries = action === 'resume' || bedtime(action) ? sources : [];
+      const entries = readSources ? sources : [];
       return Object.freeze({ view, sources: Object.freeze(entries),
         signature: JSON.stringify([view.signature, entries.map(s => s.signature)]) });
     }
@@ -325,7 +329,7 @@ const RoomSetsRemote = (() => {
             if (sent || !current(version)) return;
             const fresh = await inspect(preview.view.target, preview.request, undefined, () => current(version));
             if (sent || !fresh || !current(version)) return;
-            if (fresh.signature !== preview.signature) throw new Error('The resolved rooms, group identities, or resumed sources changed. Review the new target before acting.');
+            if (fresh.signature !== preview.signature) throw new Error('The resolved rooms, group identities, or current tracks changed. Review the new target before acting.');
             if (bedtime(preview.request.action) && fresh.sources.some((source, i) => !timersApi().sameTimer(source.timer, preview.sources[i].timer))) {
               throw new Error('A sleep timer or its fade state changed. Read the timers and review this room set again.');
             }
