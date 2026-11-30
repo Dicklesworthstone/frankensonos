@@ -216,24 +216,36 @@ pub fn test_play<T: Transport + ?Sized>(
         control::playback(t, households, &coordinator).ok()
     });
     let state = observed.as_ref().map(|p| p.transport.state);
-    let mut wrong_track = false;
-    if let (Some(uri), Some(playback)) = (test_track, &observed) {
-        wrong_track = !identifies_track(&playback.position.uri, uri);
-        // A missing TrackURI is inconclusive. Leave a replacement source
-        // alone only when the coordinator positively identifies it.
-        if wrong_track
-            && control::require_coordinator(t, target.coordinator.ip, &coordinator).is_ok()
-            && fsonos_proto::control::get_media_info(t, target.coordinator.ip)
-                .is_ok_and(|media| !media.uri.is_empty() && !identifies_track(&media.uri, uri))
-        {
-            let mut details = vec![format!("another source replaced {uri} during test playback")];
-            details.extend(restore_test_levels(t, households, &before.levels));
-            return outcome(
-                Status::Fail,
-                details.join("; "),
-                Some("Inspect the room's current playback before repeating the test."),
-            );
+    let mut observation_error = None;
+    if let Some(uri) = test_track
+        && played.is_ok()
+    {
+        // Position can still report the requested recording after a listener
+        // selects a different source (including another occurrence in a queue).
+        // Read both the source and its actual track before crediting playback.
+        let host = target.coordinator.ip;
+        let media = control::require_coordinator(t, host, &coordinator)
+            .and_then(|()| Ok(fsonos_proto::control::get_media_info(t, host)?));
+        match media {
+            Ok(media) if identifies_track(&media.uri, uri) => {
+                if !observed.as_ref().is_some_and(|p| identifies_track(&p.position.uri, uri)) {
+                    observation_error = Some(format!("the player did not confirm {uri} as its current track"));
+                }
+            }
+            Ok(media) if !matches!(media.uri.as_str(), "" | "NOT_IMPLEMENTED") => {
+                let mut details = vec![format!("another source replaced {uri} during test playback")];
+                details.extend(restore_test_levels(t, households, &before.levels));
+                return outcome(
+                    Status::Fail,
+                    details.join("; "),
+                    Some("Inspect the room's current playback before repeating the test."),
+                );
+            }
+            _ => observation_error = Some(format!("the player did not confirm the source for {uri}")),
         }
+    }
+    if observed.as_ref().is_some_and(|p| p.transport.status == "ERROR_OCCURRED") {
+        observation_error = Some("the renderer reported ERROR_OCCURRED during test playback".into());
     }
     let restored = snapshot::restore(t, households, &before);
     match restored {
@@ -257,10 +269,10 @@ pub fn test_play<T: Transport + ?Sized>(
     } else {
         format!("; {}", trouble.join("; "))
     };
-    if wrong_track {
+    if let Some(why) = observation_error {
         return outcome(
             Status::Fail,
-            format!("the player did not confirm {title:?} as its current track{cleanup}"),
+            format!("{why}{cleanup}"),
             Some("Check the group's current track and Spotify linkage before repeating the test."),
         );
     }
@@ -398,6 +410,7 @@ mod tests {
             lan: SimLan,
             started: Cell<bool>,
             changed: Cell<bool>,
+            queue: Option<String>,
         }
 
         impl Transport for Takeover {
@@ -410,7 +423,21 @@ mod tests {
             ) -> Result<String, ProtoError> {
                 let name = action.trim_matches('"').rsplit('#').next().unwrap();
                 if name == "GetPositionInfo" && self.started.get() && !self.changed.replace(true) {
-                    soap::set_av_transport_uri(&self.lan, host, STREAM, "")?;
+                    if let Some(queue) = &self.queue {
+                        let source = soap::get_media_info(&self.lan, host)?;
+                        let added = soap::enqueue_uri(
+                            &self.lan,
+                            host,
+                            &source.uri,
+                            &source.uri_metadata,
+                            0,
+                            false,
+                        )?;
+                        soap::set_av_transport_uri(&self.lan, host, queue, "")?;
+                        soap::seek_track(&self.lan, host, added.first)?;
+                    } else {
+                        soap::set_av_transport_uri(&self.lan, host, STREAM, "")?;
+                    }
                     soap::play(&self.lan, host)?;
                 }
                 let reply = self.lan.soap_post(host, path, action, body)?;
@@ -421,22 +448,88 @@ mod tests {
             }
         }
 
+        for same_track in [false, true] {
+            let sim = SimHousehold::standard().spawn().unwrap();
+            let host = sim.player("Kitchen").unwrap().ip;
+            let t = Takeover {
+                lan: sim.lan(),
+                started: Cell::new(false),
+                changed: Cell::new(false),
+                queue: same_track.then(|| format!("x-rincon-queue:{}#0", sim.player("Kitchen").unwrap().uuid)),
+            };
+            let mut house = HouseholdState::default();
+            house.apply_topology(&get_zone_group_state(&t.lan, host).unwrap());
+            let volume = soap::get_volume(&t.lan, host).unwrap();
+            let uri = "spotify:track:0123456789ABCDEFGHIJKL";
+            let result = test_play(&t, &[house], "Kitchen", Some(uri), Duration::ZERO, 0);
+            assert!(t.changed.get());
+            assert_eq!(result.status, Status::Fail);
+            assert!(result.summary.contains("another source replaced"));
+            assert_eq!(soap::get_media_info(&t.lan, host).unwrap().uri, t.queue.as_deref().unwrap_or(STREAM));
+            if same_track {
+                assert!(identifies_track(&soap::get_position_info(&t.lan, host).unwrap().uri, uri));
+            }
+            assert_eq!(soap::get_volume(&t.lan, host).unwrap(), volume);
+        }
+    }
+
+    #[test]
+    fn a_renderer_error_during_the_listen_interval_fails_the_probe() {
+        use fsonos_proto::{ProtoError, control as soap, topology::get_zone_group_state};
+        use fsonos_sim::{SimHousehold, SimLan};
+        use std::cell::Cell;
+        use std::net::IpAddr;
+
+        struct DelayedError {
+            lan: SimLan,
+            started: Cell<bool>,
+            read_once: Cell<bool>,
+            injected: Cell<bool>,
+        }
+
+        impl Transport for DelayedError {
+            fn soap_post(
+                &self,
+                host: IpAddr,
+                path: &str,
+                action: &str,
+                body: &str,
+            ) -> Result<String, ProtoError> {
+                let name = action.trim_matches('"').rsplit('#').next().unwrap();
+                let reply = self.lan.soap_post(host, path, action, body)?;
+                if name == "Play" {
+                    self.started.set(true);
+                }
+                if name == "GetTransportInfo"
+                    && self.started.get()
+                    && self.read_once.replace(true)
+                    && !self.injected.replace(true)
+                {
+                    return Ok(reply.replace(
+                        "<CurrentTransportStatus>OK",
+                        "<CurrentTransportStatus>ERROR_OCCURRED",
+                    ));
+                }
+                Ok(reply)
+            }
+        }
+
         let sim = SimHousehold::standard().spawn().unwrap();
         let host = sim.player("Kitchen").unwrap().ip;
-        let t = Takeover {
+        let t = DelayedError {
             lan: sim.lan(),
             started: Cell::new(false),
-            changed: Cell::new(false),
+            read_once: Cell::new(false),
+            injected: Cell::new(false),
         };
         let mut house = HouseholdState::default();
         house.apply_topology(&get_zone_group_state(&t.lan, host).unwrap());
         let volume = soap::get_volume(&t.lan, host).unwrap();
         let uri = "spotify:track:0123456789ABCDEFGHIJKL";
         let result = test_play(&t, &[house], "Kitchen", Some(uri), Duration::ZERO, 0);
-        assert!(t.changed.get());
+        assert!(t.injected.get());
         assert_eq!(result.status, Status::Fail);
-        assert!(result.summary.contains("another source replaced"));
-        assert_eq!(soap::get_media_info(&t.lan, host).unwrap().uri, STREAM);
+        assert!(result.summary.contains("ERROR_OCCURRED"));
         assert_eq!(soap::get_volume(&t.lan, host).unwrap(), volume);
     }
 
