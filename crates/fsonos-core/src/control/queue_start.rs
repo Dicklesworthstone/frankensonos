@@ -13,7 +13,7 @@ use crate::CoreError;
 use crate::topology::read_at;
 use fsonos_proto::content::{BrowseSnapshot, QUEUE, browse_range_snapshot};
 use fsonos_proto::control as soap;
-use fsonos_proto::didl::spotify_uri_from_renderer_uri;
+use fsonos_proto::didl::{spotify_track_id, spotify_uri_from_renderer_uri};
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{PlayMode, PlayerId, TransportState};
 use std::net::IpAddr;
@@ -116,6 +116,13 @@ pub(super) fn load<T: Transport + ?Sized>(
 }
 
 impl super::QueueSkip<'_> {
+    fn matches_target(&self, resource: &str) -> bool {
+        match spotify_track_id(self.target_uri) {
+            Some(track) => spotify_track_id(resource) == Some(track),
+            None => same_track(resource, self.target_uri),
+        }
+    }
+
     fn confirm<T: Transport + ?Sized>(
         &self,
         transport: &T,
@@ -152,9 +159,12 @@ impl super::QueueSkip<'_> {
         };
         if let Some((position, uri)) = expected {
             let current = soap::get_position_info(transport, host)?;
-            if current.track != position
-                || !(current.uri == uri || same_track(&current.uri, uri))
-            {
+            let matches = if stage == Stage::Play {
+                self.matches_target(&current.uri)
+            } else {
+                current.uri == uri || same_track(&current.uri, uri)
+            };
+            if current.track != position || !matches {
                 return Err(ProtoError::Malformed(
                     "the selected queue occurrence changed during skip".into(),
                 ));
@@ -228,7 +238,7 @@ fn start<T: Transport + ?Sized>(
             || item
                 .res
                 .as_ref()
-                .is_none_or(|res| !same_track(&res.uri, skip.target_uri)))
+                .is_none_or(|res| !skip.matches_target(&res.uri)))
     {
         return Err(ProtoError::Malformed("the reviewed DJ queue target changed".into()).into());
     }

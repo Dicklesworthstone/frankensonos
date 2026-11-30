@@ -5,6 +5,7 @@
 use fsonos_core::playback::PlayerPlayback;
 use fsonos_proto::content::{BrowseSnapshot, QUEUE, browse_range_snapshot};
 use fsonos_proto::control as soap;
+use fsonos_proto::didl::spotify_track_id;
 use fsonos_proto::play_mode::get_play_mode;
 use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
@@ -250,27 +251,7 @@ fn intact(work: &QueuedWork) -> Option<u32> {
 }
 
 pub(super) fn same_track(left: &str, right: &str) -> bool {
-    match (track(left), track(right)) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
-}
-
-/// Stored service URIs, bare enqueue URIs and renderer URIs name the same
-/// track. A substring in an unrelated source is never an owned identity.
-fn track(value: &str) -> Option<String> {
-    let value = value
-        .strip_prefix("x-sonos-spotify:")
-        .unwrap_or(value)
-        .split('?')
-        .next()?;
-    let decoded = value.replace("%3a", ":").replace("%3A", ":");
-    let id = decoded.strip_prefix("spotify:track:")?;
-    (!id.is_empty()
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)))
-    .then_some(decoded)
+    spotify_track_id(left).is_some_and(|id| spotify_track_id(right) == Some(id))
 }
 
 fn occurrence<T: Transport + ?Sized>(

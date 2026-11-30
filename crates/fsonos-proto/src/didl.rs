@@ -529,6 +529,29 @@ pub fn spotify_container_didl(
     )
 }
 
+/// Exact track identity shared by a saved Spotify URI, a queue insertion and
+/// the renderer's resource URI. Native queue ownership must not match a track
+/// ID embedded in another service's URL. The ID is case-sensitive.
+#[must_use]
+pub fn spotify_track_id(uri: &str) -> Option<&str> {
+    fn after_colon(value: &str) -> Option<&str> {
+        value
+            .strip_prefix(':')
+            .or_else(|| value.strip_prefix("%3a"))
+            .or_else(|| value.strip_prefix("%3A"))
+    }
+
+    let item = uri.strip_prefix("x-sonos-spotify:").unwrap_or(uri);
+    let item = item.split('?').next()?;
+    let kind = after_colon(item.strip_prefix("spotify")?)?;
+    let id = after_colon(kind.strip_prefix("track")?)?;
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)))
+    .then_some(id)
+}
+
 /// Recover the service-facing `spotify:…` URI from a renderer URI such as
 /// `x-sonos-spotify:spotify%3atrack%3a<id>?sid=…` or
 /// `x-rincon-cpcontainer:1004206cspotify%3aalbum%3a<id>?sid=…` (the inverse
@@ -731,6 +754,28 @@ fn parse_object(node: roxmltree::Node<'_, '_>, kind: DidlKind) -> Result<DidlObj
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_track_identity_accepts_only_exact_spotify_track_resources() {
+        for uri in [
+            "spotify:track:AbC1",
+            "spotify%3atrack%3AAbC1",
+            "x-sonos-spotify:spotify:track:AbC1?sid=9",
+            "x-sonos-spotify:spotify%3atrack%3aAbC1?sid=9&flags=0",
+        ] {
+            assert_eq!(spotify_track_id(uri), Some("AbC1"), "{uri}");
+        }
+        for uri in [
+            "spotify:track:",
+            "spotify:album:AbC1",
+            "spotify:track:AbC1/other",
+            "spotify:track:AbC1%2Fother",
+            "x-rincon-queue:AbC1#0",
+            "https://example.invalid/spotify%3atrack%3aAbC1",
+        ] {
+            assert_eq!(spotify_track_id(uri), None, "{uri}");
+        }
+    }
 
     #[test]
     fn metadata_equivalence_accepts_xml_normalization_without_losing_extensions() {
