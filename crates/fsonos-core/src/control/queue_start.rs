@@ -160,6 +160,13 @@ impl super::QueueSkip<'_> {
                 ));
             }
         }
+        if stage == Stage::Source
+            && soap::get_transport_info(transport, host)?.state != self.transport
+        {
+            return Err(ProtoError::Malformed(
+                "the reviewed playback state changed during skip".into(),
+            ));
+        }
         if soap::get_media_info(transport, host)?.uri
             != format!("x-rincon-queue:{}#0", coordinator.0)
         {
@@ -292,7 +299,17 @@ fn start<T: Transport + ?Sized>(
                 let refused_restart = intent == Start::ContinueAfterExhaustion
                     && stage == Stage::Play
                     && matches!(&error, ProtoError::SoapFault { .. });
-                return Err(if stage == Stage::Source || refused_restart {
+                // A skip may already have reset the selected occurrence in
+                // its first source write. An unconfirmed reply must retire the
+                // feed, while a definite refusal remains a retryable error.
+                let unconfirmed_skip = skip.is_some()
+                    && matches!(
+                        &error,
+                        ProtoError::Network { .. } | ProtoError::Malformed(_)
+                    );
+                return Err(if stage == Stage::Source && unconfirmed_skip {
+                    uncertain_skip_source(error)
+                } else if stage == Stage::Source || refused_restart {
                     error.into()
                 } else {
                     after_selection(error)
@@ -391,6 +408,13 @@ fn after_selection(error: impl std::fmt::Display) -> CoreError {
     CoreError::Uncertain(format!(
         "queue source selection completed but the requested playback state was not confirmed: \
          {error}; completed writes were not replayed; read the current queue before trying again"
+    ))
+}
+
+fn uncertain_skip_source(error: impl std::fmt::Display) -> CoreError {
+    CoreError::Uncertain(format!(
+        "DJ skip source selection was not confirmed: {error}; the write may have completed \
+         and was not repeated; inspect the current source and queue before trying again"
     ))
 }
 

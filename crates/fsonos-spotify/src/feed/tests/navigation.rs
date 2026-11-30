@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod skip;
+
 struct Running {
     rig: Rig,
     pool: WorkPool,

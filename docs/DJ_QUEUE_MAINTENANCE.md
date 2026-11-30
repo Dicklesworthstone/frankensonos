@@ -6,6 +6,41 @@ same `fsonos_core::control::queue_removal` implementation as manual queue edits
 and logged enqueue undo. There is no separate interpretation of a deletion's
 acknowledgement in the automatic feed.
 
+## Explicit skip keeps its original playback context
+
+A whole-work skip retains the active queue, group and player boot identities,
+current occurrence, transport state and queue revision it first reviewed. If it
+needs to finish a partial work or append a successor, every append must start
+from the last proved revision and advance that revision by exactly one. The
+skip does not adopt a newer revision merely because a later queue read contains
+the same tracks. This also applies when player boot information is unavailable.
+An extra queue change, even one that restores identical contents, stops the skip.
+
+After refill, the same whole successor must still occupy its proved position.
+The shared queue-start path checks the original source and occurrence and the
+retained transport state before its first playback write. A listener's pause
+during refill or target lookup therefore cancels the pending skip. A skip that
+was explicitly requested while already paused remains allowed if that reviewed
+state still holds. Source, group, revision and target checks continue between
+source selection, NORMAL mode, track selection and Play.
+
+Each playback stage is dispatched at most once. An ambiguous acknowledgement
+permits read-back of that stage, not a replay. When the result remains uncertain
+after a dispatched playback write, the feed releases automatic ownership so a
+later event cannot restart or refill the uncertain selection as if skip had
+completed. A definite refusal before any playback change retains the existing
+feed for an explicit retry.
+
+These checks are bounded observations, not a lock against other controllers.
+Successful appends before a later mismatch remain on the speaker; skip does not
+clear or rebuild the queue to roll them back. Regression cases cover revision
+changes between appends, replacement queues, unavailable boot identity, pauses
+during refill and target lookup, and lost playback replies on S1 and S2:
+
+```sh
+cargo test --locked -p fsonos-spotify --lib feed::tests::navigation
+```
+
 ## Playback limits survive a restart
 
 The daemon saves the policy identity of whoever starts a DJ feed in the same

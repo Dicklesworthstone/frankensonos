@@ -602,6 +602,9 @@ pub fn skip_queue_in_order<T: Transport + ?Sized>(
 pub struct QueueSkip<'a> {
     pub destination: &'a SourceDestination,
     pub current: &'a fsonos_proto::control::PositionInfo,
+    /// Original transport state, rechecked before source selection so a later
+    /// pause is preserved. Source selection can change the state afterward.
+    pub transport: fsonos_types::TransportState,
     pub update_id: u32,
     pub target: u32,
     pub target_uri: &'a str,

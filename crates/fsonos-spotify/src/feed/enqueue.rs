@@ -188,6 +188,26 @@ pub(super) fn ready<T: Transport + ?Sized>(
     current(transport, host, &queue)
 }
 
+fn check_skip_revision(expected: Option<u32>, observed: u32) -> Result<(), FeedError> {
+    if expected.is_some_and(|revision| revision != observed) {
+        return Err(FeedError::Inactive);
+    }
+    Ok(())
+}
+
+fn advance_skip_revision(expected: &mut Option<u32>, observed: u32) -> Result<(), FeedError> {
+    if let Some(before) = *expected {
+        if before.checked_add(1) != Some(observed) {
+            return Err(uncertain(
+                None,
+                "the queue revision changed beyond the skip's single append",
+            ));
+        }
+        *expected = Some(observed);
+    }
+    Ok(())
+}
+
 struct ReadBack {
     queue: Queue,
     // A definite refusal is retryable only after owner and final head checks.
@@ -243,6 +263,7 @@ pub(super) struct Batch {
     continuity: Option<Continuity>,
     unowned: bool,
     refused: bool,
+    skip_revision: Option<u32>,
 }
 
 impl Batch {
@@ -255,6 +276,7 @@ impl Batch {
             continuity: None,
             unowned: false,
             refused: false,
+            skip_revision: None,
         }
     }
 
@@ -279,6 +301,17 @@ impl Batch {
 
     pub(super) fn continuity(&self) -> Option<Continuity> {
         self.continuity.clone()
+    }
+
+    /// A skip may carry its original occurrence only through single-step
+    /// appends, even when boot metadata cannot establish reusable continuity.
+    pub(super) fn requiring_revision(mut self, revision: u32) -> Self {
+        self.skip_revision = Some(revision);
+        self
+    }
+
+    pub(super) fn skip_revision(&self) -> Option<u32> {
+        self.skip_revision
     }
 
     /// A definite refusal and complete unchanged read-back retain one bounded
@@ -326,6 +359,7 @@ impl Batch {
                 queue
             }
         };
+        check_skip_revision(self.skip_revision, before.revision)?;
         let continuous = unowned
             || continuity
                 .as_ref()
@@ -384,6 +418,7 @@ impl Batch {
             }
             return Err(error);
         }
+        advance_skip_revision(&mut self.skip_revision, read_back.queue.revision)?;
         // A full read-back can confirm the added item after an irregular
         // revision jump, but cannot carry older occurrence ownership through
         // those unobserved mutations (including identical replacements).

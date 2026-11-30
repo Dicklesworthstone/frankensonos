@@ -85,7 +85,7 @@ mod navigation {
 
     use fsonos_proto::Transport;
     use fsonos_proto::content::{QUEUE, browse_range_snapshot};
-    use fsonos_proto::control::{get_media_info, get_position_info};
+    use fsonos_proto::control::{get_media_info, get_position_info, get_transport_info};
     use fsonos_proto::didl::spotify_uri_from_renderer_uri;
     use fsonos_proto::topology::get_zone_group_state;
 
@@ -142,6 +142,7 @@ mod navigation {
     pub(super) struct SkipOrigin {
         pub(super) destination: fsonos_core::control::SourceDestination,
         pub(super) current: fsonos_proto::control::PositionInfo,
+        pub(super) transport: fsonos_types::TransportState,
         pub(super) revision: u32,
     }
 
@@ -233,11 +234,13 @@ mod navigation {
             return Err(FeedError::Inactive);
         }
         reconciled.playing = Some(current.track);
+        let transport = get_transport_info(at.transport, host)?.state;
         destination.confirm(at.transport, host, at.coordinator)?;
         *feed = reconciled;
         Ok(SkipOrigin {
             destination,
             current,
+            transport,
             revision: after.update_id,
         })
     }
@@ -1128,7 +1131,8 @@ impl QueueFeed {
         }
         let origin = navigation::prepare_skip(self, at)?;
         let mut proof = enqueue::Batch::on_queue(at.coordinator)
-            .retaining(self.queue_continuity.clone(), false);
+            .retaining(self.queue_continuity.clone(), false)
+            .requiring_revision(origin.revision);
         let playing = self.playing.unwrap_or(0);
         let waiting = self
             .queued
@@ -1150,22 +1154,21 @@ impl QueueFeed {
         let first = self.queued[next]
             .first()
             .expect("a queued work has a queued movement");
-        let revision = if appending {
-            // Appends establish a new queue revision. Reconcile the completed
-            // work at that revision before carrying its occurrence into Seek.
+        let revision = proof.skip_revision().unwrap_or(origin.revision);
+        if appending {
+            // Reconcile the completed work without adopting any intervening
+            // queue mutation beyond this skip's confirmed single-step adds.
             let mut confirmed = self.clone();
             let after = navigation::prepare_skip(&mut confirmed, at)
                 .inspect_err(|_| self.invalidate_queue())?;
             if origin.destination != after.destination
+                || after.revision != revision
                 || !confirmed.queued.contains(&self.queued[next])
             {
                 self.invalidate_queue();
                 return Err(FeedError::Inactive);
             }
-            after.revision
-        } else {
-            origin.revision
-        };
+        }
         let result = control::skip_queue_in_order(
             at.transport,
             at.households,
@@ -1173,6 +1176,7 @@ impl QueueFeed {
             control::QueueSkip {
                 destination: &origin.destination,
                 current: &origin.current,
+                transport: origin.transport,
                 update_id: revision,
                 target: first,
                 target_uri: &self.queued[next].movements[0].uri,
@@ -1180,6 +1184,9 @@ impl QueueFeed {
         );
         if let Err(error) = result {
             self.invalidate_queue();
+            if matches!(&error, CoreError::Uncertain(_)) {
+                self.release();
+            }
             return Err(error.into());
         }
         self.suspended = false;
