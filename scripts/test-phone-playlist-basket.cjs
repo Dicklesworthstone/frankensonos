@@ -358,3 +358,25 @@ test('phone playlist basket DOM: removing the last retained row restores whole-p
   assert.equal(await h.api.review(), true); assert.equal(h.api.state.pending.item.kind, 'sonos_playlist');
   assert.equal(h.writes().length, 0);
 });
+
+test('phone playlist search opens a matching occurrence and keeps playback feedback in its own status', async () => {
+  const h = await fixture({ dom: true }), all = () => descendants(h.api.node);
+  const label = value => all().find(node => node.getAttribute?.('aria-label') === value);
+  h.custom = (name, { query }) => name === 'sourcePlaylistSearch' ? {
+    query: query.query, zone: 'Den', playlist: h.catalog[0], revision: h.revision,
+    total: h.entries.length, offset: 0, scanned: h.entries.length, complete: true, next_offset: null,
+    items: [{ ...h.entries[204], position: 205 }],
+  } : undefined;
+  const input = label('Find saved tracks by title, artist or album');
+  input.value = 'Last selection'; input.fire('input'); input.fire('keydown', { key: 'Enter' });
+  await until(() => !!label('Show saved track #205'));
+  assert.ok(all().some(node => node.textContent.endsWith('Examined tracks 1–225 of 225.')));
+  label('Show saved track #205').fire('click');
+  await until(() => h.api.state.contents?.items[0]?.position === 205);
+  assert.equal(h.writes().length, 0);
+  assert.equal(h.api.selectTrack(205), true);
+  assert.equal(await h.api.reviewTracks('next'), true);
+  assert.equal(await h.api.confirm(h.api.state.pending), true);
+  assert.deepEqual(h.writes().map(([, args]) => args.body.positions), [[205]]);
+  assert.ok(all().some(node => node.role === 'status' && node.textContent === h.api.state.result.detail));
+});

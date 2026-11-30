@@ -2191,19 +2191,19 @@ const SourcePlayerRemote = (() => {
       if (findText.value !== state.findText) findText.value = state.findText;
       findText.disabled = writing || !!state.pending;
       find.disabled = busy || !!state.pending || !state.findText.trim();
-      const result = state.contentsFind;
-      findMore.hidden = result?.next == null; findMore.disabled = busy || !!state.pending;
-      if (shownMatches !== result) {
-        shownMatches = result; matches.replaceChildren(); matchButtons = [];
-        for (const row of result?.items || []) {
+      const found = state.contentsFind;
+      findMore.hidden = found?.next == null; findMore.disabled = busy || !!state.pending;
+      if (shownMatches !== found) {
+        shownMatches = found; matches.replaceChildren(); matchButtons = [];
+        for (const row of found?.items || []) {
           const show = el('button', { type: 'button', text: 'Show in playlist', 'aria-label': 'Show saved track #' + row.position });
-          show.addEventListener('click', () => { void control.loadContents('match', row, result); });
+          show.addEventListener('click', () => { void control.loadContents('match', row, found); });
           matches.append(el('li', { value: row.position }, el('strong', { text: row.title || 'Untitled track' }),
             el('span', { text: [row.creator, row.album].filter(Boolean).join(' · ') }), show));
           matchButtons.push(show);
         }
-        findStatus.textContent = result ? (result.items.length + ' matches. ' + (result.total ? 'Examined tracks '
-          + (result.offset + 1) + '–' + (result.offset + result.scanned) + ' of ' + result.total + '.' : 'The playlist is empty.')) : '';
+        findStatus.textContent = found ? (found.items.length + ' matches. ' + (found.total ? 'Examined tracks '
+          + (found.offset + 1) + '–' + (found.offset + found.scanned) + ' of ' + found.total + '.' : 'The playlist is empty.')) : '';
       }
       for (const show of matchButtons) show.disabled = busy || !!state.pending;
       contentsHelp.textContent = contentsSummary(state.contents);
