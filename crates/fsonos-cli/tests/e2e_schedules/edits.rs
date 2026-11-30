@@ -151,3 +151,76 @@ fn edits_keep_identity_and_pause_state_survive_restart_and_fire_only_the_new_occ
     assert_persisted_run(&mut s, &clock, t0, &edited);
     s.finish();
 }
+
+fn reviewed_changes(s: &mut Scenario, mode: &str) {
+    let added = cli_schedule(
+        s,
+        mode,
+        "reviewed-add",
+        &["add", "in 1h", "volume", ROOM, "20"],
+    );
+    let edited = edit_volume(s, mode, "reviewed-edit", &added, "in 2h", 17);
+    let id = edited.id.to_string();
+    for action in ["pause", "resume", "rm"] {
+        let stale = s.cli(
+            &format!("reviewed-stale-{action}"),
+            &[
+                mode,
+                "--json",
+                "schedule",
+                action,
+                &id,
+                "--expected-revision",
+                &added.revision,
+            ],
+        );
+        assert!(!stale.ok(), "{stale:?}");
+        assert!(stale.stderr.contains("CONFIG_CHANGED"), "{stale:?}");
+    }
+    let listed = s.cli("reviewed-list", &[mode, "--json", "schedule", "list"]);
+    assert!(listed.ok(), "{listed:?}");
+    let rows: Vec<ScheduleDto> = serde_json::from_str(&listed.stdout).unwrap();
+    assert_eq!(rows, [edited.clone()], "stale changes keep the saved edit");
+
+    let paused = cli_schedule(
+        s,
+        mode,
+        "reviewed-pause",
+        &["pause", &id, "--expected-revision", &edited.revision],
+    );
+    assert!(!paused.enabled);
+    assert_eq!(paused.volume, edited.volume);
+    assert_ne!(paused.revision, edited.revision);
+    let resumed = cli_schedule(
+        s,
+        mode,
+        "reviewed-resume",
+        &["resume", &id, "--expected-revision", &paused.revision],
+    );
+    assert!(resumed.enabled);
+    assert_eq!(resumed.volume, edited.volume);
+    let removed = cli_schedule(
+        s,
+        mode,
+        "reviewed-remove",
+        &["remove", &id, "--expected-revision", &resumed.revision],
+    );
+    assert_eq!(removed.revision, resumed.revision);
+    let listed = s.cli("reviewed-empty", &[mode, "--json", "schedule", "list"]);
+    assert!(listed.ok(), "{listed:?}");
+    let rows: Vec<ScheduleDto> = serde_json::from_str(&listed.stdout).unwrap();
+    assert!(rows.is_empty());
+}
+
+#[test]
+fn reviewed_pause_resume_and_removal_reject_stale_edits_in_daemon_and_direct_modes() {
+    let mut s = Scenario::start("schedule-reviewed-changes");
+    s.sim(SimHousehold::standard());
+    let clock = clock_file(&s);
+    set_clock(&clock, now());
+    let (daemon, _) = serve(&mut s, &clock);
+    reviewed_changes(&mut s, "--daemon");
+    drop(daemon);
+    reviewed_changes(&mut s, "--direct");
+    s.finish();
+}

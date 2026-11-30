@@ -106,6 +106,19 @@ daemon when available; direct mode edits the durable data-directory store that
 the daemon reads. A daemon error or lost reply never causes a second attempt
 against the local store.
 
+Pause, resume and removal can use the same observed revision:
+
+```sh
+fsonos schedule pause 7 --expected-revision '<revision from the list>'
+fsonos schedule resume 7 --expected-revision '<revision from the latest list>'
+fsonos schedule rm 7 --expected-revision '<revision from the latest list>'
+```
+
+Read the current revision before each change. A newer definition, enabled-state
+change or claimed occurrence returns `CONFIG_CHANGED` and leaves the current
+routine intact. These flags work through the selected daemon and in direct
+mode. Omitting the flag preserves the existing id-only command behavior.
+
 ## HTTP and MCP
 
 Every current `GET /schedules` row includes an opaque `revision`. Read it again
@@ -139,6 +152,13 @@ action fields retain the `add_schedule` contract. Unknown fields are rejected;
 a caller cannot change `creator`, `enabled`, creation time or the recorded
 occurrence through this request.
 
+MCP **`pause_schedule`**, **`resume_schedule`** and **`remove_schedule`** also
+accept optional `expected_revision` alongside `id`. They pass it unchanged to
+the selected daemon or the standalone store. Use the revision from
+`list_schedules` to bind the command to the routine reviewed by the agent.
+Conflicts and uncertain replies require another read and review; no command is
+automatically repeated or retried against a different store.
+
 ## Concurrency and run behavior
 
 The revision covers the complete semantic definition, owner, enabled state,
@@ -166,7 +186,8 @@ cannot claim it. If a run wins first, the editor's revision becomes stale. An
 already claimed run can finish; editing does not cancel it or undo speaker
 commands. Pause, resume and removal also compare the observed row before
 changing it, preventing a concurrent replacement from being overwritten.
-Their HTTP requests accept an optional `expected_revision` from `GET /schedules`.
+Their HTTP and MCP requests, and CLI commands, accept an optional
+`expected_revision` from the current schedule list.
 Both browser remotes recheck the reviewed definition and enabled state before
 sending the revision from that final read. A later edit or occurrence claim
 returns HTTP 409 and leaves the newer routine intact. Older id-only callers
@@ -208,6 +229,12 @@ writes. CLI and MCP tests cover required revisions, complete action forwarding
 and no local replay. The CLI daemon scenario edits a paused one-shot, refuses a
 stale edit, reopens the durable store, resumes it and observes its new scheduled
 occurrence.
+
+Reviewed management regressions additionally cover stale definitions, changed
+enabled states and scheduler claims, exact optional-revision forwarding,
+standalone owner checks, and lost or malformed replies without replay. The CLI
+scenario exercises guarded pause, resume and removal through both daemon and
+direct modes.
 
 `scripts/test-schedule-editing.cjs` exercises both browser views, shared forms,
 exact action preservation, all five updates through a loopback HTTP fixture,

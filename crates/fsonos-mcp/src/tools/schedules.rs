@@ -19,6 +19,8 @@ use serde::Serialize;
 use super::{Backend, from_daemon, respond, said, segment, with_backend_off_thread};
 
 #[cfg(test)]
+mod management_tests;
+#[cfg(test)]
 mod tests;
 
 /// `list_sleep_timers` structured content.
@@ -153,24 +155,48 @@ impl Backend {
 
     /// The `pause_schedule` / `resume_schedule` tools.
     pub fn pause_schedule(&self, id: i64, paused: bool) -> McpResult<FinalCallToolResult> {
+        self.pause_schedule_if_current(id, paused, None)
+    }
+
+    /// Retain the caller's reviewed routine across standalone and daemon paths.
+    pub fn pause_schedule_if_current(
+        &self,
+        id: i64,
+        paused: bool,
+        expected_revision: Option<&str>,
+    ) -> McpResult<FinalCallToolResult> {
         let path = if paused {
             "/schedules/pause"
         } else {
             "/schedules/resume"
         };
-        let body = serde_json::json!({ "id": id });
+        let body = schedule_identity(id, expected_revision);
         if let Some(answer) = self.on_daemon("POST", path, Some(&body), ScheduleDto::line) {
             return answer;
         }
         respond(|| {
-            let schedule = self.surface.pause_schedule(&self.client, id, paused)?;
+            let schedule = self.surface.pause_schedule_if_current(
+                &self.client,
+                id,
+                paused,
+                expected_revision,
+            )?;
             Ok((schedule.line(), schedule))
         })
     }
 
     /// The `remove_schedule` tool.
     pub fn remove_schedule(&self, id: i64) -> McpResult<FinalCallToolResult> {
-        let body = serde_json::json!({ "id": id });
+        self.remove_schedule_if_current(id, None)
+    }
+
+    /// Remove the reviewed routine without discarding its optional revision.
+    pub fn remove_schedule_if_current(
+        &self,
+        id: i64,
+        expected_revision: Option<&str>,
+    ) -> McpResult<FinalCallToolResult> {
+        let body = schedule_identity(id, expected_revision);
         if let Some(answer) = self.on_daemon(
             "POST",
             "/schedules/remove",
@@ -180,10 +206,20 @@ impl Backend {
             return answer;
         }
         respond(|| {
-            let removed = self.surface.remove_schedule(&self.client, id)?;
+            let removed =
+                self.surface
+                    .remove_schedule_if_current(&self.client, id, expected_revision)?;
             Ok((format!("removed {}", removed.line()), removed))
         })
     }
+}
+
+fn schedule_identity(id: i64, expected_revision: Option<&str>) -> serde_json::Value {
+    let mut body = serde_json::json!({ "id": id });
+    if let Some(revision) = expected_revision {
+        body["expected_revision"] = serde_json::json!(revision);
+    }
+    body
 }
 
 #[tool(
@@ -253,7 +289,7 @@ async fn list_sleep_timers(
 }
 
 #[tool(
-    description = "List the schedules: what each does, when (`when`), who added it, whether it is paused, and its next run. Each current row includes an opaque revision for update_schedule; reread after an edit, pause/resume or claimed occurrence.",
+    description = "List the schedules: what each does, when (`when`), who added it, whether it is paused, and its next run. Each current row includes an opaque revision for update_schedule, pause_schedule, resume_schedule and remove_schedule; reread after an edit, pause/resume or claimed occurrence.",
     annotations(read_only, idempotent)
 )]
 async fn list_schedules(ctx: &McpContext) -> McpResult<CompleteResult<FinalCallToolResult>> {
@@ -307,31 +343,43 @@ async fn add_schedule(
 }
 
 #[tool(
-    description = "Pause a schedule by its id (from list_schedules): it does not run until resumed.",
-    annotations(idempotent)
+    description = "Pause a schedule by its id (from list_schedules): it does not run until resumed. Pass that read's revision as expected_revision to pause only the reviewed definition, enabled state and last occurrence. A changed routine returns CONFIG_CHANGED; read and review again. An already claimed run may finish. After an uncertain response, inspect list_schedules before another change; never automatically retry."
 )]
 async fn pause_schedule(
     ctx: &McpContext,
     id: i64,
+    expected_revision: Option<String>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    with_backend_off_thread(ctx, move |b| b.pause_schedule(id, true)).await
+    with_backend_off_thread(ctx, move |b| {
+        b.pause_schedule_if_current(id, true, expected_revision.as_deref())
+    })
+    .await
 }
 
 #[tool(
-    description = "Resume a paused schedule by its id (from list_schedules); runs missed while it was paused are not made up.",
-    annotations(idempotent)
+    description = "Resume a paused schedule by its id (from list_schedules); runs missed while it was paused are not made up. Pass that read's revision as expected_revision to resume only the reviewed definition, enabled state and last occurrence. A changed routine returns CONFIG_CHANGED; read and review again. After an uncertain response, inspect list_schedules before another change; never automatically retry."
 )]
 async fn resume_schedule(
     ctx: &McpContext,
     id: i64,
+    expected_revision: Option<String>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    with_backend_off_thread(ctx, move |b| b.pause_schedule(id, false)).await
+    with_backend_off_thread(ctx, move |b| {
+        b.pause_schedule_if_current(id, false, expected_revision.as_deref())
+    })
+    .await
 }
 
-#[tool(description = "Remove a schedule by its id (from list_schedules).")]
+#[tool(
+    description = "Remove a schedule by its id (from list_schedules). Pass that read's revision as expected_revision to remove only the reviewed definition, enabled state and last occurrence. A changed routine returns CONFIG_CHANGED; read and review again. An already claimed run may finish. After an uncertain response, inspect list_schedules before another change; never automatically retry."
+)]
 async fn remove_schedule(
     ctx: &McpContext,
     id: i64,
+    expected_revision: Option<String>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    with_backend_off_thread(ctx, move |b| b.remove_schedule(id)).await
+    with_backend_off_thread(ctx, move |b| {
+        b.remove_schedule_if_current(id, expected_revision.as_deref())
+    })
+    .await
 }

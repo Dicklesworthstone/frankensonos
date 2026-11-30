@@ -17,8 +17,7 @@ use fsonos_api::Failure;
 use fsonos_api::dj::DjDirectionDto;
 use fsonos_api::surface::Surface;
 use fsonos_api::surface::schedules::{
-    ScheduleDto, ScheduleIdRequest, ScheduleRequest, Sleep, SleepOutcome, SleepRequest,
-    SleepTimerDto, parse_duration,
+    ScheduleDto, ScheduleRequest, Sleep, SleepOutcome, SleepRequest, SleepTimerDto, parse_duration,
 };
 use fsonos_core::clock::{Clock, SystemClock};
 use fsonos_core::policy::Client;
@@ -81,11 +80,31 @@ pub enum ScheduleCommand {
     List,
     /// Remove a schedule by its id.
     #[command(visible_alias = "remove")]
-    Rm { id: i64 },
+    Rm(ScheduleChangeArgs),
     /// Pause a schedule until resumed.
-    Pause { id: i64 },
+    Pause(ScheduleChangeArgs),
     /// Resume a paused schedule from its next time.
-    Resume { id: i64 },
+    Resume(ScheduleChangeArgs),
+}
+
+/// A stored routine, optionally bound to the version the caller reviewed.
+#[derive(Args, serde::Serialize)]
+pub struct ScheduleChangeArgs {
+    /// Existing schedule id from schedule list.
+    #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+    id: i64,
+    /// Change only this exact revision from --json schedule list. A later
+    /// edit, pause/resume or claimed occurrence leaves the routine unchanged.
+    #[arg(long, value_name = "REVISION", value_parser = schedule_revision)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_revision: Option<String>,
+}
+
+fn schedule_revision(raw: &str) -> Result<String, String> {
+    if raw.trim().is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
+        return Err("use the exact observed revision from --json schedule list".into());
+    }
+    Ok(raw.to_owned())
 }
 
 /// The CLI's surface: the LAN, with the data directory's policy and store.
@@ -193,25 +212,34 @@ pub fn schedule(global: &GlobalArgs, command: &ScheduleCommand) -> anyhow::Resul
                 }
             })
         }
-        ScheduleCommand::Rm { id } => {
+        ScheduleCommand::Rm(args) => {
             let removed: ScheduleDto = match daemon()? {
-                Some(daemon) => daemon.post("/schedules/remove", &ScheduleIdRequest { id: *id })?,
-                None => surface(global)?.remove_schedule(&Client::Cli, *id)?,
+                Some(daemon) => daemon.post("/schedules/remove", args)?,
+                None => surface(global)?.remove_schedule_if_current(
+                    &Client::Cli,
+                    args.id,
+                    args.expected_revision.as_deref(),
+                )?,
             };
             crate::emit(global.json, &removed, |d: &ScheduleDto| {
                 format!("removed {}\n", d.line())
             })
         }
-        ScheduleCommand::Pause { id } | ScheduleCommand::Resume { id } => {
-            let paused = matches!(command, ScheduleCommand::Pause { .. });
+        ScheduleCommand::Pause(args) | ScheduleCommand::Resume(args) => {
+            let paused = matches!(command, ScheduleCommand::Pause(_));
             let path = if paused {
                 "/schedules/pause"
             } else {
                 "/schedules/resume"
             };
             let schedule: ScheduleDto = match daemon()? {
-                Some(daemon) => daemon.post(path, &ScheduleIdRequest { id: *id })?,
-                None => surface(global)?.pause_schedule(&Client::Cli, *id, paused)?,
+                Some(daemon) => daemon.post(path, args)?,
+                None => surface(global)?.pause_schedule_if_current(
+                    &Client::Cli,
+                    args.id,
+                    paused,
+                    args.expected_revision.as_deref(),
+                )?,
             };
             crate::emit(global.json, &schedule, line)
         }
@@ -426,6 +454,49 @@ impl Clock for FileClock {
 mod tests {
     use super::*;
     use fsonos_api::ErrorCode;
+
+    #[test]
+    fn schedule_changes_accept_exact_revisions_and_keep_id_only_commands() {
+        for action in ["pause", "resume", "rm", "remove"] {
+            for revision in [None, Some("schedule-v1-observed")] {
+                let mut words = vec!["fsonos", "schedule", action, "7"];
+                if let Some(revision) = revision {
+                    words.extend(["--expected-revision", revision]);
+                }
+                let cli = crate::Cli::try_parse_from(words).unwrap();
+                let crate::Command::Schedule { action } = cli.command else {
+                    panic!("expected schedule command");
+                };
+                let (ScheduleCommand::Pause(args)
+                | ScheduleCommand::Resume(args)
+                | ScheduleCommand::Rm(args)) = action
+                else {
+                    panic!("expected schedule change");
+                };
+                assert_eq!(args.id, 7);
+                assert_eq!(args.expected_revision.as_deref(), revision);
+                let request = serde_json::to_value(&args).unwrap();
+                assert_eq!(
+                    request.get("expected_revision").is_some(),
+                    revision.is_some()
+                );
+            }
+            for revision in ["", " ", "observed\nrevision"] {
+                assert!(
+                    crate::Cli::try_parse_from([
+                        "fsonos",
+                        "schedule",
+                        action,
+                        "7",
+                        "--expected-revision",
+                        revision,
+                    ])
+                    .is_err()
+                );
+            }
+            assert!(crate::Cli::try_parse_from(["fsonos", "schedule", action, "0"]).is_err());
+        }
+    }
 
     #[test]
     fn sleep_without_a_room_lists_and_a_change_names_one() {

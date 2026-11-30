@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-struct NoSpeakerIo;
+pub(super) struct NoSpeakerIo;
 
 impl Transport for NoSpeakerIo {
     fn soap_post(&self, _: IpAddr, _: &str, _: &str, _: &str) -> Result<String, ProtoError> {
@@ -16,8 +16,8 @@ impl Transport for NoSpeakerIo {
     }
 }
 
-struct Reply {
-    calls: Mutex<Vec<Value>>,
+pub(super) struct Reply {
+    pub(super) calls: Mutex<Vec<Value>>,
     answer: Option<Result<Value, Failure>>,
 }
 
@@ -33,7 +33,7 @@ impl Daemon for Reply {
     }
 }
 
-fn backend(answer: Option<Result<Value, Failure>>) -> (Backend, Arc<Reply>) {
+pub(super) fn backend(answer: Option<Result<Value, Failure>>) -> (Backend, Arc<Reply>) {
     let reply = Arc::new(Reply {
         calls: Mutex::default(),
         answer,

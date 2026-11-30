@@ -1657,7 +1657,9 @@ impl Surface {
         self.remove_schedule_if_current(client, id, None)
     }
 
-    pub(crate) fn remove_schedule_if_current(
+    /// Remove only the exact routine observed by the caller when a revision is
+    /// supplied. Edits, enabled-state changes and scheduler claims invalidate it.
+    pub fn remove_schedule_if_current(
         &self,
         client: &Client,
         id: i64,
@@ -1719,7 +1721,9 @@ impl Surface {
         self.pause_schedule_if_current(client, id, paused, None)
     }
 
-    pub(crate) fn pause_schedule_if_current(
+    /// Pause or resume the observed routine, refusing a changed definition,
+    /// enabled state or consumed occurrence when a revision is supplied.
+    pub fn pause_schedule_if_current(
         &self,
         client: &Client,
         id: i64,

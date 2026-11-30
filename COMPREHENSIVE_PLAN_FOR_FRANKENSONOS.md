@@ -2027,6 +2027,13 @@ store boundary. Edits send no immediate speaker commands and are explicitly
 non-undoable configuration changes with an action-history barrier. See
 [`docs/ROUTINE_EDITING.md`](docs/ROUTINE_EDITING.md).
 
+CLI `schedule pause|resume|rm --expected-revision` and MCP
+`pause_schedule`, `resume_schedule`, and `remove_schedule` now carry that same
+optional observed revision. Daemon and standalone paths reject a later edit,
+enabled-state change or claimed occurrence without changing the newer routine.
+Legacy id-only commands remain available. Conflicts and uncertain replies
+require a fresh read and review rather than an automatic retry.
+
 The phone and dashboard expose the same all-action routine editor. They retain
 the complete original action when changing its time, review the old and new
 definition, and send the observed id and revision only once. Saved aliases,

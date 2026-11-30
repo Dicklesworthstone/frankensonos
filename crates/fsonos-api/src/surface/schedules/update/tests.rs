@@ -449,3 +449,28 @@ fn reviewed_management_refuses_changed_routines_and_accepts_current_revisions() 
     assert_eq!(removed.revision, resumed.revision);
     assert!(surface.schedules(&client).unwrap().is_empty());
 }
+
+#[test]
+fn a_scheduler_claim_retires_all_previously_reviewed_management_commands() {
+    let (surface, clock) = fixture(Policy::default());
+    let client = Client::Cli;
+    let added = surface
+        .add_schedule(&client, &pause("daily 09:30"))
+        .unwrap();
+    let original = row(&surface, added.id);
+    assert!(
+        surface
+            .with_store(|store| store.claim_schedule_fired(&original, clock.now().timestamp()))
+            .unwrap()
+            .unwrap()
+    );
+    let claimed = row(&surface, added.id);
+    for result in [
+        surface.pause_schedule_if_current(&client, added.id, true, Some(&added.revision)),
+        surface.pause_schedule_if_current(&client, added.id, false, Some(&added.revision)),
+        surface.remove_schedule_if_current(&client, added.id, Some(&added.revision)),
+    ] {
+        assert_eq!(result.unwrap_err().code, ErrorCode::ConfigChanged);
+        assert_eq!(row(&surface, added.id), claimed);
+    }
+}
