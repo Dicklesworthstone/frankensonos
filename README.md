@@ -749,7 +749,22 @@ cargo test --workspace     # unit, golden and end-to-end tests (no speakers need
 
 The binary is `target/release/fsonos`. Run it on a machine on the same LAN as
 your speakers; for access from anywhere, that machine also joins your tailnet.
-`fsonos setup` takes it from there. To run the daemon at boot, see
+`fsonos setup` takes it from there. To check Spotify rendering on either
+generation, run the following on the speaker LAN with a track from your account.
+
+```sh
+fsonos setup --skip-spotify --test-play "Kitchen" --test-track "spotify:track:<track-id>"
+```
+
+A Spotify track share link also works. Setup checks the room's household for
+render parameters, sets and verifies volume 10 across the group, starts the
+track, then checks its identity and transport state after five seconds. It
+preserves queue contents and attempts to restore the preceding playback and
+levels. Listen at the speakers to confirm that audio reached the room.
+`--skip-spotify` skips the Web API sign-in step. The player still needs its
+own linked Spotify service.
+
+To run the daemon at boot, see
 [`docs/DEPLOY.md`](docs/DEPLOY.md) (launchd plus Tailscale).
 
 ## Roadmap

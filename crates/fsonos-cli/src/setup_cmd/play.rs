@@ -1,9 +1,8 @@
-//! `fsonos setup --test-play <room>`: proof the house plays, softly. A
-//! favorite plays in the room's group at volume 10 for a few seconds. A
-//! Spotify track comes first, since a household needs one for the DJ;
-//! otherwise any track, then a station. Containers would replace the queue. Then
-//! core's zone snapshot puts the group back exactly as it was: members,
-//! levels, source and position, and transport. A group that had nothing
+//! `fsonos setup --test-play <room>` plays a short sample at volume 10.
+//! The explicit track probe exercises the household's Spotify renderer. With
+//! no track specified, setup prefers a Spotify favorite, then another track
+//! or station. Containers would replace the queue. The zone snapshot restores
+//! levels, source, position and transport. A group that had nothing
 //! loaded is stopped again: Sonos has no way to unload a source, so the test
 //! track stays loaded but stopped, and the step says so. This is the one
 //! step that changes playback, and only when asked.
@@ -13,7 +12,7 @@ use fsonos_core::favorites::{self, Favorite, FavoriteKind};
 use fsonos_core::snapshot::{self, MemberLevel, SnapshotSource, ZoneSnapshot};
 use fsonos_core::{HouseholdState, control, resolve_room};
 use fsonos_proto::Transport;
-use fsonos_types::TransportState;
+use fsonos_types::{PlayerId, TransportState};
 use std::time::Duration;
 
 use super::{Step, StepOutcome};
@@ -23,8 +22,7 @@ pub const TEST_VOLUME: u8 = 10;
 /// How long the test plays before the group is put back.
 pub const LISTEN: Duration = Duration::from_secs(5);
 
-/// The favorite to test with: a Spotify track first, then any track, a
-/// station. Containers replace the queue, whose contents a snapshot cannot restore.
+/// Prefer a Spotify track, then another track, then a station. Containers replace the queue, whose contents a snapshot cannot restore.
 #[must_use]
 pub fn pick(favorites: &[Favorite]) -> Option<&Favorite> {
     let spotify = |f: &&Favorite| f.uri.as_deref().is_some_and(|u| u.contains("spotify"));
@@ -107,12 +105,56 @@ fn prepare_levels<T: Transport + ?Sized>(
     Ok(())
 }
 
+/// Use the same canonical track identity as ordinary CLI and API playback.
+pub(super) fn spotify_track(input: &str) -> Result<String, String> {
+    let uri = fsonos_api::source::normalize_source_uri(input).map_err(|failure| failure.detail)?;
+    if uri.starts_with("spotify:track:") {
+        Ok(uri)
+    } else {
+        Err("test playback requires one Spotify track URI or track share link".into())
+    }
+}
+
+fn identifies_track(observed: &str, requested: &str) -> bool {
+    observed == requested
+        || fsonos_proto::didl::spotify_uri_from_renderer_uri(observed).as_deref() == Some(requested)
+}
+
+enum Sample<'a> {
+    Favorite(Favorite),
+    Spotify(&'a str),
+}
+
+impl Sample<'_> {
+    fn title(&self) -> &str {
+        match self {
+            Self::Favorite(f) => &f.title,
+            Self::Spotify(uri) => uri,
+        }
+    }
+
+    fn start<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        coordinator: &PlayerId,
+    ) -> Result<(), String> {
+        match self {
+            Self::Favorite(favorite) => favorites::play(t, households, coordinator, favorite)
+                .map_err(|e| e.to_string()),
+            Self::Spotify(uri) => control::play_spotify_track(t, households, coordinator, uri, uri)
+                .map_err(|e| e.to_string()),
+        }
+    }
+}
+
 /// Play a favorite softly in `room`'s group for `listen`, then put the group
 /// back.
 pub fn test_play<T: Transport + ?Sized>(
     t: &T,
     households: &[HouseholdState],
     room: &str,
+    test_track: Option<&str>,
     listen: Duration,
     now: i64,
 ) -> StepOutcome {
@@ -127,18 +169,28 @@ pub fn test_play<T: Transport + ?Sized>(
         }
     };
     let (room, coordinator) = (target.room.name.clone(), target.coordinator.id.clone());
-    let favorites = match favorites::list(t, households, &coordinator) {
-        Ok(found) => found,
-        Err(e) => return outcome(Status::Fail, format!("the favorites: {e}"), None),
-    };
-    let Some(favorite) = pick(&favorites) else {
-        return outcome(
-            Status::Warn,
-            format!("{room}'s household needs a track or station favorite for test playback"),
-            Some(
-                "In the Sonos app, add a Spotify track (or any station) to My Sonos, then run setup again.",
-            ),
-        );
+    let sample = if let Some(uri) = test_track {
+        if let Err(e) = control::check_spotify_source(t, households, &coordinator, uri) {
+            return outcome(
+                Status::Fail,
+                format!("cannot render {uri} in {room}'s household: {e}"),
+                Some("Link Spotify and save a Spotify track favorite in this household."),
+            );
+        }
+        Sample::Spotify(uri)
+    } else {
+        let favorites = match favorites::list(t, households, &coordinator) {
+            Ok(found) => found,
+            Err(e) => return outcome(Status::Fail, format!("the favorites: {e}"), None),
+        };
+        let Some(favorite) = pick(&favorites) else {
+            return outcome(
+                Status::Warn,
+                format!("{room}'s household needs a track or station favorite for test playback"),
+                Some("In the Sonos app, add a Spotify track or station to My Sonos."),
+            );
+        };
+        Sample::Favorite(favorite.clone())
     };
     let before = match snapshot::capture(t, households, &coordinator, now) {
         Ok(snap) => snap,
@@ -158,13 +210,31 @@ pub fn test_play<T: Transport + ?Sized>(
         );
     }
     let mut trouble = Vec::new();
-    let played = favorites::play(t, households, &coordinator, favorite).map_err(|e| e.to_string());
-    let state = played.as_ref().ok().and_then(|()| {
+    let played = sample.start(t, households, &coordinator);
+    let observed = played.as_ref().ok().and_then(|()| {
         std::thread::sleep(listen);
-        control::playback(t, households, &coordinator)
-            .ok()
-            .map(|p| p.transport.state)
+        control::playback(t, households, &coordinator).ok()
     });
+    let state = observed.as_ref().map(|p| p.transport.state);
+    let mut wrong_track = false;
+    if let (Some(uri), Some(playback)) = (test_track, &observed) {
+        wrong_track = !identifies_track(&playback.position.uri, uri);
+        // A missing TrackURI is inconclusive. Leave a replacement source
+        // alone only when the coordinator positively identifies it.
+        if wrong_track
+            && control::require_coordinator(t, target.coordinator.ip, &coordinator).is_ok()
+            && fsonos_proto::control::get_media_info(t, target.coordinator.ip)
+                .is_ok_and(|media| !media.uri.is_empty() && !identifies_track(&media.uri, uri))
+        {
+            let mut details = vec![format!("another source replaced {uri} during test playback")];
+            details.extend(restore_test_levels(t, households, &before.levels));
+            return outcome(
+                Status::Fail,
+                details.join("; "),
+                Some("Inspect the room's current playback before repeating the test."),
+            );
+        }
+    }
     let restored = snapshot::restore(t, households, &before);
     match restored {
         Ok(report) if !report.skipped.is_empty() => trouble.extend(
@@ -176,7 +246,7 @@ pub fn test_play<T: Transport + ?Sized>(
         Ok(_) => {}
         Err(e) => trouble.push(format!("not restored: {e}")),
     }
-    let title = &favorite.title;
+    let title = sample.title();
     let back = if matches!(before.source, SnapshotSource::Nothing) {
         "then stopped it again (the group had nothing loaded, so the test track stays loaded, stopped)"
     } else {
@@ -187,6 +257,13 @@ pub fn test_play<T: Transport + ?Sized>(
     } else {
         format!("; {}", trouble.join("; "))
     };
+    if wrong_track {
+        return outcome(
+            Status::Fail,
+            format!("the player did not confirm {title:?} as its current track{cleanup}"),
+            Some("Check the group's current track and Spotify linkage before repeating the test."),
+        );
+    }
     match (played, state) {
         (Err(why), _) => outcome(
             Status::Fail,
@@ -272,6 +349,98 @@ mod tests {
     }
 
     #[test]
+    fn explicit_track_tests_the_household_renderer_and_restores_playback() {
+        use fsonos_proto::{control as soap, topology::get_zone_group_state};
+        use fsonos_sim::SimHousehold;
+
+        let uri = "spotify:track:0123456789ABCDEFGHIJKL";
+        let share = "https://open.spotify.com/track/0123456789ABCDEFGHIJKL?si=example";
+        assert_eq!(spotify_track(share).unwrap(), uri);
+        assert!(spotify_track("spotify:album:0123456789ABCDEFGHIJKL").is_err());
+        assert!(identifies_track(
+            "x-sonos-spotify:spotify%3atrack%3a0123456789ABCDEFGHIJKL?sid=9",
+            uri
+        ));
+        assert!(!identifies_track("x-rincon-queue:example#0", uri));
+        assert!(!identifies_track("spotify:track:1123456789ABCDEFGHIJKL", uri));
+        let sim = SimHousehold::standard().spawn().unwrap();
+        for room in ["Kitchen", "Living Room"] {
+            let host = sim.player(room).unwrap().ip;
+            let lan = sim.lan();
+            let mut house = HouseholdState::default();
+            house.apply_topology(&get_zone_group_state(&lan, host).unwrap());
+            let stream = "x-rincon-mp3radio://stream.example.invalid/probe.mp3";
+            soap::set_av_transport_uri(&lan, host, stream, "").unwrap();
+            soap::play(&lan, host).unwrap();
+            let volume = soap::get_volume(&lan, host).unwrap();
+            let result = test_play(&lan, &[house], room, Some(uri), Duration::ZERO, 0);
+            assert_eq!(result.status, Status::Pass, "{}", result.summary);
+            assert!(result.summary.contains(uri));
+            assert_eq!(soap::get_media_info(&lan, host).unwrap().uri, stream);
+            assert_eq!(soap::get_volume(&lan, host).unwrap(), volume);
+            assert_eq!(
+                soap::get_transport_info(&lan, host).unwrap().state,
+                TransportState::Playing
+            );
+        }
+    }
+
+    #[test]
+    fn a_different_playing_source_cannot_pass_the_explicit_probe() {
+        use fsonos_proto::{ProtoError, control as soap, topology::get_zone_group_state};
+        use fsonos_sim::{SimHousehold, SimLan};
+        use std::cell::Cell;
+        use std::net::IpAddr;
+
+        const STREAM: &str = "x-rincon-mp3radio://stream.example.invalid/takeover.mp3";
+
+        struct Takeover {
+            lan: SimLan,
+            started: Cell<bool>,
+            changed: Cell<bool>,
+        }
+
+        impl Transport for Takeover {
+            fn soap_post(
+                &self,
+                host: IpAddr,
+                path: &str,
+                action: &str,
+                body: &str,
+            ) -> Result<String, ProtoError> {
+                let name = action.trim_matches('"').rsplit('#').next().unwrap();
+                if name == "GetPositionInfo" && self.started.get() && !self.changed.replace(true) {
+                    soap::set_av_transport_uri(&self.lan, host, STREAM, "")?;
+                    soap::play(&self.lan, host)?;
+                }
+                let reply = self.lan.soap_post(host, path, action, body)?;
+                if name == "Play" {
+                    self.started.set(true);
+                }
+                Ok(reply)
+            }
+        }
+
+        let sim = SimHousehold::standard().spawn().unwrap();
+        let host = sim.player("Kitchen").unwrap().ip;
+        let t = Takeover {
+            lan: sim.lan(),
+            started: Cell::new(false),
+            changed: Cell::new(false),
+        };
+        let mut house = HouseholdState::default();
+        house.apply_topology(&get_zone_group_state(&t.lan, host).unwrap());
+        let volume = soap::get_volume(&t.lan, host).unwrap();
+        let uri = "spotify:track:0123456789ABCDEFGHIJKL";
+        let result = test_play(&t, &[house], "Kitchen", Some(uri), Duration::ZERO, 0);
+        assert!(t.changed.get());
+        assert_eq!(result.status, Status::Fail);
+        assert!(result.summary.contains("another source replaced"));
+        assert_eq!(soap::get_media_info(&t.lan, host).unwrap().uri, STREAM);
+        assert_eq!(soap::get_volume(&t.lan, host).unwrap(), volume);
+    }
+
+    #[test]
     fn unconfirmed_volume_never_starts_music_and_restores_attempted_rooms() {
         use fsonos_proto::{ProtoError, control as soap, topology::get_zone_group_state};
         use fsonos_sim::{SimHousehold, SimLan};
@@ -341,7 +510,7 @@ mod tests {
                     injected: Cell::new(false),
                     playback_writes: Cell::new(0),
                 };
-                let result = test_play(&fault, &[house], leader, Duration::ZERO, 0);
+                let result = test_play(&fault, &[house], leader, None, Duration::ZERO, 0);
                 assert_eq!(result.status, Status::Fail, "{}", result.summary);
                 assert!(fault.injected.get());
                 assert_eq!(fault.playback_writes.get(), 0);

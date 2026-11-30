@@ -54,10 +54,12 @@ pub struct SetupArgs {
     /// Leave out the Spotify login.
     #[arg(long)]
     pub skip_spotify: bool,
-    /// Prove the room plays: a favorite at volume 10 for 5 s in its group,
-    /// then the group exactly as it was.
+    /// Test playback at volume 10 for 5 s, then restore the group. Defaults to a favorite.
     #[arg(long, value_name = "ROOM")]
     pub test_play: Option<String>,
+    /// With --test-play, verify this exact Spotify track URI or share link.
+    #[arg(long, value_name = "TRACK", requires = "test_play", value_parser = play::spotify_track)]
+    pub test_track: Option<String>,
     /// The daemon settings the next steps assume (the same flags and env as
     /// `serve`).
     #[command(flatten)]
@@ -301,7 +303,14 @@ fn test_play(global: &GlobalArgs, direct: &Direct, args: &SetupArgs) -> StepOutc
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let outcome = play::test_play(&*lan, households, room, play::LISTEN, now);
+    let outcome = play::test_play(
+        &*lan,
+        households,
+        room,
+        args.test_track.as_deref(),
+        play::LISTEN,
+        now,
+    );
     let result = if outcome.status == Status::Pass {
         outcome.summary.clone()
     } else {
