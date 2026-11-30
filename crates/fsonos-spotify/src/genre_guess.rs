@@ -3,7 +3,8 @@
 //! songs would be invisible to genre steering, balance and preferences. So
 //! once that read is done, [`fill`] gives a song still without a tag:
 //!
-//! 1. the tags the owner's other songs by its lead artist carry;
+//! 1. the tags the owner's other songs by its lead artist carry (by Spotify
+//!    identity when present; by name only among tracks without that identity);
 //! 2. else the genres its album's or its own title names outright ("Original
 //!    Motion Picture Soundtrack", "Jazz at Massey Hall");
 //! 3. else `classical`, when it is a classical recording the DJ plays as one.
@@ -97,12 +98,12 @@ fn named(text: &str, tables: &[&[(&str, &str)]]) -> Vec<String> {
 /// Give each item still without a genre the best guess there is (see the
 /// module docs). Items that have tags keep them as they are.
 pub fn fill(items: &mut [LibraryItem]) {
-    let mut by_artist: HashMap<String, Vec<String>> = HashMap::new();
+    let mut by_artist: HashMap<ArtistKey, Vec<String>> = HashMap::new();
     for item in items.iter().filter(|i| !i.genres.is_empty()) {
-        let Some(lead) = item.artists.first() else {
+        let Some(artist) = artist_key(item) else {
             continue;
         };
-        let tags = by_artist.entry(lead.to_lowercase()).or_default();
+        let tags = by_artist.entry(artist).or_default();
         for genre in &item.genres {
             if !tags.contains(genre) {
                 tags.push(genre.clone());
@@ -110,11 +111,7 @@ pub fn fill(items: &mut [LibraryItem]) {
         }
     }
     for item in items.iter_mut().filter(|i| i.genres.is_empty()) {
-        if let Some(tags) = item
-            .artists
-            .first()
-            .and_then(|lead| by_artist.get(&lead.to_lowercase()))
-        {
+        if let Some(tags) = artist_key(item).and_then(|artist| by_artist.get(&artist)) {
             item.genres.clone_from(tags);
             continue;
         }
@@ -132,6 +129,29 @@ pub fn fill(items: &mut [LibraryItem]) {
     }
 }
 
+// Missing identity is not evidence that two same-named artists are one artist.
+// Keep legacy name-only rows together without letting them bridge known IDs.
+#[derive(PartialEq, Eq, Hash)]
+enum ArtistKey {
+    Id(String),
+    Name(String),
+}
+
+fn artist_key(item: &LibraryItem) -> Option<ArtistKey> {
+    if let Some(id) = item
+        .artist_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(ArtistKey::Id(id.to_owned()))
+    } else {
+        item.artists
+            .first()
+            .map(|name| ArtistKey::Name(name.to_lowercase()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +165,17 @@ mod tests {
             genres: genres.iter().map(|g| (*g).to_owned()).collect(),
             ..LibraryItem::default()
         }
+    }
+
+    fn identified_song(
+        title: &str,
+        artist: &str,
+        id: Option<&str>,
+        genres: &[&str],
+    ) -> LibraryItem {
+        let mut item = song(title, artist, title, genres);
+        item.artist_id = id.map(str::to_owned);
+        item
     }
 
     #[test]
@@ -187,5 +218,156 @@ mod tests {
         assert!(tags[3].is_empty(), "nothing to go on");
         assert_eq!(tags[4], ["classical"]);
         assert_eq!(tags[5], ["folk"], "a song with tags keeps them");
+    }
+
+    #[test]
+    fn genre_inheritance_follows_identity_through_renames_without_crossing_namesakes() {
+        let mut items = vec![
+            identified_song("One", "Synthetic Namesake", Some("first"), &["classical"]),
+            identified_song("Two", "Synthetic Namesake", Some("second"), &[]),
+            identified_song("Three", "Synthetic Renamed", Some("first"), &[]),
+            identified_song("Four", "Synthetic Namesake", None, &["folk"]),
+            identified_song("Five", "synthetic namesake", None, &[]),
+            identified_song("Six", "Synthetic Namesake", Some("  "), &[]),
+            identified_song("Seven", "Synthetic Namesake", Some(" first "), &[]),
+        ];
+        fill(&mut items);
+        assert_eq!(items[0].genres, ["classical"]);
+        assert!(
+            items[1].genres.is_empty(),
+            "another identity supplies no genre evidence"
+        );
+        assert_eq!(
+            items[2].genres,
+            ["classical"],
+            "a name change retains the artist's tags"
+        );
+        assert_eq!(items[3].genres, ["folk"], "observed tags stay unchanged");
+        assert_eq!(
+            items[4].genres,
+            ["folk"],
+            "legacy rows still inherit by name"
+        );
+        assert_eq!(items[5].genres, ["folk"], "a blank ID is still unknown");
+        assert_eq!(
+            items[6].genres,
+            ["classical"],
+            "identity normalization matches song keys"
+        );
+    }
+
+    #[test]
+    fn missing_identity_cannot_supply_or_receive_an_identified_artists_tags() {
+        let mut items = vec![
+            identified_song("One", "Synthetic Namesake", None, &["folk"]),
+            identified_song("Two", "Synthetic Namesake", Some("first"), &[]),
+            identified_song("Three", "Synthetic Namesake", Some("second"), &["metal"]),
+            identified_song("Four", "Synthetic Namesake", Some("third"), &[]),
+            identified_song("Five", "Synthetic Other", Some("other"), &["jazz"]),
+            identified_song("Six", "Synthetic Other", None, &[]),
+        ];
+        fill(&mut items);
+        assert_eq!(items[0].genres, ["folk"]);
+        assert!(items[1].genres.is_empty());
+        assert_eq!(items[2].genres, ["metal"]);
+        assert!(items[3].genres.is_empty());
+        assert!(
+            items[5].genres.is_empty(),
+            "a shared name cannot establish an unknown ID"
+        );
+    }
+
+    #[test]
+    fn one_artist_unions_observed_tags_even_without_a_display_name() {
+        let mut items = vec![
+            identified_song("One", "Synthetic Old Name", Some("artist"), &["jazz"]),
+            identified_song(
+                "Two",
+                "Synthetic New Name",
+                Some("artist"),
+                &["jazz", "bossa nova"],
+            ),
+            identified_song("Three", "", Some("artist"), &[]),
+        ];
+        items[2].artists.clear();
+        fill(&mut items);
+        assert_eq!(items[0].genres, ["jazz"], "observed tags are not replaced");
+        assert_eq!(items[2].genres, ["jazz", "bossa nova"]);
+    }
+
+    #[test]
+    fn cached_namesakes_keep_classification_strict_steering_and_avoids_independent() {
+        use crate::cache::{apply_library_read, works_from_store};
+        use crate::dj::{DjConfig, PickContext, Rng, pick_next};
+        use crate::prefs::{Preferences, Taste};
+        use crate::steer::{DjConstraints, Moods, Steer};
+        use fsonos_core::store::MemStore;
+
+        let mut items = vec![
+            identified_song("First", "Synthetic Namesake", Some("first"), &["classical"]),
+            identified_song("Second", "Synthetic Namesake", Some("second"), &[]),
+        ];
+        fill(&mut items);
+        let mut store = MemStore::default();
+        apply_library_read(&mut store, &items).unwrap();
+        let pool = works_from_store(&store).unwrap();
+        assert!(pool.work_of(&items[0].source_uri).unwrap().is_classical());
+        let second = pool.work_of(&items[1].source_uri).unwrap();
+        assert!(
+            !second.is_classical(),
+            "a namesake's genre must not regroup a song as classical"
+        );
+        assert_eq!(second.composer_key(), "spotify:artist:second");
+
+        for (include, expected) in [(true, &items[0].source_uri), (false, &items[1].source_uri)] {
+            let steer = Steer {
+                mood: None,
+                constraints: DjConstraints {
+                    include_genres: if include {
+                        vec!["classical".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    exclude_genres: if include {
+                        Vec::new()
+                    } else {
+                        vec!["classical".into()]
+                    },
+                    strict: true,
+                    ..DjConstraints::default()
+                },
+            };
+            let picked = pick_next(
+                &pool,
+                &PickContext {
+                    steer: Some(&steer),
+                    ..PickContext::default()
+                },
+                &DjConfig::default(),
+                &mut Rng::new(7),
+            )
+            .unwrap();
+            assert_eq!(&picked.movements[0].track.source_uri, expected);
+        }
+
+        let pool = pool.with_preferences(
+            Preferences {
+                strict_avoids: true,
+                avoid: Taste {
+                    genres: vec!["classical".into()],
+                    ..Taste::default()
+                },
+                ..Preferences::default()
+            },
+            &Moods::default(),
+        );
+        let picked = pick_next(
+            &pool,
+            &PickContext::default(),
+            &DjConfig::default(),
+            &mut Rng::new(7),
+        )
+        .unwrap();
+        assert_eq!(picked.movements[0].track.source_uri, items[1].source_uri);
     }
 }
