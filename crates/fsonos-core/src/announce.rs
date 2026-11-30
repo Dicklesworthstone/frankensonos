@@ -727,7 +727,7 @@ impl Announcer {
         let clip = playback.clip;
         let mut effects = Effects::default();
         let mut events = None;
-        let prepared: Result<(), CoreError> = (|| {
+        let prepared: Result<watch::Start, CoreError> = (|| {
             // A join can start audio immediately. Bound all levels before
             // regrouping, and never unmute a room at its old, possibly loud level.
             for (room, (_, level)) in rooms.iter().zip(levels) {
@@ -797,18 +797,20 @@ impl Announcer {
                 &clip.didl(),
             ))?;
             effects.installed = true;
-            journal::established(journal, t, &mut effects)?;
+            let at = Instant::now();
+            let checkpoint = journal::established(journal, t, &mut effects)?;
             playback.phase(AnnouncementPhase::Playing);
-            Ok(())
+            Ok(watch::Start { at, checkpoint })
         })();
         let outcome = match prepared {
             Err(error) if cancellation::requested(&error) => Ok(Ending::Cancelled),
             Err(error) => Err(error.to_string()),
-            Ok(()) => watch::wait(
+            Ok(start) => watch::wait(
                 &journal::recording(t, journal.as_ref()),
                 &hs[0],
                 plan,
                 clip,
+                start,
                 clip.duration + self.stop_grace,
                 self.poll,
                 events.as_ref(),

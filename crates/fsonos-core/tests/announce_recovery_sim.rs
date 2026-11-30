@@ -1165,3 +1165,85 @@ fn a_returning_original_zone_preserves_its_new_source_metadata_or_pause_independ
         }
     }
 }
+
+// The clip can finish while the daemon validates and saves its ownership.
+// The first transport read can be the only record of either playback or an
+// immediate renderer error. Both must survive the second, healthy STOPPED read.
+#[test]
+fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
+    struct ShortClip<'a> {
+        lan: &'a SimLan,
+        started: AtomicBool,
+        reads: AtomicUsize,
+        fail: bool,
+    }
+
+    impl Transport for ShortClip<'_> {
+        fn soap_post(
+            &self,
+            host: IpAddr,
+            path: &str,
+            action: &str,
+            body: &str,
+        ) -> Result<String, ProtoError> {
+            let verb = action.trim_matches('"').rsplit('#').next().unwrap();
+            let read = (verb == "GetTransportInfo" && self.started.load(Ordering::Acquire))
+                .then(|| self.reads.fetch_add(1, Ordering::AcqRel));
+            if read == Some(1) {
+                soap::stop(self.lan, host)?;
+            }
+            let reply = self.lan.soap_post(host, path, action, body)?;
+            if verb == "Play" {
+                self.started.store(true, Ordering::Release);
+            }
+            if read == Some(0) && self.fail {
+                return Ok(reply.replace(">OK<", ">ERROR_OCCURRED<"));
+            }
+            Ok(reply)
+        }
+    }
+
+    for s2 in [false, true] {
+        for fail in [false, true] {
+            let sim = sim(s2, false);
+            let lan = sim.lan();
+            queue(&sim, &lan, "Alpha");
+            let alpha = host(&sim, "Alpha");
+            let previous = soap::get_media_info(&lan, alpha).unwrap().uri;
+            let transport = ShortClip {
+                lan: &lan,
+                started: AtomicBool::new(false),
+                reads: AtomicUsize::new(0),
+                fail,
+            };
+            let journal = Journal::default();
+            let since = sim.soap_log().len();
+            announce(&sim, &lan, &transport, &["Alpha"], &journal);
+            let saved = journal.saved.lock().unwrap();
+            let report = saved.as_ref().unwrap().report.as_ref().unwrap();
+            if fail {
+                assert!(
+                    report.outcome.as_ref().is_err_and(|why| why.contains("ERROR_OCCURRED")),
+                    "{report:?}"
+                );
+            } else {
+                assert_eq!(report.outcome, Ok(fsonos_core::announce::Ending::Finished));
+            }
+            assert_eq!(soap::get_media_info(&lan, alpha).unwrap().uri, previous);
+            assert_eq!(
+                soap::get_transport_info(&lan, alpha).unwrap().state,
+                TransportState::Playing
+            );
+            assert_eq!(
+                sim.soap_log()[since..]
+                    .iter()
+                    .filter(|entry| {
+                        entry.action == "SetAVTransportURI"
+                            && entry.args.iter().any(|(name, value)| name == "CurrentURI" && value == CLIP)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+}

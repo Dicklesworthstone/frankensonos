@@ -330,38 +330,44 @@ pub(super) fn effects(
     Ok(())
 }
 
+/// A checkpoint already reads the owned clip twice. Carry both observations
+/// into the live watcher; only the final state is needed by restart recovery.
+#[derive(Clone, Copy)]
+pub(super) struct ClipObservation {
+    pub(super) last: TransportState,
+    pub(super) began: bool,
+    pub(super) failed: bool,
+}
+
 pub(super) fn established<T: Transport + ?Sized>(
     session: &mut Option<Session<'_>>,
     t: &T,
     effects: &mut recovery::Effects,
-) -> Result<(), CoreError> {
-    if let Some(session) = session {
-        session.record.effects = effects.clone();
-        match session.record.observe(t) {
-            Ok(Some(_)) => {
-                session.record.established = true;
-                // If durability fails after Play, cleanup cannot rely on the
-                // established marker. Preserve the attempted clip explicitly;
-                // its preparation receipt is not automatic restart authority.
-                if let Err(error) = session.save() {
-                    effects.preserve = Some(format!(
-                        "the announcement started but its ownership checkpoint failed; its current state was preserved: {error}"
-                    ));
-                    return Err(error);
-                }
+) -> Result<Option<ClipObservation>, CoreError> {
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    session.record.effects = effects.clone();
+    match session.record.observe(t) {
+        Ok(Some(observation)) => {
+            session.record.established = true;
+            if let Err(error) = session.save() {
+                effects.preserve = Some(format!(
+                    "the announcement started but its ownership checkpoint failed; its current state was preserved: {error}"
+                ));
+                return Err(error);
             }
-            result => {
-                let why = match result {
-                    Err(error) => error.to_string(),
-                    _ => "the installed announcement no longer has complete ownership evidence"
-                        .into(),
-                };
-                effects.preserve = Some(why.clone());
-                return Err(CoreError::Uncertain(why));
-            }
+            Ok(Some(observation))
+        }
+        result => {
+            let why = match result {
+                Err(error) => error.to_string(),
+                _ => "the installed announcement no longer has complete ownership evidence".into(),
+            };
+            effects.preserve = Some(why.clone());
+            Err(CoreError::Uncertain(why))
         }
     }
-    Ok(())
 }
 
 /// Every nested control mutation repeats the durable pre-dispatch admission,
@@ -574,11 +580,11 @@ impl Announcer {
                         .into(),
                 )
             })?;
-            if state != TransportState::Stopped {
+            if state.last != TransportState::Stopped {
                 let host = record.proof.host(&record.plan.lead)?;
                 let sent = soap::stop(&guarded, host);
                 let observed = record.observe(&guarded)?;
-                if observed != Some(TransportState::Stopped) {
+                if observed.map(|clip| clip.last) != Some(TransportState::Stopped) {
                     return Err(sent.err().map_or_else(
                         || {
                             CoreError::Uncertain(

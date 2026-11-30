@@ -59,6 +59,13 @@ impl From<String> for Interrupted {
     }
 }
 
+/// The listening interval begins when Play completes. The durable ownership
+/// check can outlast a short chime and already knows whether it started.
+pub(super) struct Start {
+    pub(super) at: Instant,
+    pub(super) checkpoint: Option<super::journal::ClipObservation>,
+}
+
 /// One deadline and ownership check shared by event and direct watchers.
 struct Watch<'a, T: Transport + ?Sized> {
     transport: &'a T,
@@ -69,6 +76,7 @@ struct Watch<'a, T: Transport + ?Sized> {
     started: Instant,
     deadline: Duration,
     began: bool,
+    renderer_failed: bool,
     /// Only a successful state read followed by an exact source read can rearm events.
     observed: Option<TransportState>,
     control: Option<&'a AnnouncementControl>,
@@ -125,7 +133,9 @@ impl<T: Transport + ?Sized> Watch<'_, T> {
         // Status is independent of state: a failed clip can still say
         // PLAYING/TRANSITIONING, or reach STOPPED without having delivered.
         // An explicit newer pause keeps its existing leave-alone semantics.
-        if info.status == "ERROR_OCCURRED" && state != TransportState::Paused {
+        if (self.renderer_failed || info.status == "ERROR_OCCURRED")
+            && state != TransportState::Paused
+        {
             return Err(Interrupted::Failed(
                 "announcement renderer reported ERROR_OCCURRED; delivery failed and the clip was not replayed"
                     .into(),
@@ -205,6 +215,7 @@ pub(super) fn wait<T: Transport + ?Sized>(
     household: &HouseholdState,
     plan: &GroupPlan,
     clip: &Clip,
+    start: Start,
     deadline: Duration,
     poll: Duration,
     incoming: Option<&Receiver<LiveEvent>>,
@@ -217,9 +228,10 @@ pub(super) fn wait<T: Transport + ?Sized>(
         plan,
         clip,
         host,
-        started: Instant::now(),
+        started: start.at,
         deadline,
-        began: false,
+        began: start.checkpoint.is_some_and(|clip| clip.began),
+        renderer_failed: start.checkpoint.is_some_and(|clip| clip.failed),
         observed: None,
         control,
     };

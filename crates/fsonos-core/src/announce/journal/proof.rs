@@ -1,7 +1,7 @@
 //! Fresh physical, group and clip evidence on both sides of a durable claim.
 
 use super::{
-    AnnouncementRecovery, CoreError, GroupPlan, HouseholdState, PlayerId, Transport,
+    AnnouncementRecovery, ClipObservation, CoreError, GroupPlan, HouseholdState, PlayerId, Transport,
     TransportState, recovery, soap,
 };
 use crate::Room;
@@ -341,7 +341,7 @@ impl AnnouncementRecovery {
     pub(super) fn observe<T: Transport + ?Sized>(
         &self,
         t: &T,
-    ) -> Result<Option<TransportState>, CoreError> {
+    ) -> Result<Option<ClipObservation>, CoreError> {
         let proof = (|| {
             self.layout(t)?;
             let host = self.proof.host(&self.plan.lead)?;
@@ -356,18 +356,18 @@ impl AnnouncementRecovery {
                 Ok(())
             };
             source()?;
-            let state = soap::get_transport_info(t, host)?.state;
+            let first = soap::get_transport_info(t, host)?;
             source()?;
             self.layout(t)?;
-            let after = soap::get_transport_info(t, host)?.state;
-            if state == TransportState::Paused || after == TransportState::Paused {
+            let last = soap::get_transport_info(t, host)?;
+            if first.state == TransportState::Paused || last.state == TransportState::Paused {
                 return Err(changed("the clip was manually paused"));
             }
             if !matches!(
-                state,
+                first.state,
                 TransportState::Playing | TransportState::Transitioning | TransportState::Stopped
             ) || !matches!(
-                after,
+                last.state,
                 TransportState::Playing | TransportState::Transitioning | TransportState::Stopped
             ) {
                 return Err(CoreError::Uncertain(
@@ -375,7 +375,13 @@ impl AnnouncementRecovery {
                 ));
             }
             source()?;
-            Ok(after)
+            Ok(ClipObservation {
+                last: last.state,
+                began: [first.state, last.state].into_iter().any(|state| {
+                    matches!(state, TransportState::Playing | TransportState::Transitioning)
+                }),
+                failed: first.status == "ERROR_OCCURRED" || last.status == "ERROR_OCCURRED",
+            })
         })();
         match proof {
             Ok(state) => Ok(Some(state)),

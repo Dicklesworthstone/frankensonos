@@ -113,6 +113,7 @@ fn recovery_read_keeps_source_events(renderer_failed: bool, during_stop: bool) {
         started: Instant::now(),
         deadline: Duration::from_millis(500),
         began: false,
+        renderer_failed: false,
         observed: None,
         control: None,
     };
@@ -202,6 +203,10 @@ fn a_short_clip_can_finish_before_the_first_watchdog_without_callbacks() {
         &household,
         &plan,
         &clip,
+        super::super::super::Start {
+            at: Instant::now(),
+            checkpoint: None,
+        },
         clip.duration,
         Duration::from_millis(1),
         Some(&incoming),
