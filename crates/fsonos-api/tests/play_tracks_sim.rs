@@ -356,36 +356,98 @@ fn a_replacement_of_direct_playback_retains_its_undo_barrier() {
 }
 
 #[test]
-fn first_play_in_an_unloaded_room_can_restore_silence_and_its_empty_queue() {
+fn first_play_with_a_zero_revision_empty_queue_can_restore_silence() {
     for generation in [1, 2] {
-        let rig = Rig::with_original_tracks(generation, false);
-        let lan = rig.sim.lan();
-        assert!(soap::get_media_info(&lan, rig.lead).unwrap().uri.is_empty());
-        let surface = rig.surface(policy());
-        let before = control::queue_removal::read(&lan, rig.lead).unwrap();
-        assert_eq!(before.revision, 0);
-        assert!(before.uris.is_empty());
-        surface.play_tracks(&Client::McpStdio, &request()).unwrap();
-        let preview = surface.preview_undo(&Client::McpStdio).unwrap().unwrap();
-        assert!(preview.undoable);
-        let marker = rig.sim.soap_log().len();
-        let undone = surface.undo_checked(&Client::McpStdio, preview.id).unwrap();
-        assert!(undone.failures.is_empty(), "{undone:?}");
-        assert!(rig.queue().is_empty());
-        assert_eq!(
-            soap::get_transport_info(&lan, rig.lead).unwrap().state,
-            TransportState::Stopped
-        );
-        assert_eq!(get_play_mode(&lan, rig.lead).unwrap(), PlayMode::ShuffleRepeatOne);
-        assert_eq!(rig.volumes(), [25, 25, 60]);
-        let writes = rig.writes_since(marker);
-        let removal = writes
-            .iter()
-            .find(|e| e.action == "RemoveTrackRangeFromQueue")
-            .unwrap();
-        assert!(removal.args.iter().any(|(k, v)| k == "UpdateID" && v != "0"));
-        assert!(writes.iter().all(|e| e.action != "Play" && e.action != "SetAVTransportURI"));
+        for selected in [false, true] {
+            let rig = Rig::with_original_tracks(generation, false);
+            let lan = rig.sim.lan();
+            if selected {
+                soap::play_from_queue(&lan, rig.lead, &rig.coordinator).unwrap();
+            }
+            let initial_uri = soap::get_media_info(&lan, rig.lead).unwrap().uri;
+            let queue_uri = format!("x-rincon-queue:{}#0", rig.coordinator.0);
+            assert_eq!(initial_uri, if selected { queue_uri.as_str() } else { "" });
+            let surface = rig.surface(policy());
+            let before = control::queue_removal::read(&lan, rig.lead).unwrap();
+            assert_eq!(before.revision, 0);
+            assert!(before.uris.is_empty());
+            surface.play_tracks(&Client::McpStdio, &request()).unwrap();
+            let preview = surface.preview_undo(&Client::McpStdio).unwrap().unwrap();
+            assert!(preview.undoable);
+            let marker = rig.sim.soap_log().len();
+            let undone = surface.undo_checked(&Client::McpStdio, preview.id).unwrap();
+            assert!(undone.failures.is_empty(), "{undone:?}");
+            assert!(rig.queue().is_empty());
+            assert_eq!(soap::get_media_info(&lan, rig.lead).unwrap().uri, queue_uri);
+            assert_eq!(
+                soap::get_transport_info(&lan, rig.lead).unwrap().state,
+                TransportState::Stopped
+            );
+            assert_eq!(
+                get_play_mode(&lan, rig.lead).unwrap(),
+                PlayMode::ShuffleRepeatOne
+            );
+            assert_eq!(rig.volumes(), [25, 25, 60]);
+            let writes = rig.writes_since(marker);
+            let removal = writes
+                .iter()
+                .find(|e| e.action == "RemoveTrackRangeFromQueue")
+                .unwrap();
+            assert!(removal.args.iter().any(|(k, v)| k == "UpdateID" && v != "0"));
+            assert!(
+                writes.iter().all(|entry| {
+                    entry.action != "Play" && entry.action != "SetAVTransportURI"
+                })
+            );
+        }
     }
+}
+
+#[test]
+fn a_missing_empty_queue_revision_cannot_authorize_first_play_undo() {
+    struct MissingRevision {
+        lan: SimLan,
+        omitted: AtomicBool,
+    }
+
+    impl Transport for MissingRevision {
+        fn soap_post(
+            &self,
+            host: IpAddr,
+            path: &str,
+            action: &str,
+            body: &str,
+        ) -> Result<String, ProtoError> {
+            let reply = self.lan.soap_post(host, path, action, body)?;
+            if action.trim_matches('"').ends_with("#Browse")
+                && body.contains("<ObjectID>Q:0</ObjectID>")
+            {
+                let without_revision = reply.replace("<UpdateID>0</UpdateID>", "");
+                if without_revision != reply {
+                    self.omitted.store(true, Ordering::Relaxed);
+                }
+                return Ok(without_revision);
+            }
+            Ok(reply)
+        }
+    }
+
+    let rig = Rig::with_original_tracks(2, false);
+    let wire = MissingRevision {
+        lan: rig.sim.lan(),
+        omitted: AtomicBool::new(false),
+    };
+    soap::play_from_queue(&wire.lan, rig.lead, &rig.coordinator).unwrap();
+    let marker = rig.sim.soap_log().len();
+    assert!(fsonos_core::actions::capture_queue_replacement_undo(
+        &wire,
+        &rig.households,
+        &rig.coordinator,
+        1,
+    )
+    .is_err());
+    assert!(wire.omitted.load(Ordering::Relaxed));
+    assert!(rig.writes_since(marker).is_empty());
 }
 
 #[test]

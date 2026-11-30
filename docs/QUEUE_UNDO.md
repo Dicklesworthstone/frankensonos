@@ -56,7 +56,9 @@ Use action history and the undo preview to inspect recovery eligibility.
 
 A stopped, empty queue can also be recovered after an ordinary playback
 replacement when it was the coordinator's selected source and had a known
-revision, boot and play mode. Undo verifies the entire replacement and group
+revision, boot and play mode. A never-filled selected queue can start at
+revision zero. Capture requires a successful native browse of the empty queue
+with an explicit numeric revision. Undo verifies the entire replacement and group
 before stopping playback, restores the original mode, then removes exactly
 the recorded range with its native revision. A newer queue edit or changed
 playback prevents removal. The rooms retain their current capped levels.

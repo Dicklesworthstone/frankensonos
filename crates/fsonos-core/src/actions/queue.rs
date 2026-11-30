@@ -83,7 +83,7 @@ impl PendingQueueUndo {
     /// A snapshot taken for undo must belong to the queue the edit will use.
     #[must_use]
     pub fn matches_before(&self, revision: u32, uris: &[String]) -> bool {
-        (revision != 0 || matches!(self.snapshot.source, SnapshotSource::Nothing))
+        (revision != 0 || (matches!(self.backup, Original::Empty { .. }) && uris.is_empty()))
             && self.before.revision == revision
             && self.before.uris == uris
     }

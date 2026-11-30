@@ -47,8 +47,8 @@ impl PendingQueueUndo {
         households: &[HouseholdState],
         at: i64,
     ) -> Result<(), CoreError> {
-        if matches!(self.snapshot.source, SnapshotSource::Nothing) {
-            let (now, _) = Proof::read_unloaded(t, households, &self.snapshot.coordinator, at)?;
+        if matches!(self.backup, super::Original::Empty { .. }) {
+            let now = Proof::read_empty(t, households, &self.snapshot, at)?;
             return self.before.check_observation(&now);
         }
         self.before.confirm(t, households, at).map(|_| ())

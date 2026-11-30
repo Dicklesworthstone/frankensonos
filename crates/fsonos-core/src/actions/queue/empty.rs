@@ -17,9 +17,7 @@ fn empty_revision(snapshot: &ZoneSnapshot) -> Option<u32> {
             track: 0,
             position_secs: 0,
             update_id,
-        } if update_id != 0
-            && snapshot.transport_state == TransportState::Stopped
-            && snapshot.play_mode.is_some() =>
+        } if snapshot.transport_state == TransportState::Stopped && snapshot.play_mode.is_some() =>
         {
             Some(update_id)
         }
@@ -33,20 +31,17 @@ pub(super) fn capture<T: Transport + ?Sized>(
     mut snapshot: ZoneSnapshot,
     at: i64,
 ) -> Result<PendingQueueUndo, CoreError> {
-    let (before, revision) = if matches!(snapshot.source, SnapshotSource::Nothing)
+    let before = Proof::read_empty(t, households, &snapshot, at)?;
+    let revision = if matches!(snapshot.source, SnapshotSource::Nothing)
         && snapshot.transport_state == TransportState::Stopped
     {
-        let (before, _) = Proof::read_unloaded(t, households, &snapshot.coordinator, at)?;
         // A generic no-source snapshot has no queue-mode bookmark. The
         // independent before/receipt proof binds the inactive queue's mode.
         snapshot.play_mode = before.playback.mode;
-        let revision = before.revision;
-        (before, revision)
+        before.revision
     } else {
-        let revision = empty_revision(&snapshot)
-            .ok_or_else(|| unavailable("the original queue is not known to be stopped and empty"))?;
-        let (before, _) = Proof::read(t, households, &snapshot.coordinator, true, at)?;
-        (before, revision)
+        empty_revision(&snapshot)
+            .ok_or_else(|| unavailable("the original queue is not known to be stopped and empty"))?
     };
     let boot_seq = before
         .binding

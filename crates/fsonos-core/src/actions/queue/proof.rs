@@ -2,7 +2,7 @@
 
 use super::unavailable;
 use crate::scenes::queue_backup::{self, Owner};
-use crate::snapshot::MemberLevel;
+use crate::snapshot::{MemberLevel, SnapshotSource, ZoneSnapshot};
 use crate::{CoreError, HouseholdState, control};
 use fsonos_proto::content::{self, BrowseFlag, QUEUE};
 use fsonos_proto::control as soap;
@@ -264,18 +264,28 @@ impl Proof {
         at: i64,
     ) -> Result<(Self, Owner), CoreError> {
         let source = format!("x-rincon-queue:{}#0", coordinator.0);
-        Self::read_source(t, households, coordinator, mode_known, at, &source)
+        Self::read_source(t, households, coordinator, mode_known, at, &source, false)
     }
 
-    /// Only the pre-play observation of a stopped room with no source can
-    /// carry a zero revision. That value never authorizes a removal.
-    pub(super) fn read_unloaded<T: Transport + ?Sized>(
+    /// The original empty queue can legitimately start at revision zero. This
+    /// read independently proves its emptiness and source and never authorizes
+    /// removal. All post-action observations use the strict native-queue path.
+    pub(super) fn read_empty<T: Transport + ?Sized>(
         t: &T,
         households: &[HouseholdState],
-        coordinator: &PlayerId,
+        snapshot: &ZoneSnapshot,
         at: i64,
-    ) -> Result<(Self, Owner), CoreError> {
-        Self::read_source(t, households, coordinator, true, at, "")
+    ) -> Result<Self, CoreError> {
+        let coordinator = &snapshot.coordinator;
+        let source = match snapshot.source {
+            SnapshotSource::Nothing => String::new(),
+            SnapshotSource::Queue { track: 0, .. } => {
+                format!("x-rincon-queue:{}#0", coordinator.0)
+            }
+            _ => return Err(unavailable("the original source was not empty")),
+        };
+        Self::read_source(t, households, coordinator, true, at, &source, true)
+            .map(|(proof, _)| proof)
     }
 
     fn read_source<T: Transport + ?Sized>(
@@ -285,6 +295,7 @@ impl Proof {
         mode_known: bool,
         at: i64,
         source: &str,
+        original_empty: bool,
     ) -> Result<(Self, Owner), CoreError> {
         let started = Instant::now();
         let binding = Binding::read(t, households, coordinator)?;
@@ -299,7 +310,8 @@ impl Proof {
         owner.confirm(t, host, coordinator)?;
         binding.confirm(t, households)?;
         let head = content::browse(t, host, QUEUE, BrowseFlag::DirectChildren, 0, 1)?;
-        if (queue.update_id == 0 && !source.is_empty())
+        if (queue.update_id == 0 && !original_empty)
+            || (original_empty && (head.number_returned != 0 || !head.objects.is_empty()))
             || head.update_id != queue.update_id
             || usize::try_from(head.total_matches).ok() != Some(queue.objects.len())
         {
@@ -320,7 +332,7 @@ impl Proof {
             .ok_or_else(|| unavailable("a queue entry has no renderer identity"))?;
         let playback = Playback::from_owner(&owner);
         if playback.source != source
-            || (source.is_empty()
+            || (original_empty
                 && (!uris.is_empty()
                     || !playback.metadata.is_empty()
                     || playback.state != TransportState::Stopped
