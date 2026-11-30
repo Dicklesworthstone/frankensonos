@@ -9,6 +9,82 @@ private enum MusicLibraryMode: String, CaseIterable {
     }
 }
 
+@MainActor private struct SavedPlaylistSearch: View {
+    let model: RemoteModel
+    let request: SonosPlaylistContentsRequest
+    let page: SonosPlaylistContents
+
+    private struct Search {
+        let id = UUID()
+        let query: String
+        let offset: UInt32
+    }
+
+    @State private var text = ""
+    @State private var pending: Search?
+    @State private var matches: SonosPlaylistSearchPage?
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                TextField("Find a title, artist or album", text: Binding(
+                    get: { text },
+                    set: { text = $0; pending = nil; matches = nil; problem = nil }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { start(at: 0) }
+                Button("Find") { start(at: 0) }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pending != nil)
+            }
+            if pending != nil { ProgressView("Searching playlist…").controlSize(.small) }
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.circle").font(.caption)
+            }
+            if let matches {
+                if matches.items.isEmpty {
+                    Text(matches.complete && matches.offset == 0 ? "No matching tracks." : "No matches in this section.")
+                        .font(.callout)
+                }
+                ForEach(matches.items) { item in
+                    Button {
+                        model.openSonosPlaylistMatch(item, in: matches, from: request)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text("\(item.position). \(item.title.isEmpty ? "Untitled entry" : item.title)")
+                            Text([item.creator, item.album].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityHint("Opens this saved position in the playlist.")
+                }
+                if let next = matches.nextOffset {
+                    Button("Continue after position \(next)") { start(at: next) }
+                }
+            }
+        }
+        .task(id: pending?.id) {
+            guard let search = pending else { return }
+            do {
+                let found = try await model.findSonosPlaylistTracks(search.query, offset: search.offset,
+                                                                    page: page, request: request)
+                try Task.checkCancellation()
+                guard pending?.id == search.id else { return }
+                matches = found
+            } catch {
+                guard !Task.isCancelled && pending?.id == search.id else { return }
+                if !(error is CancellationError) { problem = error.localizedDescription }
+            }
+            pending = nil
+        }
+    }
+
+    private func start(at offset: UInt32) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending == nil else { return }
+        matches = nil; problem = nil; pending = Search(query: text, offset: offset)
+    }
+}
+
 @MainActor struct MusicPanels: View {
     @ObservedObject var bridge: RemoteBridge
     @State private var search = ""
@@ -302,6 +378,10 @@ private enum MusicLibraryMode: String, CaseIterable {
                     }
                     Spacer()
                     sonosPlaylistMenu(page.playlist, in: zone)
+                }
+                if page.total > 0 {
+                    SavedPlaylistSearch(model: model, request: request, page: page)
+                        .id(request.zone.id).id(page.playlist.id).id(page.revision)
                 }
                 Text("Add up to ten observed entries to a selection, in any order. Add the same entry again for an intentional repeat. The playlist menu above still plays or queues the complete saved playlist.")
                     .font(.caption).foregroundStyle(.secondary)

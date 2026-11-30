@@ -40,6 +40,7 @@ public struct RemoteResult: Identifiable, Sendable {
     public private(set) var sonosPlaylists: [SonosPlaylist] = [] { willSet { onChange?() } }
     public private(set) var sonosPlaylistContents: SonosPlaylistContents? { willSet { onChange?() } }
     public private(set) var sonosPlaylistRequest: SonosPlaylistContentsRequest? { willSet { onChange?() } }
+    private var expectedSonosMatch: SonosPlaylistItem?
     public private(set) var sonosPlaylistTracks = SonosPlaylistTracksDraft() { willSet { onChange?() } }
     public private(set) var lineInCatalog: LineInCatalog? { willSet { onChange?() } }
     public private(set) var dj: DJStatus? { willSet { onChange?() } }
@@ -348,6 +349,33 @@ public struct RemoteResult: Identifiable, Sendable {
         } catch { panelProblem = error.localizedDescription }
     }
 
+    public func findSonosPlaylistTracks(_ query: String, offset: UInt32, page: SonosPlaylistContents,
+                                        request: SonosPlaylistContentsRequest) async throws -> SonosPlaylistSearchPage {
+        guard active && !stopped && panel == .sonosPlaylists && !panelLoading,
+              sonosPlaylistContents == page, sonosPlaylistRequest == request else { throw CancellationError() }
+        let epoch = panelEpoch
+        let result = try await client.searchSonosPlaylist(page, from: request, query: query, offset: offset)
+        guard active && !stopped && panelEpoch == epoch, sonosPlaylistContents == page,
+              sonosPlaylistRequest == request else { throw CancellationError() }
+        return result
+    }
+
+    public func openSonosPlaylistMatch(_ item: SonosPlaylistItem, in result: SonosPlaylistSearchPage,
+                                       from request: SonosPlaylistContentsRequest) {
+        guard active && !stopped && panel == .sonosPlaylists && !panelLoading,
+              sonosPlaylistRequest == request, let page = sonosPlaylistContents,
+              result.playlist.sameSelection(as: page.playlist), result.revision.utf8.elementsEqual(page.revision.utf8),
+              result.total == page.total, result.zone.utf8.elementsEqual(page.zone.utf8), item.position > 0,
+              result.items.contains(where: { SonosPlaylistTracksDraft.sameOccurrence(item, $0) }),
+              let zone = selectedZone, request.zone.sameGroup(as: zone) else { return }
+        do {
+            let destination = try SonosPlaylistContentsRequest(playlist: page.playlist, in: zone,
+                offset: item.position - 1, expectedRevision: page.revision)
+            invalidatePanel(preservingSonosTracks: true)
+            expectedSonosMatch = item; sonosPlaylistRequest = destination; refreshPanel()
+        } catch { panelProblem = error.localizedDescription }
+    }
+
     public func closeSonosPlaylist() {
         guard active && !stopped && panel == .sonosPlaylists else { return }
         invalidatePanel(); refreshPanel()
@@ -644,7 +672,7 @@ public struct RemoteResult: Identifiable, Sendable {
         panelEpoch &+= 1
         panelTask?.cancel(); panelPending = false; catalogPanelPending = false
         queue = nil; favorites = []; dj = nil; moods = []; hits = []; scenes = []; scenesObservedAt = nil; sleepTimer = nil; sleepObservedAt = nil
-        sonosPlaylists = []; sonosPlaylistContents = nil; sonosPlaylistRequest = nil
+        sonosPlaylists = []; sonosPlaylistContents = nil; sonosPlaylistRequest = nil; expectedSonosMatch = nil
         lineInCatalog = nil
         schedules = []; schedulesObservedAt = nil; scheduleScenes = []; scheduleScenesProblem = nil
         panelProblem = nil
@@ -666,7 +694,7 @@ public struct RemoteResult: Identifiable, Sendable {
         let zone = selectedZone
         panelPending = false; panelLoading = true; panelProblem = nil
         let token = panelEpoch, panel = panel, offset = queueOffset, query = query, client = client
-        let sonosRequest = sonosPlaylistRequest
+        let sonosRequest = sonosPlaylistRequest, expectedMatch = expectedSonosMatch
         panelTask = Task { [weak self] in
             do {
                 let answer: PanelAnswer
@@ -728,6 +756,11 @@ public struct RemoteResult: Identifiable, Sendable {
                     case .sonosPlaylists(let value): self.sonosPlaylists = value
                     case .sonosContents(let value):
                         guard let sonosRequest else { throw ContractError.invalid("The saved playlist read has no source observation.") }
+                        if let expectedMatch {
+                            guard let first = value.items.first, SonosPlaylistTracksDraft.sameOccurrence(first, expectedMatch) else {
+                                throw ContractError.invalid("The saved playlist entry changed. Read the playlist and search again.")
+                            }
+                        }
                         try self.sonosPlaylistTracks.observe(value, request: sonosRequest)
                         self.sonosPlaylistContents = value
                     case .lineIn(let value): self.lineInCatalog = value

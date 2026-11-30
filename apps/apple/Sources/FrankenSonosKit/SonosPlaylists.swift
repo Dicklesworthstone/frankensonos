@@ -167,6 +167,37 @@ public struct SonosPlaylistContents: Decodable, Equatable, Sendable {
     }
 }
 
+public struct SonosPlaylistSearchPage: Decodable, Equatable, Sendable {
+    public let zone: String
+    public let playlist: SonosPlaylist
+    public let query: String
+    public let revision: String
+    public let total: UInt32
+    public let offset: UInt32
+    public let scanned: UInt32
+    public let complete: Bool
+    public let nextOffset: UInt32?
+    public let items: [SonosPlaylistItem]
+
+    func validated(from page: SonosPlaylistContents, query term: String, offset start: UInt32) throws -> Self {
+        let end = UInt64(offset) + UInt64(scanned)
+        guard playlist.sameSelection(as: page.playlist), zone.utf8.elementsEqual(page.zone.utf8),
+              revision.utf8.elementsEqual(page.revision.utf8), total == page.total,
+              query.utf8.elementsEqual(term.utf8), offset == start, scanned <= 500,
+              end <= UInt64(total), scanned > 0 || offset == total,
+              complete == (end == UInt64(total)), nextOffset == (complete ? nil : UInt32(exactly: end)),
+              items.count <= 50 else { throw ClientError.unreadable }
+        var previous = offset
+        for item in items {
+            guard item.position > previous, UInt64(item.position) <= end,
+                  [item.title, item.creator ?? "", item.album ?? "", item.uri ?? ""].allSatisfy({ $0.utf8.count <= 65_536 })
+            else { throw ClientError.unreadable }
+            previous = item.position
+        }
+        return self
+    }
+}
+
 extension DaemonClient {
     public func sonosPlaylists(_ zone: Zone) async throws -> [SonosPlaylist] {
         _ = try zone.validated()
@@ -187,5 +218,26 @@ extension DaemonClient {
         let page = try await get(SonosPlaylistContents.self, ["sonos", "playlists", "contents"], query: request.queryItems)
         try Task.checkCancellation()
         return try page.validated(for: request)
+    }
+
+    public func searchSonosPlaylist(_ page: SonosPlaylistContents, from request: SonosPlaylistContentsRequest,
+                                    query: String, offset: UInt32 = 0) async throws -> SonosPlaylistSearchPage {
+        _ = try page.validated(for: request)
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard offset <= page.total, query.utf8.count <= 1_024,
+              !query.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              term.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) else {
+            throw ContractError.invalid("Enter a title, artist or album, up to 1024 bytes.")
+        }
+        let fields = [URLQueryItem(name: "zone", value: request.zone.id.address),
+                      URLQueryItem(name: "playlist", value: page.playlist.id),
+                      URLQueryItem(name: "query", value: term),
+                      URLQueryItem(name: "offset", value: String(offset)),
+                      URLQueryItem(name: "limit", value: "50"),
+                      URLQueryItem(name: "expected_revision", value: page.revision)]
+        try Task.checkCancellation()
+        let result = try await get(SonosPlaylistSearchPage.self, ["sonos", "playlists", "search"], query: fields)
+        try Task.checkCancellation()
+        return try result.validated(from: page, query: term, offset: offset)
     }
 }

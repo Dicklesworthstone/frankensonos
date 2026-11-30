@@ -34,6 +34,7 @@ private actor NativePlaylistsTransport: DaemonTransport {
     var uri = "fixture:current"
     var loseWrite = false
     var malformedWrite = false
+    var changeOpenedEntry = false
     var holdPath: String?
     var waiting = false
     private var waiter: CheckedContinuation<Void, Never>?
@@ -48,6 +49,7 @@ private actor NativePlaylistsTransport: DaemonTransport {
     var writes: [URLRequest] { requests.filter { $0.httpMethod == "POST" } }
     func replace(_ values: [SonosPlaylist]) { playlists = values }
     func changeQueue() { revision = "queue-r2" }
+    func replaceOpenedEntry() { changeOpenedEntry = true }
     func changeTrack() { uri = "fixture:next" }
     func failWrite(malformed: Bool = false) { loseWrite = !malformed; malformedWrite = malformed }
     func hold(_ path: String) { holdPath = path }
@@ -86,8 +88,25 @@ private actor NativePlaylistsTransport: DaemonTransport {
             return HTTPReply(data: try JSONEncoder().encode(body), status: 200)
         }
         if path == "/sonos/playlists" { return HTTPReply(data: try encoder.encode(observed), status: 200) }
+        if path == "/sonos/playlists/search" {
+            let fields = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
+            let offset = fields.first { $0.name == "offset" }?.value
+            let first = offset == "0"
+            return HTTPReply(data: try nativeContents([
+                "query": .string("Repeated + Bach"), "offset": .integer(first ? 0 : 1),
+                "scanned": .integer(first ? 1 : 2), "complete": .bool(!first),
+                "next_offset": first ? .integer(1) : .null,
+                "items": .array([.object(["position": .integer(first ? 1 : 2),
+                    "title": .string("Repeated"), "uri": .string("fixture:repeat")])])]), status: 200)
+        }
         if path == "/sonos/playlists/contents" {
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
+            if query.first(where: { $0.name == "offset" })?.value == "1" {
+                return HTTPReply(data: try nativeContents(["offset": .integer(1), "next_offset": .null,
+                    "items": .array([.object(["position": .integer(2), "title": .string("Repeated"),
+                        "uri": .string(changeOpenedEntry ? "fixture:changed" : "fixture:repeat")]),
+                        .object(["position": .integer(3), "title": .string("Unavailable")])])]), status: 200)
+            }
             if query.first(where: { $0.name == "offset" })?.value == "2" {
                 return HTTPReply(data: try nativeContents(["offset": .integer(2), "next_offset": .null,
                     "items": .array([.object(["position": .integer(3), "title": .string("Unavailable")])])]), status: 200)
@@ -268,6 +287,47 @@ private func nativePlaylistWait(_ condition: @Sendable () async -> Bool) async t
 }
 
 @Suite("Saved Sonos playlist native screen") struct SonosPlaylistScreenTests {
+    @Test(arguments: [false, true]) @MainActor
+    func searchOpensTheExactDuplicateAndPreservesReviewedChoices(changed: Bool) async throws {
+        let transport = NativePlaylistsTransport(), model = RemoteModel(client: try nativePlaylistClient(transport))
+        model.resume(); defer { model.stop(); transport.output.finish() }
+        try await nativePlaylistScreenWait { model.selectedZone != nil && !model.panelLoading }
+        model.show(.sonosPlaylists)
+        try await nativePlaylistScreenWait { !model.panelLoading && !model.sonosPlaylists.isEmpty }
+        let zone = try #require(model.selectedZone)
+        model.openSonosPlaylist(nativePlaylist(), in: zone)
+        try await nativePlaylistScreenWait { model.sonosPlaylistContents != nil && !model.panelLoading }
+        let page = try #require(model.sonosPlaylistContents), request = try #require(model.sonosPlaylistRequest)
+        model.addSonosPlaylistTrack(page.items[0], from: page, request: request, in: zone)
+        let first = try await model.findSonosPlaylistTracks(" Repeated + Bach ", offset: 0, page: page, request: request)
+        #expect(first.items.map(\.position) == [1])
+        let next = try #require(first.nextOffset)
+        let second = try await model.findSonosPlaylistTracks(first.query, offset: next, page: page, request: request)
+        #expect(second.complete && second.items.map(\.position) == [2])
+        let calls = await transport.requests.filter { $0.url?.path == "/sonos/playlists/search" }
+        #expect(calls.count == 2)
+        for call in calls {
+            let fields = URLComponents(url: call.url!, resolvingAgainstBaseURL: false)!.queryItems!
+            #expect(fields.contains(URLQueryItem(name: "zone", value: zone.id.address)))
+            #expect(fields.contains(URLQueryItem(name: "expected_revision", value: page.revision)))
+            #expect(fields.contains(URLQueryItem(name: "playlist", value: "SQ:7")))
+            #expect(fields.contains(URLQueryItem(name: "query", value: "Repeated + Bach")))
+        }
+        if changed { await transport.replaceOpenedEntry() }
+        model.openSonosPlaylistMatch(second.items[0], in: second, from: request)
+        try await nativePlaylistScreenWait { !model.panelLoading }
+        if changed {
+            #expect(model.sonosPlaylistContents == nil && model.panelProblem != nil)
+            #expect(model.sonosPlaylistTracks.choices.isEmpty)
+        } else {
+            let opened = try #require(model.sonosPlaylistContents), current = try #require(model.sonosPlaylistRequest)
+            #expect(opened.items.first?.position == 2 && model.sonosPlaylistTracks.choices.count == 1)
+            model.addSonosPlaylistTrack(opened.items[0], from: opened, request: current, in: zone)
+            #expect(model.sonosPlaylistTracks.choices.map(\.item.position) == [1, 2])
+        }
+        #expect(await transport.writes.isEmpty)
+    }
+
     @Test @MainActor func browsingAndPageChangesStayReadOnlyThenUseSharedReview() async throws {
         let transport = NativePlaylistsTransport(), model = RemoteModel(client: try nativePlaylistClient(transport))
         model.resume(); defer { model.stop(); transport.output.finish() }
@@ -303,6 +363,26 @@ private func nativePlaylistWait(_ condition: @Sendable () async -> Bool) async t
         #expect(model.sonosPlaylists.first?.title == "New household")
         model.prepareSonosPlaylist(nativePlaylist(), in: before, action: .play)
         #expect(model.review == nil && model.actionPhase == .idle)
+        #expect(await transport.writes.isEmpty)
+    }
+
+    @Test @MainActor func aLateSearchIsDiscardedAfterThePlaylistIsClosed() async throws {
+        let transport = NativePlaylistsTransport(), model = RemoteModel(client: try nativePlaylistClient(transport))
+        model.resume(); defer { model.stop(); transport.output.finish() }
+        try await nativePlaylistScreenWait { model.selectedZone != nil && !model.panelLoading }
+        model.show(.sonosPlaylists)
+        try await nativePlaylistScreenWait { !model.panelLoading && !model.sonosPlaylists.isEmpty }
+        let zone = try #require(model.selectedZone)
+        model.openSonosPlaylist(nativePlaylist(), in: zone)
+        try await nativePlaylistScreenWait { model.sonosPlaylistContents != nil && !model.panelLoading }
+        let page = try #require(model.sonosPlaylistContents), request = try #require(model.sonosPlaylistRequest)
+        await transport.hold("/sonos/playlists/search")
+        let pending = Task { try await model.findSonosPlaylistTracks("Repeated + Bach", offset: 0, page: page, request: request) }
+        try await nativePlaylistWait { await transport.waiting }
+        model.closeSonosPlaylist()
+        await transport.release()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(model.sonosPlaylistRequest == nil)
         #expect(await transport.writes.isEmpty)
     }
 
