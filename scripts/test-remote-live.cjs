@@ -328,3 +328,88 @@ test('write failures release their separate deadline without replay or a false c
   assert.equal(writes, 1); assert.equal(request.signal.aborted, false); assert.equal(time.pending, 0);
   await time.tick(120000); assert.equal(writes, 1); assert.equal(request.signal.aborted, false);
 });
+
+const speakerDiscovery = vm.runInNewContext(source.replace(/\nstart\(\);\s*$/, '') + '\nSpeakerDiscovery;', { setTimeout, clearTimeout });
+
+function scanPanel(scan, reload, timing = {}) {
+  const status = { textContent: '', hidden: true };
+  const button = { addEventListener(name, action) { if (name === 'click') this.click = action; } };
+  const panel = speakerDiscovery.mount({ button, status, scan, reload, ...timing });
+  return { button, status, panel };
+}
+
+test('explicit discovery coalesces clicks and refreshes rooms after a validated partial survey', async () => {
+  const pending = deferred();
+  let requests = 0, reads = 0;
+  const { button, status } = scanPanel(() => { ++requests; return pending.promise; }, () => { ++reads; });
+  assert.equal(requests, 0);
+  const work = button.click();
+  await button.click();
+  assert.equal(button.disabled, true);
+  assert.equal(requests, 1);
+  pending.resolve({ players: [{ room: 'Kitchen', household: 'S1' }, { room: 'Studio', household: 'S2' }],
+    unreachable: [['192.0.2.1', 'Timed out']], ssdp_error: 'Multicast unavailable' });
+  await work;
+  assert.equal(reads, 1);
+  assert.equal(button.disabled, false);
+  assert.match(status.textContent, /Kitchen · S1.*Studio · S2.*192.0.2.1.*Timed out.*Multicast unavailable/);
+});
+
+test('discovery preserves a refusal and Retry-After without resending a request', async () => {
+  let requests = 0, now = 200, wake;
+  const { button, status } = scanPanel(async () => {
+    ++requests;
+    throw Object.assign(new Error('Speaker scan declined'), { code: 'POLICY_DENIED', hint: 'Contact the owner.', retryAfter: 4000 });
+  }, () => assert.fail('no inventory read after refusal'), {
+    now: () => now, schedule: (fn) => { wake = fn; return 1; }, cancel() {},
+  });
+  await button.click();
+  assert.match(status.textContent, /POLICY_DENIED.*declined.*owner.*4 seconds/);
+  assert.equal(button.disabled, true);
+  await button.click();
+  assert.equal(requests, 1);
+  now += 4000; wake();
+  assert.equal(button.disabled, false);
+  assert.equal(requests, 1);
+});
+
+test('a late scan cannot publish across navigation and malformed results cannot enable controls', async () => {
+  const pending = deferred();
+  let scans = 0, reads = 0;
+  const { button, panel, status } = scanPanel(() => ++scans === 1 ? pending.promise : { players: [] }, () => { ++reads; });
+  const work = button.click();
+  panel.suspend(); panel.resume();
+  pending.resolve({ players: [], unreachable: [], ssdp_error: null });
+  await work;
+  assert.equal(reads, 0);
+  await button.click();
+  assert.equal(reads, 0);
+  assert.match(status.textContent, /could not be read/);
+});
+
+test('a lost discovery reply is a single survey read and carries no uncertain playback warning', async () => {
+  let attempts = 0;
+  const call = vm.runInNewContext(source.replace(/\nstart\(\);\s*$/, '') + '\ncall;', {
+    AbortController, URLSearchParams, setTimeout, clearTimeout,
+    fetch: async (url, init) => {
+      assert.equal(url, '/discovery/refresh');
+      assert.equal(init.method, 'POST');
+      assert.equal(init.body, '{}');
+      ++attempts;
+      throw new Error('scan reply lost');
+    },
+  });
+  await assert.rejects(call('discover', { body: {} }), e => e.code === 'REMOTE_NETWORK_ERROR' && !e.uncertain);
+  assert.equal(attempts, 1);
+});
+
+test('a daemon reporting no rooms replaces the initial loading message with recovery', async () => {
+  const main = { replaceChildren(node) { this.text = node.textContent; } };
+  const doc = { getElementById: id => id === 'households' ? main : null, createElement: () => ({}) };
+  const load = vm.runInNewContext(source.replace(/\nstart\(\);\s*$/, '') + '\nloadZones;', {
+    document: doc, setTimeout, clearTimeout, AbortController, URLSearchParams,
+    fetch: async () => ({ ok: false, status: 409, text: async () => JSON.stringify({ code: 'NOT_READY', detail: 'No Sonos rooms answered' }) }),
+  });
+  await assert.rejects(load(), e => e.code === 'NOT_READY');
+  assert.match(main.text, /No speakers.*Find speakers/);
+});

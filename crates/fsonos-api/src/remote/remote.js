@@ -6,6 +6,7 @@
 
 const ROUTES = {
   zones: ['GET', '/zones'],
+  discover: ['POST', '/discovery/refresh'],
   state: ['GET', '/zones/{room}/state'],
   djStatus: ['GET', '/zones/{room}/dj'],
   moods: ['GET', '/dj/moods'],
@@ -65,6 +66,7 @@ const RequestRemote = (() => {
       || /^\/zones\/[^/]+\/queue\/search$/.test(pathname) ? 60000 : READ_TIMEOUT;
     // Queue expansion, scene fades and spoken announcements can legitimately
     // outlast ordinary controls. Do not interrupt them at a read's deadline.
+    if (pathname === '/discovery/refresh') return 45000;
     if (pathname === '/announce') return ANNOUNCE_TIMEOUT;
     if (pathname === '/queue' || pathname === '/queue/tracks' || pathname === '/queue/selection' || pathname === '/play/tracks' || pathname === '/sources/control' || pathname === '/sleep' || pathname === '/pause/fade' || pathname === '/sonos/playlists/play' || pathname === '/sonos/playlists/tracks'
         || /^\/sonos\/playlists\/(?:remove-tracks|move-tracks|append-tracks|add-tracks)$/.test(pathname) || pathname.startsWith('/dj/')
@@ -87,6 +89,10 @@ const RequestRemote = (() => {
     const readers = new Set();
     const send = async function request(where, init) {
       const read = init.method === 'GET';
+      // A fresh speaker survey uses POST but cannot change playback. It runs
+      // only on an explicit request, including after timeouts and lost replies.
+      const scan = init.method === 'POST' && where === '/discovery/refresh';
+      const observation = read || scan;
       const timeout = timeoutFor(init.method, where);
       const ends = now() + timeout;
       const controller = new AbortController();
@@ -100,11 +106,11 @@ const RequestRemote = (() => {
         return error;
       };
       if (init.signal?.aborted) throw failure('REMOTE_CANCELLED', 'The request was cancelled before sending.');
-      const timedOut = failure(read ? 'REMOTE_READ_TIMEOUT' : 'REMOTE_OUTCOME_UNKNOWN',
-        read ? 'The state request timed out. Refresh to read it again.'
-          : 'The action did not return a confirmation in time.', !read);
-      const cancelled = failure(read ? 'REMOTE_READ_CANCELLED' : 'REMOTE_OUTCOME_UNKNOWN',
-        read ? 'The state request was cancelled.' : 'The action was cancelled before its result was confirmed.', !read);
+      const timedOut = failure(observation ? 'REMOTE_READ_TIMEOUT' : 'REMOTE_OUTCOME_UNKNOWN',
+        scan ? 'The speaker scan timed out. You can run Find speakers again.' : read ? 'The state request timed out. Refresh to read it again.'
+          : 'The action did not return a confirmation in time.', !observation);
+      const cancelled = failure(observation ? 'REMOTE_READ_CANCELLED' : 'REMOTE_OUTCOME_UNKNOWN',
+        observation ? 'The state request was cancelled.' : 'The action was cancelled before its result was confirmed.', !observation);
       const expired = new Promise((_, reject) => { rejectStopped = reject; });
       const stop = (error) => {
         if (finished) return;
@@ -118,7 +124,7 @@ const RequestRemote = (() => {
       };
       const onAbort = () => stop(cancelled);
       init.signal?.addEventListener('abort', onAbort, { once: true });
-      if (read) readers.add(onAbort);
+      if (observation) readers.add(onAbort);
       deadline = schedule(() => stop(timedOut), timeout);
       const run = async () => {
         for (let attempt = 0; ; attempt++) {
@@ -132,9 +138,9 @@ const RequestRemote = (() => {
               text = await answer.text();
             } catch (cause) {
               if (finished) throw stoppedWith;
-              const error = failure(read ? 'REMOTE_NETWORK_ERROR' : 'REMOTE_OUTCOME_UNKNOWN',
-                read ? 'Could not read the current state. Check the connection to FrankenSonos.'
-                  : 'The connection ended before this action was confirmed.', !read);
+              const error = failure(observation ? 'REMOTE_NETWORK_ERROR' : 'REMOTE_OUTCOME_UNKNOWN',
+                observation ? 'Could not read the current state. Check the connection to FrankenSonos.'
+                  : 'The connection ended before this action was confirmed.', !observation);
               error.cause = cause;
               throw error;
             }
@@ -145,7 +151,7 @@ const RequestRemote = (() => {
               const detail = data && typeof data.detail === 'string' && data.detail
                 ? data.detail : `${init.method} ${where}: ${answer.status}`;
               const error = failure(data && typeof data.code === 'string' ? data.code : 'HTTP_ERROR',
-                detail, !read && (answer.status >= 500 || answer.status === 408));
+                detail, !observation && (answer.status >= 500 || answer.status === 408));
               error.status = answer.status;
               // Preserve per-target failures for the reviewed source controller.
               // It validates every returned identity against its original review.
@@ -158,8 +164,8 @@ const RequestRemote = (() => {
             // Empty/malformed successes cannot acknowledge a write. JSON null
             // and a genuine 204 remain valid for endpoints with no result.
             if (!decoded && answer.status !== 204) {
-              throw failure(read ? 'REMOTE_INVALID_RESPONSE' : 'REMOTE_OUTCOME_UNKNOWN',
-                'The daemon returned an unreadable response.', !read);
+              throw failure(observation ? 'REMOTE_INVALID_RESPONSE' : 'REMOTE_OUTCOME_UNKNOWN',
+                'The daemon returned an unreadable response.', !observation);
             }
             return data;
           } catch (error) {
@@ -381,7 +387,15 @@ async function loadZones(skipTargets = []) {
   let zones;
   try { zones = checkedZones(await call('zones')); }
   catch (error) {
-    if (version === house.readVersion) for (const parts of house.cards.values()) notifyCard(parts, 'stale');
+    if (version === house.readVersion) {
+      for (const parts of house.cards.values()) notifyCard(parts, 'stale');
+      if (!house.zones.length) {
+        const message = error.code === 'NOT_READY' ? 'No speakers found yet. Use Find speakers to search again.'
+          : [error.message, error.hint].filter(Boolean).join(' ');
+        $('households').replaceChildren(el('p', { class: 'empty', text: message }));
+        house.layout = null;
+      }
+    }
     throw error;
   }
   if (version !== house.readVersion) return;
@@ -1466,8 +1480,95 @@ function pauseEverywhere() {
     });
 }
 
+/** A scan reports what the selected daemon found. Only GET /zones can supply
+ * the coordinators and memberships that enable the transport controls. */
+const SpeakerDiscovery = (() => {
+  function discoveryReport(value) {
+    const text = entry => typeof entry === 'string' && entry.trim() !== '';
+    if (!Array.isArray(value?.players) || !Array.isArray(value.unreachable)
+        || (value.ssdp_error !== null && !text(value.ssdp_error))
+        || !value.players.every(p => p && text(p.household) && text(p.room || p.model || p.ip))
+        || !value.unreachable.every(pair => Array.isArray(pair) && pair.length === 2 && text(pair[0]) && text(pair[1]))) {
+      throw new Error('The discovery results could not be read. Find speakers again.');
+    }
+    const players = value.players.map(p => `${p.room || p.model || p.ip} · ${p.household}`);
+    const issues = value.unreachable.map(([address, reason]) => `${address}: ${reason}`);
+    if (value.ssdp_error) issues.push(`LAN discovery: ${value.ssdp_error}`);
+    return { players, issues };
+  }
+  function mount({ button, status, scan, reload, now = Date.now,
+    schedule = setTimeout, cancel = clearTimeout }) {
+    let busy = false, retryAt = 0, timer = null, generation = 0, active = true;
+    function show(message) {
+      status.textContent = message;
+      status.hidden = !message;
+    }
+    function update() {
+      if (timer !== null) cancel(timer);
+      timer = null;
+      const wait = retryAt - now();
+      button.disabled = busy || !active || wait > 0;
+      if (active && wait > 0 && Number.isFinite(wait)) {
+        timer = schedule(update, Math.min(wait, 2147483647));
+      }
+    }
+    async function find() {
+      if (!active || busy || now() < retryAt) return;
+      const token = generation;
+      busy = true;
+      update();
+      show('Looking for speakers on the daemon’s network…');
+      try {
+        const result = discoveryReport(await scan());
+        if (!active || token !== generation) return;
+        let found = result.players.length ? 'Found ' + result.players.join(', ') + '.' : 'No speakers answered the scan.';
+        if (result.issues.length) found += ' ' + result.issues.join(' · ');
+        show(found);
+        try { await reload(); } catch (error) {
+          if (active && token === generation && !(error.code === 'NOT_READY' && !result.players.length)) {
+            show(found + ' Room controls could not be refreshed. ' + error.message);
+          }
+        }
+      } catch (error) {
+        if (!active || token !== generation) return;
+        const wait = Math.max(0, error.retryAfter || 0);
+        retryAt = now() + wait;
+        const retry = wait && Number.isFinite(wait) ? 'Try again in ' + Math.ceil(wait / 1000) + ' seconds.' : '';
+        show([error.code, error.message, error.hint, retry].filter(Boolean).join(' · '));
+      } finally {
+        if (token === generation) { busy = false; update(); }
+      }
+    }
+    button.addEventListener('click', find);
+    update();
+    return {
+      suspend() {
+        active = false;
+        ++generation;
+        if (busy) show('The scan was interrupted. Find speakers again to refresh the room list.');
+        busy = false;
+        update();
+      },
+      resume() { active = true; update(); },
+    };
+  }
+  return { mount };
+})();
+
 function start() {
   $('pause-all').addEventListener('click', pauseEverywhere);
+  const button = $('find-speakers');
+  if (button) {
+    const discovery = SpeakerDiscovery.mount({
+      button, status: $('speaker-scan-status'),
+      scan: () => call('discover', { body: {} }), reload: () => loadZones(),
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) discovery.suspend(); else discovery.resume();
+    });
+    window.addEventListener('pagehide', () => discovery.suspend());
+    window.addEventListener('pageshow', () => { if (!document.hidden) discovery.resume(); });
+  }
   listen();
   void loadScenes();
   void loadDoctor();
