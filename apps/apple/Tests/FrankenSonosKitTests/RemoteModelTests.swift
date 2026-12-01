@@ -10,6 +10,21 @@ private actor ScreenLayout {
     func expand() { changed = true }
 }
 
+@Test @MainActor func overviewOpensTheMatchingHouseholdAndRefusesARegroupedRow() async throws {
+    let transport = ScreenTransport(), model = try await screen(transport)
+    defer { model.stop() }
+    let zone = zoneJSON.replacingOccurrences(of: "S2", with: "TEST-B")
+    let row = try fixture(PlaybackOverview.Group.self, #"{"zone":ZONE}"#.replacingOccurrences(of: "ZONE", with: zone))
+    #expect(model.selectPlaybackGroup(row))
+    #expect(model.selectedRoom == RoomID(household: "TEST-B", room: "Studio"))
+    let changed = zone.replacingOccurrences(of: "TEST-B", with: "TEST-A")
+        .replacingOccurrences(of: #""Hall""#, with: #""Deck""#)
+    let stale = try fixture(PlaybackOverview.Group.self, #"{"zone":ZONE}"#.replacingOccurrences(of: "ZONE", with: changed))
+    #expect(!model.selectPlaybackGroup(stale))
+    #expect(model.selectedRoom == RoomID(household: "TEST-B", room: "Studio"))
+    #expect(await transport.base.writes().isEmpty)
+}
+
 private final class ScreenTransport: DaemonTransport, Sendable {
     let base = ReviewTransport()
     let layout = ScreenLayout()

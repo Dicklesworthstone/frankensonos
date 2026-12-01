@@ -234,6 +234,19 @@ public struct RemoteResult: Identifiable, Sendable {
         lifecycle = Task { await previous?.value; await live.stop() }
     }
 
+    public func playbackOverview() async throws -> PlaybackOverview {
+        try await client.playbackOverview()
+    }
+
+    /// A stale overview row must not open a different, same-named group.
+    public func selectPlaybackGroup(_ group: PlaybackOverview.Group) -> Bool {
+        guard canSchedule, let current = house?.snapshot?.zones.first(where: { $0.sameGroup(as: group.zone) }) else {
+            return false
+        }
+        select(current.id)
+        return true
+    }
+
     public func select(_ room: RoomID) {
         guard house?.snapshot?.zones.contains(where: { $0.rooms.contains(room) }) == true else { return }
         guard selectedRoom != room else { return }

@@ -138,6 +138,7 @@ import FrankenSonosKit
                     if model.selectedZone != nil { MusicPanels(bridge: bridge) }
                     else { noRoom }
                 case .house:
+                    HousePlaybackPanel(bridge: bridge) { destination = .listen }
                     Button("Setup diagnostics", systemImage: "stethoscope") { showDiagnostics = true }
                         .buttonStyle(.bordered).disabled(!model.canSchedule)
                         .accessibilityHint("Inspect setup problems even when no rooms are discovered. Nothing plays.")
