@@ -161,38 +161,11 @@ public struct CachedTrackSelection: Equatable, Sendable {
 
     func failure(_ data: Data) throws -> APIProblem? {
         guard action == .play, let audience else { return nil }
-        struct Envelope: Decodable { let batch: SonosPlaylistPlaybackBatch? }
-        guard let batch = try DaemonClient.decode(Envelope.self, from: data).batch else { return nil }
-        let problem = try DaemonClient.decode(APIProblem.self, from: data)
-        let summary = try playbackSummary(batch, audience: audience, changed: true)
-        guard summary.partial else { throw ClientError.unreadable }
-        return APIProblem(code: problem.code, detail: problem.detail + "\n" + summary.detail, hint: problem.hint)
-    }
-
-    private func playbackSummary(_ batch: SonosPlaylistPlaybackBatch, audience: SonosPlaylistAudience,
-                                 changed: Bool) throws -> SonosPlaylistBatchSummary {
-        let complete = batch.results.allSatisfy {
-            $0.result.status == "succeeded" && $0.result.notes?.contains(where: { $0.code == "SKIPPED" }) != true
-        }
-        guard batch.complete == complete else { throw ClientError.unreadable }
-        return try batch.summary(for: audience, changed: changed)
+        return try audience.playbackFailure(data)
     }
 
     private func roomSetReceipt(_ data: Data, audience: SonosPlaylistAudience) throws -> CommandReceipt {
-        if action == .play {
-            struct Envelope: Decodable { let batch: SonosPlaylistPlaybackBatch? }
-            let played = try DaemonClient.decode(Outcome.self, from: data)
-            guard SonosPlaylistAudience.validText(played.done) else { throw ClientError.unreadable }
-            let skipped = played.notes?.contains(where: { $0.code == "SKIPPED" }) == true
-            guard let batch = try DaemonClient.decode(Envelope.self, from: data).batch else {
-                guard audience.groups.count == 1 else { throw ClientError.unreadable }
-                return CommandReceipt(title: played.done, detail: played.detail, partial: skipped)
-            }
-            let summary = try playbackSummary(batch, audience: audience, changed: played.changed)
-            guard !batch.complete || !skipped else { throw ClientError.unreadable }
-            return CommandReceipt(title: played.done, detail: ([summary.detail] + (played.notes ?? []).map(\.detail))
-                .joined(separator: "\n"), partial: summary.partial)
-        }
+        if action == .play { return try audience.playbackReceipt(data) }
         struct Envelope: Decodable { let complete: Bool? }
         if try DaemonClient.decode(Envelope.self, from: data).complete != nil {
             let batch = try DaemonClient.decode(SonosPlaylistQueueBatch.self, from: data)

@@ -12,6 +12,8 @@ actor ReviewTransport: DaemonTransport {
     var volumes = ["Studio@TEST-A": 20, "Hall@TEST-A": 40]
     var uri = "test:track:one", position = 12
     var transportState = "playing", trackIndex = 1, muted = false
+    var houseRevision = String(repeating: "a", count: 64)
+    func replaceHouseIdentity() { houseRevision = String(repeating: "b", count: 64) }
     var revision = "queue-r1", favoriteTitle = "Test station", workTitle = "Test work"
     var queueTotal: UInt32 = 1, queuePlaying: UInt32? = 1
     var queueReply: Data?
@@ -58,6 +60,18 @@ actor ReviewTransport: DaemonTransport {
             if lostWrite { throw URLError(.networkConnectionLost) }
             if malformedWrite { return HTTPReply(data: Data("incomplete".utf8), status: 200) }
             let body = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody!)
+            if path == "/pause", body["zone"] == .string("everywhere") {
+                let results: [[String: Any]] = zones().map { group in
+                    let result: [String: Any] = group.coordinatorRoom == "Deck"
+                        ? ["status": "failed", "error": ["code": "PLAYER_UNREACHABLE", "detail": "Speaker offline"]]
+                        : ["status": "succeeded", "done": "Paused", "changed": true]
+                    return ["household": group.household, "target": group.id.address,
+                            "zone": group.coordinatorRoom, "result": result]
+                }
+                return try json(["done": "Paused reachable groups", "changed": true,
+                    "notes": [["code": "SKIPPED", "detail": "Deck could not be reached"]],
+                    "batch": ["complete": false, "results": results]])
+            }
             if path == "/dj/feedback" {
                 let signal = wrongFeedback ? "dislike" : "like"
                 return try json(["zone": "Studio", "work": workTitle, "composer": "Test artist", "signal": signal, "done": "Feedback recorded"])
@@ -76,6 +90,22 @@ actor ReviewTransport: DaemonTransport {
             }
             #expect(body["zone"] != nil)
             return try json(["done": "Applied", "changed": true])
+        }
+        if path == "/rooms/resolve" {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            #expect(query?.first(where: { $0.name == "target" })?.value == "everywhere")
+            let groups: [[String: Any]] = zones().map { group in
+                let members = group.members.map { name in
+                    ["household": group.household, "room": name,
+                     "player": RoomID(household: group.household, room: name).address,
+                     "coordinator": group.id.address]
+                }
+                return ["household": group.household, "coordinator": group.id.address,
+                        "coordinator_room": group.coordinatorRoom, "members": members]
+            }
+            let rooms = groups.flatMap { $0["members"] as! [[String: String]] }
+            return try json(["target": "everywhere", "matched": "everywhere", "revision": houseRevision,
+                             "groups": groups, "rooms": rooms])
         }
         if path == "/zones" {
             let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -143,6 +173,35 @@ func reviewItem() -> QueueItem { QueueItem(position: 1, title: "Test entry", uri
     await #expect(throws: ContractError.self) { try await session.execute(review) }
     #expect(await transport.writes().count == 1)
     #expect(await transport.requests.filter { $0.url?.path == "/zones" }.count == 2)
+}
+
+@Test func pauseEverywhereReviewsEveryGroupAndShowsPartialResults() async throws {
+    let transport = ReviewTransport(), zone = reviewZone()
+    let session = try CommandReviewSession(client: reviewClient(transport))
+    await transport.setUnavailable(zone.id.address)
+    let review = try await session.prepare(.pauseEverywhere(.init()), in: zone)
+    let summary = try #require(review.command.destinationSummary)
+    #expect(summary.contains("Studio + Hall · TEST-A") && summary.contains("Studio + Hall · TEST-B"))
+    #expect(summary.contains("Deck · TEST-A"))
+    #expect(await transport.writes().isEmpty)
+    let receipt = try await session.execute(review)
+    #expect(receipt.partial && receipt.detail.contains("Deck · TEST-A") && receipt.detail.contains("Speaker offline"))
+    let request = try #require(await transport.writes().first)
+    #expect(request.url?.path == "/pause")
+    let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(request.httpBody))
+    #expect(body == ["zone": .string("everywhere")])
+    await #expect(throws: ContractError.self) { try await session.execute(review) }
+    #expect(await transport.writes().count == 1)
+}
+
+@Test func pauseEverywhereDeclinesUnreviewedOrChangedPhysicalAudience() async throws {
+    let transport = ReviewTransport(), zone = reviewZone()
+    let client = try reviewClient(transport), session = CommandReviewSession(client: client)
+    await #expect(throws: ContractError.self) { try await client.perform(.pauseEverywhere(.init()), in: zone) }
+    let review = try await session.prepare(.pauseEverywhere(.init()), in: zone)
+    await transport.replaceHouseIdentity()
+    await #expect(throws: ContractError.self) { try await session.execute(review) }
+    #expect(await transport.writes().isEmpty)
 }
 
 @Test func reviewedMemberVolumeKeepsHouseholdQualifiedIdentity() async throws {

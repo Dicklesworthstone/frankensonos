@@ -172,6 +172,8 @@ import FrankenSonosKit
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    Button("Pause everywhere", systemImage: "pause.circle") { model.prepare(.pauseEverywhere(.init())) }
+                        .disabled(!model.canPrepare)
                     Button("Refresh house", systemImage: "arrow.clockwise") { model.refresh() }
                         .disabled(!model.active)
                     Button("Spotify & library", systemImage: "music.note.list", action: openSpotify)
@@ -592,7 +594,9 @@ import FrankenSonosKit
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(review.command.title).font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    if case .cachedTracks(let selection) = review.command, let target = selection.target {
+                    if case .pauseEverywhere = review.command {
+                        Text("All households").font(.headline)
+                    } else if case .cachedTracks(let selection) = review.command, let target = selection.target {
                         Text("Room set · \(target)").font(.headline)
                     } else {
                         Text(review.command.savedScene != nil ? "Saved house scene · all saved rooms" : "\(review.zone.title) · \(review.zone.household)").font(.headline)
@@ -600,7 +604,9 @@ import FrankenSonosKit
                     Text(review.command.explanation)
                     requestDetails
                     Divider()
-                    if review.playlistDestinations.isEmpty {
+                    if case .pauseEverywhere(let pause) = review.command {
+                        Text(pause.groupsSummary).font(.headline)
+                    } else if review.playlistDestinations.isEmpty {
                         Text("Observed: \(review.state.playbackLabel) • \(review.state.track?.displayTitle ?? "No reported track")")
                         if let volume = review.state.volume { Text("Room level: \(volume)") }
                     } else {

@@ -12,6 +12,7 @@ public struct CommandReceipt: Equatable, Sendable {
 
 public enum NativeCommand: Equatable, Sendable {
     case pause, resume, next, previous
+    case pauseEverywhere(WholeHousePause)
     case volume(Int, room: String?), groupVolume(Int), mute(Bool, room: String)
     case adjustGroupVolume(by: Int)
     case fadeVolume(Int, room: String, seconds: UInt32), fadePause(seconds: UInt32)
@@ -41,6 +42,7 @@ public enum NativeCommand: Equatable, Sendable {
     public var title: String {
         switch self {
         case .pause: "Pause music"
+        case .pauseEverywhere: "Pause everywhere"
         case .resume: "Resume music"
         case .next: "Next track"
         case .previous: "Previous track"
@@ -83,6 +85,7 @@ public enum NativeCommand: Equatable, Sendable {
     }
     public var destinationSummary: String? {
         switch self {
+        case .pauseEverywhere(let pause): pause.groupsSummary
         case .cachedTracks(let selection): selection.destinationSummary
         case .sonosPlaylistTracks(let selection): selection.destinationSummary
         case .queueSelection(let selection): selection.destinationSummary
@@ -106,6 +109,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .announceJob(let announcement): announcement.explanation + "\n\nThis request returns once the daemon accepts a job. Open Announcement jobs to follow playback and restoration or request cancellation."
         case .groupVolume, .adjustGroupVolume: "Changes every member of this group. The daemon's per-room caps and quiet hours remain authoritative."
         case .fadeVolume: "Gradually changes the selected speaker’s volume. House volume caps apply. A newer adjustment can interrupt the fade."
+        case .pauseEverywhere: "Pauses playback once per group across all discovered households. The receipt identifies any groups the daemon skipped."
         case .fadePause: "Fades every room in this group to silence, pauses playback, then restores each room’s volume. A newer volume change can interrupt the fade."
         case .volume, .mute: "Changes only the named room. The group's music and membership are unchanged."
         case .djSkip: "Advances to the DJ's next whole work, not merely the next movement."
@@ -214,6 +218,8 @@ public enum NativeCommand: Equatable, Sendable {
         }
         switch self {
         case .pause: path = ["pause"]
+        case .pauseEverywhere:
+            path = ["pause"]; body["zone"] = .string("everywhere"); timeout = 600
         case .resume: path = ["resume"]
         case .next: path = ["next"]
         case .previous: path = ["previous"]
@@ -324,7 +330,7 @@ public enum NativeCommand: Equatable, Sendable {
                 && before.samePlayback(as: current)
         case .groupVolume, .adjustGroupVolume: matches = before.groupVolume != nil && before.groupVolume == current.groupVolume
         case .mute: matches = before.mute != nil && before.mute == current.mute
-        case .queuePlay, .queueRemove, .queueMove, .join, .leave, .party, .move, .scene, .sleep:
+        case .pauseEverywhere, .queuePlay, .queueRemove, .queueMove, .join, .leave, .party, .move, .scene, .sleep:
             matches = true // Native queue checks and fresh topology validation remain mandatory.
         case .djFilters:
             // Stored steering, not the current track, is compared separately.
@@ -411,6 +417,9 @@ public enum NativeCommand: Equatable, Sendable {
 
     func receipt(_ data: Data, in zone: Zone? = nil) throws -> CommandReceipt {
         switch self {
+        case .pauseEverywhere(let pause):
+            guard let audience = pause.audience else { throw ClientError.unreadable }
+            return try audience.playbackReceipt(data)
         case .announceJob(let announcement):
             let job = try DaemonClient.decode(AnnouncementJob.self, from: data).admitted(for: announcement)
             return CommandReceipt(title: "Announcement accepted",

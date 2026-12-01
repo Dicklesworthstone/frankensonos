@@ -236,6 +236,10 @@ public struct DaemonClient: Sendable {
         if case .cachedTracks(let selection) = command, !selection.isBound {
             throw ContractError.invalid("Review these selected tracks and their destination queue before sending.")
         }
+        if case .pauseEverywhere(let pause) = command {
+            guard pause.audience != nil else { throw ContractError.invalid("Review the rooms before pausing everywhere.") }
+            _ = try await pause.reviewed(using: self, zones: zones())
+        }
         let payload = try command.payload(in: zone)
         // Grouping/move/party depend on current topology. Re-read immediately
         // before the write; failures here are definite because nothing has
@@ -253,6 +257,8 @@ public struct DaemonClient: Sendable {
             let reply = try await transport.send(request)
             if !(200..<300).contains(reply.status) {
                 switch command {
+                case .pauseEverywhere(let pause):
+                    if let failure = try pause.audience?.playbackFailure(reply.data) { throw failure }
                 case .sonosPlaylistTracks(let selection):
                     if let failure = try selection.failure(reply.data) { throw failure }
                 case .cachedTracks(let selection):

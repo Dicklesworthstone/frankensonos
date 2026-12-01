@@ -130,3 +130,37 @@ struct SonosPlaylistQueueBatch: Decodable {
         return SonosPlaylistBatchSummary(detail: lines.joined(separator: "\n"), partial: partial)
     }
 }
+
+extension SonosPlaylistAudience {
+    func playbackFailure(_ data: Data) throws -> APIProblem? {
+        struct Envelope: Decodable { let batch: SonosPlaylistPlaybackBatch? }
+        guard let batch = try DaemonClient.decode(Envelope.self, from: data).batch else { return nil }
+        let problem = try DaemonClient.decode(APIProblem.self, from: data)
+        let summary = try playbackSummary(batch, changed: true)
+        guard summary.partial else { throw ClientError.unreadable }
+        return APIProblem(code: problem.code, detail: problem.detail + "\n" + summary.detail, hint: problem.hint)
+    }
+
+    private func playbackSummary(_ batch: SonosPlaylistPlaybackBatch, changed: Bool) throws -> SonosPlaylistBatchSummary {
+        let complete = batch.results.allSatisfy {
+            $0.result.status == "succeeded" && $0.result.notes?.contains(where: { $0.code == "SKIPPED" }) != true
+        }
+        guard batch.complete == complete else { throw ClientError.unreadable }
+        return try batch.summary(for: self, changed: changed)
+    }
+
+    func playbackReceipt(_ data: Data) throws -> CommandReceipt {
+        struct Envelope: Decodable { let batch: SonosPlaylistPlaybackBatch? }
+        let played = try DaemonClient.decode(Outcome.self, from: data)
+        guard SonosPlaylistAudience.validText(played.done) else { throw ClientError.unreadable }
+        let skipped = played.notes?.contains(where: { $0.code == "SKIPPED" }) == true
+        guard let batch = try DaemonClient.decode(Envelope.self, from: data).batch else {
+            guard groups.count == 1 else { throw ClientError.unreadable }
+            return CommandReceipt(title: played.done, detail: played.detail, partial: skipped)
+        }
+        let summary = try playbackSummary(batch, changed: played.changed)
+        guard !batch.complete || !skipped else { throw ClientError.unreadable }
+        return CommandReceipt(title: played.done, detail: ([summary.detail] + (played.notes ?? []).map(\.detail))
+            .joined(separator: "\n"), partial: summary.partial)
+    }
+}

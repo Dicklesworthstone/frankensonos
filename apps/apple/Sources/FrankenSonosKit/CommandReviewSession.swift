@@ -42,7 +42,7 @@ public actor CommandReviewSession {
         _ = try command.payload(in: zone)
         let observed = try await CommandObservation.read(client, command: command, zone: zone)
         try check(token)
-        let bound = try observed.bindQueueRevision(command)
+        let bound = try observed.boundCommand(command)
         let review = CommandReview(id: UUID(), command: bound, zone: zone,
                                    state: try observed.state(for: command, in: zone),
                                    dj: observed.dj, favorite: observed.favorite, sleepTimer: observed.sleepTimer,
@@ -169,8 +169,10 @@ fileprivate struct CommandObservation: Sendable {
     let sourceQueue: SourceQueueReview?
     let playlistTargets: SonosPlaylistTargetObservation?
     let queueCopySource: SonosPlaylistAudience?
+    var wholeHousePause: WholeHousePause?
 
-    func bindQueueRevision(_ command: NativeCommand) throws -> NativeCommand {
+    func boundCommand(_ command: NativeCommand) throws -> NativeCommand {
+        if let wholeHousePause { return .pauseEverywhere(wholeHousePause) }
         if case .cachedTracks(let selection) = command {
             if selection.target != nil {
                 guard let playlistTargets else { throw ContractError.invalid("Review every destination before sending selected tracks.") }
@@ -199,6 +201,12 @@ fileprivate struct CommandObservation: Sendable {
     }
 
     func state(for command: NativeCommand, in zone: Zone) throws -> ZoneState {
+        if case .pauseEverywhere = command, let anchor = house.zones.first(where: { $0.sameGroup(as: zone) }) {
+            // Only the group transport state was observed in /zones. Pausing
+            // every group requires no track, volume or mute reads.
+            return ZoneState(zone: anchor, transportState: anchor.transportState, volume: nil, mute: nil,
+                groupVolume: nil, track: nil, shuffle: nil, repeat: nil)
+        }
         if case .cachedTracks(let selection) = command, selection.target != nil,
            let destination = playlistTargets?.destinations.first { return destination.state }
         let id = RoomID(household: zone.household, room: command.room ?? zone.coordinatorRoom)
@@ -240,6 +248,12 @@ fileprivate struct CommandObservation: Sendable {
         }
         guard zones.contains(where: { $0.sameGroup(as: zone) }) else {
             throw ContractError.invalid("The selected group changed. Review its current membership again.")
+        }
+        if case .pauseEverywhere(let pause) = command {
+            let reviewed = try await pause.reviewed(using: client, zones: zones)
+            let house = HouseSnapshot(zones: zones, states: [:], failures: [:], observedAt: Date())
+            return Self(house: house, dj: nil, favorite: nil, scene: nil, sleepTimer: nil,
+                sourceQueue: nil, playlistTargets: nil, queueCopySource: nil, wholeHousePause: reviewed)
         }
         try command.validateTopology(reviewed: zone, current: zones)
         let playlistTargets: SonosPlaylistTargetObservation?
