@@ -63,16 +63,25 @@ const ListeningHistoryRemote = (() => {
   function model({ call, changed = () => {}, now = Date.now }) {
     let epoch = 0, disposed = false, active = null;
     let groupEpoch = 0, activeGroups = null;
+    const previousPages = [];
+    let failedPage = null;
     const state = { open: false, loading: false, loaded: false, stale: false, rows: Object.freeze([]),
       limit: 20, query: '', room: '', observedQuery: '', observedRoom: '', before: null, next: null,
-      observedAt: null, error: '', groups: Object.freeze([]), groupsLoading: false, groupsError: '' };
+      observedAt: null, error: '', hasNewer: false, canRetry: false, groups: Object.freeze([]), groupsLoading: false, groupsError: '' };
     const publish = () => { if (!disposed) { try { changed(state); } catch (_) { /* View only. */ } } };
     const current = (v) => !disposed && state.open && epoch === v;
     function invalidate() { ++epoch; active?.abort(); active = null; state.loading = false; }
 
-    async function read(before) {
+    function resetNavigation() {
+      previousPages.length = 0;
+      failedPage = null;
+      state.hasNewer = false; state.canRetry = false;
+    }
+
+    async function read(before, direction) {
       if (disposed) return false;
       invalidate(); state.open = true;
+      failedPage = null; state.canRetry = false;
       if ([...state.query.trim()].length > 200) {
         state.stale = state.loaded;
         state.error = 'Use at most 200 characters to search recorded listening.'; publish(); return false;
@@ -88,20 +97,36 @@ const ListeningHistoryRemote = (() => {
         if (room) query.zone = room;
         const { rows, next } = pageOf(await call('listeningHistory', { query, signal: controller.signal }), limit, before);
         if (!current(version)) return false;
+        // Change the return path only after a complete page arrives. Keep cursors, not rows.
+        if (direction === 'older') previousPages.push(state.before);
+        else if (direction === 'newer') previousPages.pop();
+        else previousPages.length = 0;
+        state.hasNewer = previousPages.length > 0;
         state.before = before; state.next = next; state.rows = rows; state.loaded = true; state.stale = false; state.observedAt = now();
         state.observedQuery = filter; state.observedRoom = room;
         return true;
       } catch (error) {
-        if (current(version)) state.error = message(error);
+        if (current(version)) {
+          failedPage = { before, direction }; state.canRetry = true;
+          state.error = message(error);
+        }
         return false;
       } finally {
         if (current(version)) { active = null; state.loading = false; publish(); }
       }
     }
-    function refresh() { return read(null); }
+    function refresh() { return read(null, 'newest'); }
     async function older() {
       if (disposed || !state.open || state.loading || !state.loaded || state.stale || state.next === null) return false;
-      return read(state.next);
+      return read(state.next, 'older');
+    }
+    async function newer() {
+      if (disposed || !state.open || state.loading || state.stale || !state.hasNewer) return false;
+      return read(previousPages.at(-1), 'newer');
+    }
+    async function retry() {
+      if (disposed || !state.open || state.loading || !failedPage) return false;
+      return read(failedPage.before, failedPage.direction);
     }
     async function refreshGroups() {
       if (disposed || !state.open) return false;
@@ -124,13 +149,13 @@ const ListeningHistoryRemote = (() => {
     }
     function window(limit) {
       if (disposed || !limits.includes(limit)) return false;
-      invalidate(); state.limit = limit; state.rows = Object.freeze([]); state.loaded = false;
+      invalidate(); resetNavigation(); state.limit = limit; state.rows = Object.freeze([]); state.loaded = false;
       state.before = state.next = null; state.stale = false; state.observedAt = null; state.error = ''; publish(); return true;
     }
     function search(query, room = state.room) {
       if (disposed || !text(query, 2048) || !text(room, 4096)) return false;
       if (query !== state.query || room !== state.room) {
-        invalidate(); state.stale = state.loaded; state.error = '';
+        invalidate(); resetNavigation(); state.stale = state.loaded; state.error = '';
       }
       state.query = query; state.room = room;
       const valid = [...query.trim()].length <= 200;
@@ -140,14 +165,14 @@ const ListeningHistoryRemote = (() => {
     function close() {
       if (disposed) return;
       ++groupEpoch; activeGroups?.abort(); activeGroups = null; state.groupsLoading = false;
-      invalidate(); state.open = false; state.stale = state.loaded; publish();
+      invalidate(); resetNavigation(); state.open = false; state.stale = state.loaded; publish();
     }
     function dispose() { close(); disposed = true; }
     function pick(row) {
       return !disposed && state.open && state.loaded && !state.loading && !state.stale
         && state.rows.includes(row) ? row : null;
     }
-    return { state, refresh, refreshGroups, older, window, search, close, dispose, pick };
+    return { state, refresh, refreshGroups, older, newer, retry, window, search, close, dispose, pick };
   }
 
   function panel({ call, el, source = null, onreplay = null, document: doc = document }) {
@@ -159,6 +184,8 @@ const ListeningHistoryRemote = (() => {
     const limit = el('select', { 'aria-label': 'Recorded plays per page' },
       ...limits.map((n) => el('option', { value: n, text: `${n} plays` })));
     const refresh = el('button', { type: 'button', text: 'Search listening history' });
+    const newer = el('button', { type: 'button', text: 'Newer plays' });
+    const retry = el('button', { type: 'button', text: 'Retry failed page' });
     const older = el('button', { type: 'button', text: 'Older plays' });
     const status = el('p', { role: 'status', 'aria-live': 'polite' });
     const error = el('p', { role: 'alert' });
@@ -167,10 +194,10 @@ const ListeningHistoryRemote = (() => {
       el('p', { text: 'Search all listening retained by the daemon, separately from the action log. Titles, artists and source links match literal text without case sensitivity. Older plays continues through matching records; repeated listens remain separate.' }),
       el('div', { class: 'row' }, el('label', {}, 'Find recorded music ', search), refresh),
       el('div', { class: 'row' }, el('label', {}, 'Recorded under current group ', room), groupsRefresh), groupsStatus,
-      el('div', { class: 'row' }, el('label', {}, 'Page size ', limit), older),
+      el('div', { class: 'row' }, el('label', {}, 'Page size ', limit), newer, older),
       el('p', { class: 'by', text: 'A group filter finds records under its current coordinator. All recorded groups includes offline players and older group arrangements. Times use this browser’s local time. This filter never chooses a playback destination.' }),
       el('p', { class: 'by', text: 'Replay uses only the recorded source: a track is not automatically expanded into its album or whole work. Choose Play now, Queue next or Queue at end in the source editor, then review the current destination. Old streams may no longer be reachable.' }),
-      status, error, list);
+      status, error, retry, list);
     const details = el('details', { class: 'listening-history' }, el('summary', { text: 'Listening history · find music again' }), body);
     // The studio already categorizes music-library tools into Music & DJ.
     const node = el('section', { class: 'scenes', 'aria-label': 'Music library listening history' }, details);
@@ -178,6 +205,8 @@ const ListeningHistoryRemote = (() => {
     function render(state) {
       body.setAttribute('aria-busy', String(state.loading));
       limit.value = String(state.limit); refresh.disabled = state.loading;
+      newer.disabled = state.loading || state.stale || !state.hasNewer;
+      retry.hidden = !state.canRetry; retry.disabled = !state.canRetry || state.loading;
       older.disabled = state.loading || state.stale || state.next === null;
       refresh.textContent = state.before === null || state.stale ? 'Search listening history' : 'Back to newest matches';
       room.replaceChildren(el('option', { value: '', text: 'All recorded groups' }),
@@ -190,7 +219,7 @@ const ListeningHistoryRemote = (() => {
       const scope = state.observedRoom || 'all recorded groups';
       const filter = state.observedQuery ? `matching “${state.observedQuery}”` : 'with no text filter';
       status.textContent = state.loading ? 'Reading recorded listening…' : !state.loaded ? 'Open or refresh to read recorded listening.'
-        : `${state.stale ? 'Previous snapshot' : 'Observed'} ${new Date(state.observedAt).toLocaleString()}. ${state.rows.length} records from ${scope}, ${filter}, on this ${state.before === null ? 'newest' : 'older'} page.${state.stale ? ' Search again to apply the current filters and choose music.' : ''}`;
+        : `${state.stale ? 'Previous snapshot' : 'Observed'} ${new Date(state.observedAt).toLocaleString()}. ${state.rows.length} records from ${scope}, ${filter}, on this ${state.before === null ? 'newest' : 'older'} page.${state.stale ? ' Refresh or retry a failed page before choosing music.' : ''}`;
       list.replaceChildren();
       for (const row of state.rows) {
         const when = new Date(row.played_at * 1000);
@@ -225,6 +254,8 @@ const ListeningHistoryRemote = (() => {
     groupsRefresh.addEventListener('click', () => { void control.refreshGroups(); });
     limit.addEventListener('change', () => { if (control.window(Number(limit.value))) submit(); });
     refresh.addEventListener('click', submit);
+    newer.addEventListener('click', () => { void control.newer(); });
+    retry.addEventListener('click', () => { void control.retry(); });
     older.addEventListener('click', () => { void control.older(); });
     details.addEventListener('toggle', (event) => {
       if (event.target !== details) return;

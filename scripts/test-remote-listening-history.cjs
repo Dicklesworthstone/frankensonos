@@ -527,3 +527,67 @@ for (const surface of ['phone', 'dashboard']) test(`${surface} archive controls 
   assert.match(panel.model.state.error, /200/); assert.equal(panel.model.state.stale, true);
   panel.dispose();
 });
+
+for (const surface of ['phone', 'dashboard']) test(`${surface} navigates retained cursors in both directions and retries the exact failed page`, async () => {
+  const ui = historyDocument(), calls = [];
+  const middle = '9007199254740994', last = '9007199254740993';
+  let fail = false;
+  const read = async path => {
+    const url = new URL(path, 'http://fixture.invalid');
+    if (url.pathname === '/zones') return groups();
+    const before = url.searchParams.get('before');
+    calls.push(Object.fromEntries(url.searchParams));
+    if (fail) throw new Error('House temporarily unreachable');
+    return { items: Array(20).fill(play({ title: before ?? 'Newest' })),
+      next_before: before === null ? middle : before === middle ? last : null };
+  };
+  const panel = surface === 'dashboard' ? history.dashboard({ document: ui.doc, call: read })
+    : history.panel({ document: ui.doc, el: ui.el, call: (name, { query }) =>
+      read(history.routes[name][1] + (query ? '?' + new URLSearchParams(query) : '')) });
+  const click = async name => { ui.button(name).click(); await tick(); };
+  const query = ui.labeled('Search recorded listening');
+  query.value = 'Quartet';
+  ui.details().open = true; ui.details().fire('toggle'); await tick();
+  const room = ui.labeled('History recorded under current group');
+  room.value = 'Study@S2'; room.fire('change'); await tick();
+  assert.equal(ui.button('Newer plays').disabled, true);
+  await click('Older plays');
+  const stale = panel.model.state.rows[0];
+  fail = true;
+  await click('Older plays');
+  assert.equal(panel.model.pick(stale), null);
+  assert.equal(ui.button('Retry failed page').hidden, false);
+  const failedRead = calls.at(-1);
+  assert.deepEqual(failedRead, { limit: '20', query: 'Quartet', zone: 'Study@S2', before: last });
+  fail = false; await click('Retry failed page');
+  assert.deepEqual(calls.at(-1), failedRead);
+  assert.equal(panel.model.state.rows[0].title, last);
+  assert.equal(ui.button('Retry failed page').hidden, true);
+  assert.equal(ui.button('Older plays').disabled, true);
+  fail = true; await click('Newer plays');
+  fail = false; await click('Retry failed page');
+  assert.equal(panel.model.state.rows[0].title, middle);
+  await click('Newer plays');
+  assert.equal(panel.model.state.rows[0].title, 'Newest');
+  assert.equal(ui.button('Newer plays').disabled, true);
+  assert.deepEqual(calls.slice(2).map(call => call.before ?? null), [middle, last, last, middle, middle, null]);
+  panel.dispose();
+});
+
+test('history edits, page-size changes and closing retire failed-page retry and the return path', async () => {
+  for (const change of [m => m.search('Changed'), m => m.search('', 'Study@S2'), m => m.window(100), m => m.close()]) {
+    let calls = 0, fail = false;
+    const m = history.model({ call: async (_, { query }) => {
+      ++calls;
+      if (fail) throw new Error('read failed');
+      return { items: Array(20).fill(play()), next_before: query.before ? '10' : '20' };
+    } });
+    await m.refresh(); await m.older();
+    fail = true; await m.older();
+    assert.equal(m.state.canRetry, true);
+    change(m); assert.equal(await m.retry(), false); assert.equal(await m.newer(), false);
+    assert.equal(m.state.canRetry, false); assert.equal(m.state.hasNewer, false);
+    assert.equal(calls, 3);
+    m.dispose();
+  }
+});
