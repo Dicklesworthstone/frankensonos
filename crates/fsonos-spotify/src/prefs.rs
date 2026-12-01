@@ -505,7 +505,7 @@ mod tests {
     use crate::dj::{DjConfig, Factor, PickContext, PlannedWork, Rng, WorkPool, pick_next};
     use crate::feedback::{FeedbackModel, FeedbackSignal, Signal};
     use crate::library::LibraryItem;
-    use crate::steer::Steer;
+    use crate::steer::{Steer, credited};
     use crate::test_shelf::{MIDNIGHT, mixed_items, simulate_with, song_items, works_of};
     use crate::works::group_works;
 
