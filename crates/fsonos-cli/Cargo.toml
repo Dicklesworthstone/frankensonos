@@ -40,6 +40,10 @@ socket2 = { workspace = true }
 # `fsonos sim` (feature `sim`, on by default).
 fsonos-sim = { workspace = true, optional = true }
 
+# Store churn in a long-running daemon can leave fragmented pages resident on musl.
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc = { version = "0.1.49", default-features = false }
+
 [features]
 default = ["sim"]
 # `fsonos sim`: virtual players on loopback. `--no-default-features` drops it.
