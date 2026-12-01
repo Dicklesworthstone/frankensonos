@@ -308,8 +308,8 @@ fn unreachable_old_leader_can_rebind_an_unsent_volume_without_an_address_change(
 }
 
 #[test]
-fn a_lost_group_volume_reply_cannot_change_a_second_group_after_relocation() {
-    for s2 in [false, true] {
+fn a_lost_group_volume_reply_cannot_change_a_different_audience_after_relocation() {
+    for (s2, leader_changes) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut sim = house(s2);
         join(&sim, "Office", "Kitchen");
         let cached = now(&sim);
@@ -320,6 +320,8 @@ fn a_lost_group_volume_reply_cannot_change_a_second_group_after_relocation() {
             lose_write: true,
             injected: Cell::new(false),
         };
+        let bedroom = sim.player("Bedroom").unwrap().ip;
+        set_volume(&transport.lan, bedroom, 70).unwrap();
         let mark = sim.soap_log().len();
         let guard = Guard {
             policy: Arc::new(Policy::default()),
@@ -334,8 +336,14 @@ fn a_lost_group_volume_reply_cannot_change_a_second_group_after_relocation() {
                 31
             );
             assert_ne!(sim.change_address("Kitchen").unwrap(), transport.host);
-            join(&sim, "Kitchen", "Den");
-            join(&sim, "Bedroom", "Office");
+            if leader_changes {
+                join(&sim, "Kitchen", "Den");
+                join(&sim, "Bedroom", "Office");
+            } else {
+                // Same leader at a fresh address, now serving another room
+                // that never received the accepted group-volume command.
+                join(&sim, "Bedroom", "Kitchen");
+            }
             surveyed.set(true);
             Some(now(&sim))
         })
@@ -349,6 +357,7 @@ fn a_lost_group_volume_reply_cannot_change_a_second_group_after_relocation() {
             .map(|entry| (entry.room.as_str(), entry.result.is_ok()))
             .collect();
         assert_eq!(writes, [("Kitchen", true)], "{log:?}");
+        assert_eq!(get_volume(&transport.lan, bedroom).unwrap(), 70);
     }
 }
 

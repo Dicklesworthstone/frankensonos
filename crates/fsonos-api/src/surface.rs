@@ -81,6 +81,7 @@ mod outside;
 mod playback_caps;
 pub mod players;
 mod recovery;
+pub(crate) use recovery::same_audience;
 mod replacement_undo;
 mod search_play;
 mod set_runs;

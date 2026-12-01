@@ -108,10 +108,17 @@ pub(crate) fn execute_healing_with<T: Transport + ?Sized>(
         Err(changed) => return Err(changed),
     };
     let destination_changed = rebound.addressed() != Some(player);
-    if destination_changed && retry.get() != Retry::Unsent {
-        // Even an absolute write with a lost reply may have affected the old
-        // group. Sending it to a different leader would change a second group.
-        return result;
+    if retry.get() == Retry::SamePlayer
+        && (destination_changed
+            || (command.group_coordinator().is_some()
+                && !crate::surface::same_audience(households, &moved, command)))
+    {
+        return result.map_err(|failure| {
+            failure.with_hint(
+                "The original group may have applied the command. Its audience changed or could \
+                 not be confirmed, so the command was not repeated. Reread the rooms before retrying.",
+            )
+        });
     }
     if address_change.is_none() && !destination_changed {
         return result;

@@ -72,6 +72,17 @@ pub(super) fn protect(before: Option<String>, unsafe_undo: bool) -> Option<Strin
     }
 }
 
+/// A lost group-write acknowledgement only permits retry when the same
+/// physical players and logical rooms are still addressed by the command.
+pub(crate) fn same_audience(
+    before: &[HouseholdState],
+    after: &[HouseholdState],
+    command: &Command,
+) -> bool {
+    groups(before, command)
+        .is_some_and(|old| !old.is_empty() && groups(after, command).as_ref() == Some(&old))
+}
+
 fn groups(households: &[HouseholdState], command: &Command) -> Option<Vec<Group>> {
     let mut result = Vec::new();
     for coordinator in super::affected(households, command) {
