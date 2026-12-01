@@ -115,6 +115,31 @@ fn finishing_inventory_preserves_newer_events_health_and_their_subscription_curs
 }
 
 #[test]
+fn fresh_discovery_reports_an_empty_scan_even_when_the_model_keeps_its_rooms() {
+    let (_sim, mut rec) = fixture();
+    let plan = rec.inventory_plan(&[]);
+    let missing = ("192.0.2.1".to_owned(), "description timed out".to_owned());
+    let scan = Survey {
+        unreachable: vec![missing.clone()],
+        ssdp_error: Some("multicast unavailable".to_owned()),
+        ..Survey::default()
+    };
+    assert!(rec.finish_inventory(&plan, Ok(scan), Instant::now()).is_err());
+    let latest = rec.last_discovery.as_ref().unwrap();
+    let report = latest.result.as_ref().unwrap();
+    assert_eq!(latest.started, plan.started);
+    assert!(report.households.is_empty());
+    assert_eq!(report.unreachable, [missing]);
+    assert_eq!(report.ssdp_error.as_deref(), Some("multicast unavailable"));
+    assert_eq!(rec.households.len(), 2);
+
+    let plan = rec.inventory_plan(&[]);
+    let failure = ProtoError::NotWired("discovery unavailable");
+    assert!(rec.finish_inventory(&plan, Err(failure.into()), Instant::now()).is_err());
+    assert!(rec.last_discovery.unwrap().result.unwrap_err().contains("discovery unavailable"));
+}
+
+#[test]
 fn an_equal_returning_topology_cannot_revive_an_old_inventory_plan() {
     let (sim, mut rec) = fixture();
     let plan = rec.inventory_plan(&[]);
@@ -129,6 +154,7 @@ fn an_equal_returning_topology_cannot_revive_an_old_inventory_plan() {
             .is_none()
     );
     assert_eq!(rec.households, before);
+    assert!(rec.last_discovery.is_none());
     assert!(rec.schedule.next_at() > now);
     assert!(rec.schedule.next_at() <= now + crate::events::RETRY);
     sim.shutdown();

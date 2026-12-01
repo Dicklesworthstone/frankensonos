@@ -26,6 +26,7 @@ mod discovery;
 mod initial;
 mod survey;
 pub(crate) use survey::InventoryPlan;
+pub use survey::DiscoveryObservation;
 
 /// How a player is doing, from the outcome of the calls made to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +258,7 @@ pub struct Reconciler {
     discovery: discovery::Discovery,
     /// Changes even when accepted topology values return to their old shape.
     inventory_epoch: Arc<()>,
+    pub(crate) last_discovery: Option<DiscoveryObservation>,
 }
 
 impl Reconciler {
@@ -272,6 +274,7 @@ impl Reconciler {
             schedule: Refresh::new(interval, max_backoff, now),
             discovery: discovery::Discovery::default(),
             inventory_epoch: Arc::new(()),
+            last_discovery: None,
         }
     }
 

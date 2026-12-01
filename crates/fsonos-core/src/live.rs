@@ -17,9 +17,9 @@
 
 use crate::HouseholdState;
 use crate::events::{Service, Subscriber, Want};
-use crate::inventory::DISCOVERY_WAIT;
+use crate::inventory::{DISCOVERY_WAIT, DiscoveryReport};
 use crate::playback::{Changes, Playback, PlayerPlayback};
-use crate::reconcile::{Health, HealthBoard, Reconciler};
+use crate::reconcile::{DiscoveryObservation, Health, HealthBoard, Reconciler};
 use fsonos_proto::gena::Subscription;
 use fsonos_proto::mdns::SonosAdvert;
 use fsonos_proto::net::{CallbackEvent, EventSink, Lan, MediaFiles};
@@ -120,6 +120,9 @@ pub struct Snapshot {
     /// house as of then. A caller that asked for a survey at `t` has its
     /// answer once this is at or after `t`.
     pub surveyed_at: Option<Instant>,
+    /// Actual results of the latest completed scan, including an empty result
+    /// or discovery failure. The live household model can retain older rooms.
+    pub discovery: Option<DiscoveryObservation>,
     /// Why the last survey or event listener failed. A successful read-only
     /// survey retains a listener failure until callbacks can be served again.
     pub last_error: Option<String>,
@@ -321,6 +324,31 @@ impl Live {
     /// Survey as soon as the loop is free (a command found a player gone).
     pub fn refresh_soon(&self) {
         self.wake.store(true, Ordering::Release);
+    }
+
+    /// Ask the inventory worker for a new scan. Concurrent requests share
+    /// the worker; a read already in progress when asked cannot answer.
+    pub fn discover(&self, timeout: Duration) -> Result<Arc<DiscoveryReport>, String> {
+        let asked = Instant::now();
+        self.refresh_soon();
+        loop {
+            if self.stop.load(Ordering::Acquire) || self.is_finished() {
+                return Err("the live discovery worker has stopped".to_owned());
+            }
+            {
+                let snapshot = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(scan) = &snapshot.discovery
+                    && scan.started >= asked
+                {
+                    return scan.result.clone();
+                }
+            }
+            let remaining = timeout.saturating_sub(asked.elapsed());
+            if remaining.is_zero() {
+                return Err("timed out waiting for a fresh Sonos discovery pass".to_owned());
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
     }
 
     /// Every change from now on, as it happens. Dropping the receiver
@@ -1055,6 +1083,7 @@ impl Engine {
             health: m.rec.health.clone(),
             subscriptions: m.rec.subscriptions.len(),
             surveyed_at: m.surveyed_at,
+            discovery: m.rec.last_discovery.clone(),
             last_error: m.last_error.clone(),
             callback: m
                 .sink

@@ -41,6 +41,25 @@ pub struct Survey {
     pub vanished: Vec<VanishedDevice>,
 }
 
+/// Freshly observed households and discovery diagnostics, before the reconciler
+/// retains any previously known household whose new topology was rejected.
+#[derive(Debug, Default)]
+pub struct DiscoveryReport {
+    pub households: Vec<HouseholdState>,
+    pub unreachable: Vec<(String, String)>,
+    pub ssdp_error: Option<String>,
+}
+
+impl From<&Survey> for DiscoveryReport {
+    fn from(survey: &Survey) -> Self {
+        Self {
+            households: survey.households.clone(),
+            unreachable: survey.unreachable.clone(),
+            ssdp_error: survey.ssdp_error.clone(),
+        }
+    }
+}
+
 impl Survey {
     fn reject_topology(
         &mut self,
@@ -122,9 +141,7 @@ fn survey_observations<T: Transport + ?Sized>(
         if found.is_empty() && seeds.is_empty() {
             return Err(e.into());
         }
-        if !seeds.is_empty() {
-            out.report.ssdp_error = Some(e.to_string());
-        }
+        out.report.ssdp_error = Some(e.to_string());
     }
     for &ip in seeds {
         if !found.iter().any(|(seen, _)| *seen == ip) {

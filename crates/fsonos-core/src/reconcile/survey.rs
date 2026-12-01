@@ -1,7 +1,7 @@
 //! A survey may read in the background; only the reconciler commits it.
 
 use super::{HealthBoard, Reconciler, RefreshReport};
-use crate::inventory::{self, DISCOVERY_WAIT, Survey};
+use crate::inventory::{self, DISCOVERY_WAIT, DiscoveryReport, Survey};
 use crate::{CoreError, HouseholdState};
 use fsonos_proto::Transport;
 use fsonos_types::PlayerId;
@@ -10,9 +10,18 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Result of a completed, non-obsolete inventory pass. An empty observation
+/// is meaningful even when the reconciler keeps an older usable model.
+#[derive(Debug, Clone)]
+pub struct DiscoveryObservation {
+    pub started: Instant,
+    pub result: Result<Arc<DiscoveryReport>, String>,
+}
+
 /// Owned discovery hints, with no subscriptions or mutable live state.
 #[derive(Clone)]
 pub(crate) struct InventoryPlan {
+    started: Instant,
     known: Vec<HouseholdState>,
     seeds: Vec<IpAddr>,
     topology: Arc<()>,
@@ -118,6 +127,7 @@ impl Reconciler {
     pub(crate) fn inventory_plan(&mut self, seeds: &[IpAddr]) -> InventoryPlan {
         self.discovery.observe(&self.households);
         InventoryPlan {
+            started: Instant::now(),
             known: self.discovery.households().to_vec(),
             seeds: seeds.to_vec(),
             topology: Arc::clone(&self.inventory_epoch),
@@ -161,6 +171,13 @@ impl Reconciler {
             .filter(|(player, health)| plan.health.of(player) != Some(*health))
             .map(|(player, health)| (player.clone(), health.clone()))
             .collect();
+        self.last_discovery = Some(DiscoveryObservation {
+            started: plan.started,
+            result: surveyed
+                .as_ref()
+                .map(|survey| Arc::new(DiscoveryReport::from(survey)))
+                .map_err(ToString::to_string),
+        });
         let result = self.apply_inventory(surveyed, now);
         for (player, health) in newer {
             if self
