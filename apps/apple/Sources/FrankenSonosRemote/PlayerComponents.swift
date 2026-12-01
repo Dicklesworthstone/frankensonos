@@ -126,10 +126,14 @@ extension View {
     let level: Int
     let enabled: Bool
     let submit: (Int) -> Void
+    let fade: ((Int, UInt32) -> Void)?
+    @State private var fadeSeconds: UInt32 = 0
     @State private var value: Double
     @State private var hasDraft = false
 
-    init(title: String, level: Int, enabled: Bool, submit: @escaping (Int) -> Void) {
+    init(title: String, level: Int, enabled: Bool, fade: ((Int, UInt32) -> Void)? = nil,
+         submit: @escaping (Int) -> Void) {
+        self.fade = fade
         self.title = title; self.level = level; self.enabled = enabled; self.submit = submit
         _value = State(initialValue: Double(level))
     }
@@ -151,6 +155,11 @@ extension View {
                 Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary).accessibilityHidden(true)
             }
             if hasDraft && Int(value) != level {
+                if fade != nil {
+                    Stepper(fadeSeconds == 0 ? "Change immediately" : "Fade over \(fadeSeconds) seconds",
+                            value: $fadeSeconds, in: 0...60)
+                        .disabled(!enabled)
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack { draftButtons }
                     VStack(alignment: .leading) { draftButtons }
@@ -163,7 +172,10 @@ extension View {
     }
 
     @ViewBuilder private var draftButtons: some View {
-        Button("Review \(Int(value))% volume") { submit(Int(value)) }
+        Button(fadeSeconds == 0 ? "Review \(Int(value))% volume" : "Review volume fade") {
+            if let fade, fadeSeconds > 0 { fade(Int(value), fadeSeconds) }
+            else { submit(Int(value)) }
+        }
             .buttonStyle(.borderedProminent).foregroundStyle(RemoteStyle.accentInk).disabled(!enabled)
         Button("Cancel") { value = Double(level); hasDraft = false }.buttonStyle(.bordered)
     }

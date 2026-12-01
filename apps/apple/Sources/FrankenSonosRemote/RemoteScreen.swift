@@ -13,6 +13,7 @@ import FrankenSonosKit
     @State private var showRooms = false
     @State private var showConnection = false
     @State private var showDiagnostics = false
+    @State private var pauseFadeSeconds: UInt32 = 10
     private var model: RemoteModel { bridge.model }
 
     private enum Destination: String, CaseIterable {
@@ -343,6 +344,15 @@ import FrankenSonosKit
                                          queuePosition: state.track?.queuePosition, duration: state.track?.durationSecs))
             }
             transport(state, in: zone)
+            if state.isPlaying && !state.hasPlaybackError && state.track != nil {
+                DisclosureGroup("Fade out and pause") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Stepper("\(pauseFadeSeconds) seconds", value: $pauseFadeSeconds, in: 1...60)
+                        Button("Review gentle pause") { model.prepare(.fadePause(seconds: pauseFadeSeconds), in: zone) }
+                            .buttonStyle(.bordered)
+                    }.padding(.top, 8)
+                }.disabled(!model.canPrepare)
+            }
             if state.track == nil {
                 Button("Find something to play") { destination = .music }
                     .buttonStyle(.bordered).frame(maxWidth: .infinity)
@@ -398,7 +408,10 @@ import FrankenSonosKit
                             Text("Last known room level").font(.caption).foregroundStyle(.secondary)
                         }
                         if let volume = state.volume {
-                            RoomLevelControl(title: zone.members.count == 1 ? "Volume" : room, level: volume, enabled: model.canPrepare) {
+                            RoomLevelControl(title: zone.members.count == 1 ? "Volume" : room,
+                                             level: volume, enabled: model.canPrepare, fade: { level, seconds in
+                                model.prepare(.fadeVolume(level, room: room, seconds: seconds), in: zone)
+                            }) {
                                 model.prepare(.volume($0, room: room), in: zone)
                             }.id(id)
                         } else { Text("\(room) volume is unavailable").font(.callout).foregroundStyle(.secondary) }
@@ -620,6 +633,10 @@ import FrankenSonosKit
             Text(uri).font(.callout.monospaced()).textSelection(.enabled)
         case .volume(_, let room):
             Text("Room: \(RoomID(household: review.zone.household, room: room ?? review.zone.coordinatorRoom).address)")
+        case .fadeVolume(_, let room, _):
+            Text("Speaker: \(RoomID(household: review.zone.household, room: room).address)")
+        case .fadePause:
+            Text("Rooms to pause: \(review.zone.members.joined(separator: ", "))")
         case .mute(_, let room), .leave(let room): Text("Room: \(room)")
         case .join(let room, let to): Text("\(room) → \(to.address)")
         case .move(let to, _): Text("Destination: \(to.address)")

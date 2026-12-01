@@ -11,6 +11,7 @@ actor ReviewTransport: DaemonTransport {
     var requests: [URLRequest] = []
     var volumes = ["Studio@TEST-A": 20, "Hall@TEST-A": 40]
     var uri = "test:track:one", position = 12
+    var transportState = "playing", trackIndex = 1, muted = false
     var revision = "queue-r1", favoriteTitle = "Test station", workTitle = "Test work"
     var queueTotal: UInt32 = 1, queuePlaying: UInt32? = 1
     var queueReply: Data?
@@ -24,6 +25,9 @@ actor ReviewTransport: DaemonTransport {
     func setVolume(_ room: String, _ value: Int) { volumes[room] = value }
     func setURI(_ value: String) { uri = value }
     func setPosition(_ value: Int) { position = value }
+    func setTransportState(_ value: String) { transportState = value }
+    func setTrackIndex(_ value: Int) { trackIndex = value }
+    func setMuted(_ value: Bool) { muted = value }
     func setRevision(_ value: String) { revision = value }
     func setQueue(total: UInt32, playing: UInt32?) { queueTotal = total; queuePlaying = playing }
     func overrideQueue(_ json: String) { queueReply = Data(json.utf8) }
@@ -62,6 +66,10 @@ actor ReviewTransport: DaemonTransport {
                 return try json(["done": "Removed", "position": 1, "count": 1, "remaining": 0, "undoable": false])
             }
             if path == "/queue" { return try json(["done": "Queued", "first": 2, "count": 1, "playing_queue": false]) }
+            if path == "/volume/fade" {
+                return try json(["done": "Ramped volume", "changed": true,
+                                 "notes": [["code": "VOLUME_CLAMPED", "detail": "Capped at 25"]]])
+            }
             if path == "/volume" {
                 return try json(["done": "Set level", "changed": true, "volume": 25,
                                  "notes": [["code": "VOLUME_CLAMPED", "detail": "Capped at 25"]]])
@@ -79,9 +87,9 @@ actor ReviewTransport: DaemonTransport {
             let zone = zones().first { $0.rooms.contains { $0.address == room } }!
             let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
             let object = try JSONSerialization.jsonObject(with: encoder.encode(zone))
-            return try json(["zone": object, "transport_state": "playing", "volume": volumes[room] ?? 20,
+            return try json(["zone": object, "transport_state": transportState, "volume": volumes[room] ?? 20,
                              "group_volume": ((volumes["Studio@TEST-A"] ?? 20) + (volumes["Hall@TEST-A"] ?? 40)) / 2,
-                             "mute": false, "track": ["uri": uri, "duration_secs": 240, "position_secs": position, "queue_position": 1]])
+                             "mute": muted, "track": ["uri": uri, "duration_secs": 240, "position_secs": position, "queue_position": trackIndex]])
         }
         if path.hasSuffix("/queue") {
             if let queueReply { return HTTPReply(data: queueReply, status: 200) }
@@ -146,6 +154,67 @@ func reviewItem() -> QueueItem { QueueItem(position: 1, title: "Test entry", uri
     let body = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody!)
     #expect(body["zone"] == .string("Hall@TEST-B"))
     #expect(receipt.detail.contains("Capped at 25"))
+}
+
+@Test func memberFadeKeepsSpeakerAndPolicyReceipt() async throws {
+    let transport = ReviewTransport(), zone = reviewZone()
+    let session = try CommandReviewSession(client: reviewClient(transport))
+    let review = try await session.prepare(.fadeVolume(80, room: "Hall", seconds: 30), in: zone)
+    #expect(review.state.volume == 40)
+    #expect(await transport.writes().isEmpty)
+    let receipt = try await session.execute(review)
+    #expect(receipt.detail.contains("Capped at 25"))
+    let request = try #require(await transport.writes().first)
+    #expect(request.url?.path == "/volume/fade")
+    #expect(request.timeoutInterval == 600)
+    let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(request.httpBody))
+    #expect(body == ["zone": .string("Hall@TEST-A"), "volume": .integer(80), "fade_secs": .integer(30)])
+    await #expect(throws: ContractError.self) { try await session.execute(review) }
+    #expect(await transport.writes().count == 1)
+}
+
+@Test func memberFadeDeclinesChangedMuteAndInvalidInput() async throws {
+    let transport = ReviewTransport(), zone = reviewZone()
+    let session = try CommandReviewSession(client: reviewClient(transport))
+    for command: NativeCommand in [.fadeVolume(101, room: "Hall", seconds: 5),
+                                   .fadeVolume(5, room: "Elsewhere", seconds: 2),
+                                   .fadeVolume(5, room: "Hall", seconds: 0), .fadePause(seconds: 61)] {
+        await #expect(throws: ContractError.self) { try await session.prepare(command, in: zone) }
+    }
+    let review = try await session.prepare(.fadeVolume(5, room: "Hall", seconds: 60), in: zone)
+    await transport.setMuted(true)
+    await #expect(throws: ContractError.self) { try await session.execute(review) }
+    #expect(await transport.writes().isEmpty)
+}
+
+@Test func gentlePauseRechecksOccurrenceAllowsElapsedTimeAndSendsOnce() async throws {
+    let transport = ReviewTransport(), zone = reviewZone(house: "TEST-B")
+    let session = try CommandReviewSession(client: reviewClient(transport))
+    let stale = try await session.prepare(.fadePause(seconds: 15), in: zone)
+    await transport.setTrackIndex(2)
+    await #expect(throws: ContractError.self) { try await session.execute(stale) }
+    #expect(await transport.writes().isEmpty)
+    let review = try await session.prepare(.fadePause(seconds: 15), in: zone)
+    await transport.setPosition(17)
+    _ = try await session.execute(review)
+    let request = try #require(await transport.writes().first)
+    #expect(request.url?.path == "/pause/fade")
+    #expect(request.timeoutInterval == 600)
+    let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(request.httpBody))
+    #expect(body == ["zone": .string("Studio@TEST-B"), "fade_secs": .integer(15)])
+    await #expect(throws: ContractError.self) { try await session.execute(review) }
+    #expect(await transport.writes().count == 1)
+}
+
+@Test func gentlePauseDeclinesInactiveOrChangedGroup() async throws {
+    let transport = ReviewTransport(), zone = reviewZone()
+    let session = try CommandReviewSession(client: reviewClient(transport))
+    let review = try await session.prepare(.fadePause(seconds: 10), in: zone)
+    await transport.setVolume("Hall@TEST-A", 70)
+    await #expect(throws: ContractError.self) { try await session.execute(review) }
+    await transport.setTransportState("paused")
+    await #expect(throws: ContractError.self) { try await session.prepare(.fadePause(seconds: 10), in: zone) }
+    #expect(await transport.writes().isEmpty)
 }
 
 @Test func unrelatedOfflineRoomDoesNotPreventCoordinatorControl() async throws {

@@ -13,6 +13,7 @@ public struct CommandReceipt: Equatable, Sendable {
 public enum NativeCommand: Equatable, Sendable {
     case pause, resume, next, previous
     case volume(Int, room: String?), groupVolume(Int), mute(Bool, room: String)
+    case fadeVolume(Int, room: String, seconds: UInt32), fadePause(seconds: UInt32)
     case seek(UInt32)
     case playSource(String), playFavorite(String)
     case queueAdd(String, next: Bool)
@@ -45,6 +46,8 @@ public enum NativeCommand: Equatable, Sendable {
         case .volume(let n, _): "Set room volume to \(n)"
         case .groupVolume(let n): "Set group volume to \(n)"
         case .mute(let flag, _): flag ? "Mute room" : "Unmute room"
+        case .fadeVolume(let level, let room, let seconds): "Fade \(room) to \(level)% over \(seconds) seconds"
+        case .fadePause(let seconds): "Fade out and pause over \(seconds) seconds"
         case .seek: "Seek within this track"
         case .playSource: "Play this source"
         case .playFavorite: "Play this favorite"
@@ -100,6 +103,8 @@ public enum NativeCommand: Equatable, Sendable {
         case .announce(let announcement): announcement.explanation
         case .announceJob(let announcement): announcement.explanation + "\n\nThis request returns once the daemon accepts a job. Open Announcement jobs to follow playback and restoration or request cancellation."
         case .groupVolume: "Changes every member of this group. The daemon's per-room caps and quiet hours remain authoritative."
+        case .fadeVolume: "Gradually changes the selected speaker’s volume. House volume caps apply. A newer adjustment can interrupt the fade."
+        case .fadePause: "Fades every room in this group to silence, pauses playback, then restores each room’s volume. A newer volume change can interrupt the fade."
         case .volume, .mute: "Changes only the named room. The group's music and membership are unchanged."
         case .djSkip: "Advances to the DJ's next whole work, not merely the next movement."
         case .djFilters(let change): change.explanation
@@ -163,12 +168,12 @@ public enum NativeCommand: Equatable, Sendable {
         }
     }
     public var requiresFreshTopology: Bool {
-        switch self { case .join, .leave, .party, .move, .announce, .announceJob: true; default: false }
+        switch self { case .join, .leave, .party, .move, .announce, .announceJob, .fadePause: true; default: false }
     }
     public var room: String? {
         switch self {
         case .volume(_, let room): room
-        case .mute(_, let room): room
+        case .mute(_, let room), .fadeVolume(_, let room, _): room
         case .listeningSettings(.speaker(let change)): change.target.room
         default: nil
         }
@@ -187,7 +192,7 @@ public enum NativeCommand: Equatable, Sendable {
         var path: [String] = [], body: [String: JSONValue] = ["zone": .string(zone.id.address)]
         let nativePlaylist: Bool = switch self { case .sonosPlaylist, .sonosPlaylistTracks, .queueSelection, .cachedTracks: true; default: false }
         let backgroundAnnouncement: Bool = if case .announceJob = self { true } else { false }
-        let timeout: TimeInterval = backgroundAnnouncement ? Announcement.admissionTimeout : isAnnouncement ? Announcement.timeout
+        var timeout: TimeInterval = backgroundAnnouncement ? Announcement.admissionTimeout : isAnnouncement ? Announcement.timeout
             : requiresDJ || savedScene != nil || isQueueAdd || requiresFreshTopology || nativePlaylist ? 600 : 120
         func require(_ flag: Bool, _ message: String) throws { if !flag { throw ContractError.invalid(message) } }
         func source(_ value: String) throws -> String {
@@ -209,6 +214,15 @@ public enum NativeCommand: Equatable, Sendable {
             path = ["volume"]; body["volume"] = .integer(Int64(n))
             if case .groupVolume = self { body["group"] = .bool(true) }
         case .mute(let value, _): path = ["mute"]; body["mute"] = .bool(value)
+        case .fadeVolume(let level, _, let seconds):
+            try require((0...100).contains(level), "Volume must be between 0 and 100.")
+            try require((1...60).contains(seconds), "Choose a fade from 1 to 60 seconds.")
+            timeout = 600 // Allow the full ramp plus speaker observations and acknowledgement.
+            path = ["volume", "fade"]; body["volume"] = .integer(Int64(level))
+            body["fade_secs"] = .integer(Int64(seconds))
+        case .fadePause(let seconds):
+            try require((1...60).contains(seconds), "Choose a fade from 1 to 60 seconds.")
+            path = ["pause", "fade"]; body["fade_secs"] = .integer(Int64(seconds))
         case .seek(let secs): path = ["seek"]; body["to_secs"] = .integer(Int64(secs))
         case .playSource(let uri): path = ["play"]; body["source_uri"] = .string(try source(uri))
         case .playFavorite(let favorite): path = ["play", "favorite"]; body["favorite"] = .string(try source(favorite))
@@ -291,6 +305,12 @@ public enum NativeCommand: Equatable, Sendable {
         let matches: Bool
         switch self {
         case .volume: matches = before.volume != nil && before.volume == current.volume
+        case .fadeVolume:
+            matches = before.volume != nil && before.volume == current.volume
+                && before.mute != nil && before.mute == current.mute
+        case .fadePause:
+            matches = current.isPlaying && !current.hasPlaybackError && current.track != nil
+                && before.samePlayback(as: current)
         case .groupVolume: matches = before.groupVolume != nil && before.groupVolume == current.groupVolume
         case .mute: matches = before.mute != nil && before.mute == current.mute
         case .queuePlay, .queueRemove, .queueMove, .join, .leave, .party, .move, .scene, .sleep:
