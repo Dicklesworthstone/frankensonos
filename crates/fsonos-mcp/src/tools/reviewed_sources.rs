@@ -37,7 +37,7 @@ fn resolution_text(view: &ResolvedRoomsDto) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "Target {:?} ({}) selects {} room(s) in {} existing group(s).\nRevision: {}\nSelected rooms: {selected}\nAffected groups:\n{groups}\nUse this exact target and revision with control_source after reviewing every affected group. The revision grants no permission and does not reserve the speakers.",
+        "Target {:?} ({}) selects {} room(s) in {} existing group(s).\nRevision: {}\nSelected rooms: {selected}\nAffected groups:\n{groups}\nUse this exact target and revision with control_source, pause, resume, next or previous after reviewing every affected group. The revision grants no permission and does not reserve the speakers.",
         view.target,
         view.matched,
         view.rooms.len(),
@@ -172,7 +172,7 @@ impl Backend {
 }
 
 #[tool(
-    description = "Resolve a room, player id, alias, here, all or everywhere before reviewed source playback. Qualify targets with @S1 or @S2 when needed. Returns the exact target, an opaque revision, selected physical room identities and every affected existing group, including members not explicitly named by an alias. Read every group's current state if needed, then pass this target and revision unchanged to control_source. A revision observes identities and membership; it grants no permission and does not reserve the speakers. Requires resolve_rooms, list_rooms and list_zones read permissions. Uses the selected daemon's inventory and aliases without sending playback commands.",
+    description = "Resolve a room, player id, alias, here, all or everywhere before reviewed playback or transport control. Qualify targets with @S1 or @S2 when needed. Returns the exact target, an opaque revision, selected physical room identities and every affected existing group, including members not explicitly named by an alias. Read every group's current state if needed, then pass this target and revision unchanged to control_source, pause, resume, next or previous. A revision observes identities and membership; it grants no permission and does not reserve the speakers. Requires resolve_rooms, list_rooms and list_zones read permissions. Uses the selected daemon's inventory and aliases without sending playback commands.",
     annotations(read_only, idempotent)
 )]
 async fn resolve_rooms(

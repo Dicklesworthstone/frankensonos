@@ -12,7 +12,7 @@ use fsonos_mcp::tools::dj_rehearse::DjRehearse;
 use fsonos_mcp::tools::dj_sync::DjSyncStatus;
 use fsonos_mcp::tools::{
     AddToQueue, AddTracksToQueue, AddTracksToSonosPlaylist, Backend, Daemon, DjStart, DjSteer,
-    SearchQueue, SearchSonosPlaylist, install,
+    Next, Pause, Previous, Resume, SearchQueue, SearchSonosPlaylist, install,
 };
 use fsonos_proto::{ProtoError, Transport};
 use serde_json::{Value, json};
@@ -229,6 +229,21 @@ fn cases() -> Vec<Case> {
     ]
 }
 
+fn transport_cases() -> impl Iterator<Item = Case> {
+    let routes: [(Box<dyn ToolHandler>, &str); 4] = [
+        (Box::new(Pause), "/pause"),
+        (Box::new(Resume), "/resume"),
+        (Box::new(Next), "/next"),
+        (Box::new(Previous), "/previous"),
+    ];
+    routes.into_iter().map(|(handler, path)| Case {
+        handler,
+        arguments: json!({"zone": "Kitchen@S2", "expected_revision": "a".repeat(64)}),
+        method: "POST",
+        path,
+    })
+}
+
 #[test]
 fn queue_and_dj_handlers_yield_and_preserve_terminal_daemon_failures_in_both_eras() {
     let (send, requests) = mpsc::channel();
@@ -242,13 +257,13 @@ fn queue_and_dj_handlers_yield_and_preserve_terminal_daemon_failures_in_both_era
     .with_daemon(Arc::new(HeldDaemon(send)));
     assert!(install(backend));
     for modern in [false, true] {
-        for case in cases() {
+        for case in cases().into_iter().chain(transport_cases()) {
             drop(call(&*case.handler, case.arguments.clone(), modern));
             assert!(matches!(
                 requests.try_recv(),
                 Err(mpsc::TryRecvError::Empty)
             ));
-            let mut waiting = Box::pin(call(&*case.handler, case.arguments, modern));
+            let mut waiting = Box::pin(call(&*case.handler, case.arguments.clone(), modern));
             let wake = waker();
             assert!(
                 waiting
@@ -264,6 +279,9 @@ fn queue_and_dj_handlers_yield_and_preserve_terminal_daemon_failures_in_both_era
                 (case.method, case.path)
             );
             assert_ne!(request.thread, std::thread::current().id());
+            if matches!(case.path, "/pause" | "/resume" | "/next" | "/previous") {
+                assert_eq!(request.body.as_ref(), Some(&case.arguments));
+            }
             if case.path == "/dj/start" {
                 assert_eq!(
                     request.body,
@@ -332,5 +350,16 @@ fn all_selection_tools_expose_optional_boolean_strict_constraints() {
                 .as_array()
                 .is_some_and(|fields| fields.iter().any(|field| field == "strict"))
         );
+    }
+}
+
+#[test]
+fn transport_tools_accept_optional_audience_revisions() {
+    for case in transport_cases() {
+        let definition = serde_json::to_value(case.handler.definition()).unwrap();
+        let schema = &definition["inputSchema"];
+        assert_eq!(schema["required"], json!(["zone"]));
+        let revision = &schema["properties"]["expected_revision"];
+        assert!(revision.to_string().contains("string"));
     }
 }

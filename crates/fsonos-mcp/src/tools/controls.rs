@@ -1,10 +1,11 @@
 //! Ordinary controls share the daemon's ownership, policy, log and live state.
 
-use super::{Backend, TransportAction, plan};
+use super::{Backend, TransportAction, plan, respond, said};
 use fastmcp::FinalCallToolResult;
 use fastmcp::prelude::McpResult;
 use fsonos_api::{
-    GroupRequest, MuteRequest, PartyRequest, PlayRequest, SeekRequest, VolumeRequest, ZoneRequest,
+    GroupRequest, MuteRequest, PartyRequest, PlayRequest, SeekRequest, TransportRequest,
+    VolumeRequest, ZoneRequest,
 };
 
 mod library;
@@ -24,11 +25,26 @@ impl Backend {
         req: &ZoneRequest,
         action: TransportAction,
     ) -> McpResult<FinalCallToolResult> {
-        let (path, tool) = match action {
-            TransportAction::Pause => ("/pause", "pause"),
-            TransportAction::Resume => ("/resume", "resume"),
-            TransportAction::Next => ("/next", "next"),
-            TransportAction::Previous => ("/previous", "previous"),
+        self.control_transport(
+            &TransportRequest {
+                zone: req.zone.clone(),
+                expected_revision: None,
+            },
+            action,
+        )
+    }
+
+    /// Apply transport to the requested audience, using the optional revision from `resolve_rooms`.
+    pub fn control_transport(
+        &self,
+        req: &TransportRequest,
+        action: TransportAction,
+    ) -> McpResult<FinalCallToolResult> {
+        let path = match action {
+            TransportAction::Pause => "/pause",
+            TransportAction::Resume => "/resume",
+            TransportAction::Next => "/next",
+            TransportAction::Previous => "/previous",
             TransportAction::Seek(_) => {
                 return Err(crate::tool_error(&fsonos_api::Failure::invalid(
                     "use the seek request for a position change",
@@ -36,7 +52,7 @@ impl Backend {
             }
         };
         self.write(path, req, || {
-            self.control_set(tool, |h| plan::plan_transport_set(h, req, action))
+            respond(|| Ok(said(self.surface.control_transport(&self.client, req, action)?)))
         })
     }
 

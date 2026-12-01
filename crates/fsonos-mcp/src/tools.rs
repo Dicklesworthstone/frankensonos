@@ -12,8 +12,8 @@ use fsonos_api::plan::{self, DjAction, TransportAction};
 use fsonos_api::{
     ActionDto, ActionsQuery, DjStartRequest, DjStatusDto, DjSteerRequest, ErrorCode, Failure,
     GroupRequest, MoveRequest, MuteRequest, OutcomeDto, PartyRequest, PlayFavoriteRequest,
-    PlayRequest, SearchPlayRequest, SearchRequest, SteerConstraints, Surface, UndoDto,
-    VolumeRequest, ZoneRequest,
+    PlayRequest, SearchPlayRequest, SearchRequest, SteerConstraints, Surface, TransportRequest,
+    UndoDto, VolumeRequest, ZoneRequest,
 };
 use fsonos_core::clock::Clock;
 use fsonos_core::policy::{Client, Policy};
@@ -1123,42 +1123,60 @@ async fn play(
 async fn transport(
     ctx: &McpContext,
     zone: String,
+    expected_revision: Option<String>,
     action: TransportAction,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    with_backend_off_thread(ctx, move |b| b.transport(&ZoneRequest { zone }, action)).await
+    let req = TransportRequest {
+        zone,
+        expected_revision,
+    };
+    with_backend_off_thread(ctx, move |b| b.control_transport(&req, action)).await
 }
 
 #[tool(
-    description = "Pause the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room.",
+    description = "Pause the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room. To keep the reviewed audience, pass the target from resolve_rooms as zone and its revision as expected_revision. A mismatch requires a fresh room review.",
     annotations(idempotent)
 )]
-async fn pause(ctx: &McpContext, zone: String) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    transport(ctx, zone, TransportAction::Pause).await
+async fn pause(
+    ctx: &McpContext,
+    zone: String,
+    expected_revision: Option<String>,
+) -> McpResult<CompleteResult<FinalCallToolResult>> {
+    transport(ctx, zone, expected_revision, TransportAction::Pause).await
 }
 
 #[tool(
-    description = "Resume (or start) playback in the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room.",
+    description = "Resume (or start) playback in the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room. To keep the reviewed audience, pass the target from resolve_rooms as zone and its revision as expected_revision. A mismatch requires a fresh room review.",
     annotations(idempotent)
 )]
-async fn resume(ctx: &McpContext, zone: String) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    transport(ctx, zone, TransportAction::Resume).await
+async fn resume(
+    ctx: &McpContext,
+    zone: String,
+    expected_revision: Option<String>,
+) -> McpResult<CompleteResult<FinalCallToolResult>> {
+    transport(ctx, zone, expected_revision, TransportAction::Resume).await
 }
 
 #[tool(
-    description = "Skip to the next track in the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room."
+    description = "Skip to the next track in the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room. To keep the reviewed audience, pass the target from resolve_rooms as zone and its revision as expected_revision. A mismatch requires a fresh room review."
 )]
-async fn next(ctx: &McpContext, zone: String) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    transport(ctx, zone, TransportAction::Next).await
+async fn next(
+    ctx: &McpContext,
+    zone: String,
+    expected_revision: Option<String>,
+) -> McpResult<CompleteResult<FinalCallToolResult>> {
+    transport(ctx, zone, expected_revision, TransportAction::Next).await
 }
 
 #[tool(
-    description = "Go back a track in the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room."
+    description = "Go back a track in the group a room plays in. `zone` is a room name (case-insensitive; Room@S1 / Room@S2 picks a household), one of your aliases, or `all`/`everywhere` to act on every room. To keep the reviewed audience, pass the target from resolve_rooms as zone and its revision as expected_revision. A mismatch requires a fresh room review."
 )]
 async fn previous(
     ctx: &McpContext,
     zone: String,
+    expected_revision: Option<String>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
-    transport(ctx, zone, TransportAction::Previous).await
+    transport(ctx, zone, expected_revision, TransportAction::Previous).await
 }
 
 #[tool(
@@ -2030,6 +2048,37 @@ mod tests {
                 .iter()
                 .any(|m| m.as_str() == Some("Kitchen"))
         );
+    }
+
+    #[test]
+    fn standalone_transport_rejects_a_different_audience_before_pausing() {
+        let (backend, sent, _) = backend("", Client::McpStdio);
+        let stale = TransportRequest {
+            zone: "Kitchen".into(),
+            expected_revision: Some("0".repeat(64)),
+        };
+        assert!(
+            backend
+                .control_transport(&stale, TransportAction::Pause)
+                .is_err()
+        );
+        assert!(!sent.lock().unwrap().iter().any(|action| action == "Pause"));
+
+        let view = backend
+            .resolve_rooms("Kitchen")
+            .unwrap()
+            .structured_content
+            .unwrap();
+        let reviewed = TransportRequest {
+            expected_revision: Some(view["revision"].as_str().unwrap().to_owned()),
+            ..stale
+        };
+        let result = backend
+            .control_transport(&reviewed, TransportAction::Pause)
+            .unwrap();
+        assert!(!result.is_error);
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.iter().filter(|action| *action == "Pause").count(), 1);
     }
 
     #[test]
