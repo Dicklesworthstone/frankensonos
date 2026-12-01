@@ -40,7 +40,7 @@ use crate::execute::{Executed, OutcomeDto};
 use crate::failure::{ErrorCode, Failure, NoteCode};
 use crate::guard::Guard;
 use crate::plan::{Command, DjAction, Rooms, resolve};
-use crate::reads::{FavoriteDto, HitDto, PlayDto, RoomDto, TrackDto, ZoneStateDto};
+use crate::reads::{FavoriteDto, HitDto, PlayDto, RoomDto, ZoneStateDto};
 use crate::request::{PlayFavoriteRequest, SearchRequest};
 use crate::zones::{ZoneDto, zone_for_target, zone_views};
 
@@ -56,6 +56,7 @@ pub mod favorite_management;
 mod heard;
 pub mod house_policy;
 pub mod line_in;
+pub mod now_playing;
 pub mod queue;
 #[cfg(test)]
 mod relocation_tests;
@@ -1923,41 +1924,8 @@ impl Surface {
         // report playback while position/metadata is unavailable, including
         // a partial first event. Preserve the usable controls in that case.
         let group = heard(&target.coordinator.id);
-        let (state, transport_status) = match group.as_ref() {
-            Some(group) if group.transport.is_some() => (
-                group.transport.unwrap_or(TransportState::Unknown),
-                group.transport_status.clone(),
-            ),
-            _ => {
-                let transport = fsonos_proto::control::get_transport_info(
-                    &*self.transport,
-                    target.coordinator.ip,
-                )
-                .map_err(Failure::from)
-                .inspect_err(|f| self.notice(f))?;
-                (
-                    transport.state,
-                    (!transport.status.trim().is_empty())
-                        .then(|| transport.status.trim().to_owned()),
-                )
-            }
-        };
-        let (track, track_error) = match group.as_ref() {
-            Some(group) if group.track_uri.is_some() => {
-                (crate::live::track(group, Instant::now()), None)
-            }
-            _ => match fsonos_proto::control::get_position_info(
-                &*self.transport,
-                target.coordinator.ip,
-            ) {
-                Ok(position) => (TrackDto::from_position(&position), None),
-                Err(error) => {
-                    let failure = Failure::from(error);
-                    self.notice(&failure);
-                    (None, Some(failure.detail))
-                }
-            },
-        };
+        let (state, transport_status) = self.playback_transport(target.coordinator, group.as_ref())?;
+        let (track, track_error) = self.playback_track(target.coordinator, group.as_ref());
         let volume = heard(&target.player.id)
             .and_then(|room| room.volume)
             .or_else(|| control::volume(&*self.transport, &households, &target.player.id).ok());
@@ -2024,6 +1992,35 @@ impl Surface {
                     .map_or(TransportState::Unknown, |transport| transport.state)
             })
     }
+}
+
+/// Bounded per-group work; a failed thread allocation runs that group once here.
+fn together<I: Sync, T: Send>(items: &[I], work: impl Fn(&I) -> T + Sync) -> Vec<T> {
+    let mut results = Vec::with_capacity(items.len());
+    let work = &work;
+    for group in items.chunks(8) {
+        results.extend(std::thread::scope(|scope| {
+            let jobs: Vec<_> = group
+                .iter()
+                .map(|item| {
+                    std::thread::Builder::new()
+                        .name("fsonos-group".into())
+                        .stack_size(8 * 1024 * 1024)
+                        .spawn_scoped(scope, move || work(item))
+                        .map_err(|_| work(item))
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|job| match job {
+                    Ok(job) => job
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    Err(result) => result,
+                })
+                .collect::<Vec<_>>()
+        }));
+    }
+    results
 }
 
 /// `households` with `aliases`, for `client`'s requests.

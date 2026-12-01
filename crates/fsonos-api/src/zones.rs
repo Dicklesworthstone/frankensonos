@@ -64,8 +64,19 @@ pub fn zone_views(
     households: &[HouseholdState],
     transport: impl Fn(&PlayerId) -> TransportState,
 ) -> Vec<ZoneDto> {
+    zone_groups(households, transport)
+        .into_iter()
+        .map(|(zone, _, _)| zone)
+        .collect()
+}
+
+/// Retain the coordinator identity with its display name, including when rooms share names.
+pub(crate) fn zone_groups(
+    households: &[HouseholdState],
+    transport: impl Fn(&PlayerId) -> TransportState,
+) -> Vec<(ZoneDto, &HouseholdState, &PlayerId)> {
     let labels = household_labels(households);
-    let mut zones: Vec<ZoneDto> = households
+    let mut zones: Vec<_> = households
         .iter()
         .zip(&labels)
         .flat_map(|(household, label)| {
@@ -77,11 +88,11 @@ pub fn zone_views(
             }
             coordinators
                 .into_iter()
-                .map(|c| zone_for(household, label, c, &transport))
+                .map(|c| (zone_for(household, label, c, &transport), household, c))
                 .collect::<Vec<_>>()
         })
         .collect();
-    zones.sort_by_cached_key(|z| (z.household.clone(), normalize_room(&z.coordinator_room)));
+    zones.sort_by_cached_key(|(z, _, _)| (z.household.clone(), normalize_room(&z.coordinator_room)));
     zones
 }
 

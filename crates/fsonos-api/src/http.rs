@@ -466,6 +466,16 @@ fn reads(cx: &Ctx<'_>) -> Vec<RouteEntry> {
         .response_schema::<Vec<ZoneDto>>(200, "The zones"),
         cx.route(
             &Op::get(
+                "/now-playing",
+                "get_now_playing",
+                ZONES,
+                "Current track and transport for every group across the house",
+            ),
+            |s, c, _| answer(s.now_playing(c)),
+        )
+        .response_schema::<crate::NowPlayingDto>(200, "Playback by group"),
+        cx.route(
+            &Op::get(
                 "/rooms",
                 "list_rooms",
                 ZONES,

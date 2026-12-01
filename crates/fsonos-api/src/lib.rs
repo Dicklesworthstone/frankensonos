@@ -67,6 +67,7 @@ pub use request::{
     VolumeRequest, ZoneRequest,
 };
 pub use surface::Surface;
+pub use surface::now_playing::NowPlayingDto;
 pub use surface::line_in::{
     LineInSourceDto, LineInSourcesDto, LineInUnavailableDto, PlayLineInRequest,
 };

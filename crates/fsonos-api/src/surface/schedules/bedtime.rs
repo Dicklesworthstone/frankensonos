@@ -7,7 +7,6 @@ use fsonos_core::policy::Client;
 use fsonos_types::{PlayerId, TransportState};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::thread;
 use std::time::Duration;
 
 use super::{
@@ -17,7 +16,7 @@ use crate::plan::{Command, Rooms, TransportAction};
 use crate::request::zone_name;
 use crate::surface::audience::AudienceTransport;
 use crate::surface::players::targets::resolve_view;
-use crate::surface::{set_runs, source_control};
+use crate::surface::{set_runs, source_control, together};
 use crate::{ApiError, ErrorCode, Failure, OutcomeDto};
 
 /// One group retains its existing response; a set accounts for every group.
@@ -178,35 +177,6 @@ pub(super) fn prepare(
         groups,
         target: target.into(),
     })
-}
-
-/// Bounded per-group work; a failed thread allocation runs that group once here.
-fn together<I: Sync, T: Send>(items: &[I], work: impl Fn(&I) -> T + Sync) -> Vec<T> {
-    let mut results = Vec::with_capacity(items.len());
-    let work = &work;
-    for group in items.chunks(8) {
-        results.extend(thread::scope(|scope| {
-            let jobs: Vec<_> = group
-                .iter()
-                .map(|item| {
-                    thread::Builder::new()
-                        .name("fsonos-bedtime".into())
-                        .stack_size(8 * 1024 * 1024)
-                        .spawn_scoped(scope, move || work(item))
-                        .map_err(|_| work(item))
-                })
-                .collect();
-            jobs.into_iter()
-                .map(|job| match job {
-                    Ok(job) => job
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                    Err(result) => result,
-                })
-                .collect::<Vec<_>>()
-        }));
-    }
-    results
 }
 
 fn possible_change<T>(result: &Result<T, Failure>, changed: impl FnOnce(&T) -> bool) -> bool {

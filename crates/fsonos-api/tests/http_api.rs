@@ -487,6 +487,23 @@ fn state_routes_expose_renderer_failures_without_changing_playback() {
 }
 
 #[test]
+fn now_playing_reads_the_track_once_for_a_group_and_never_changes_the_speakers() {
+    let api = Api::start(
+        "<CurrentTransportState>PLAYING</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><Track>3</Track><TrackURI>test:music</TrackURI>",
+        &Client::LoopbackHttp,
+    );
+    let (status, report) = api.get("/now-playing");
+    assert_eq!(status, 200, "{report}");
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["zone"]["members"], json!(["Living Room", "Kitchen"]));
+    assert_eq!(groups[0]["zone"]["transport_state"], "playing");
+    assert_eq!(groups[0]["track"]["uri"], "test:music");
+    assert_eq!(groups[0]["track"]["queue_position"], 3);
+    assert_eq!(api.actions(), ["GetTransportInfo", "GetPositionInfo"]);
+}
+
+#[test]
 fn control_routes_address_the_coordinator() {
     let api = Api::start("", &Client::LoopbackHttp);
     let (status, out) = api.post("/pause", &json!({ "zone": "Kitchen" }));
