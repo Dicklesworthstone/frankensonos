@@ -988,19 +988,7 @@ pub fn join<T: Transport + ?Sized>(
     member: &PlayerId,
     coordinator: &PlayerId,
 ) -> Result<(), CoreError> {
-    join_within(t, households, member, coordinator, LEAVE_WAIT)
-}
-
-/// A move supplies its own observation budget instead of waiting once here
-/// and a second time in the move orchestration.
-pub(crate) fn join_within<T: Transport + ?Sized>(
-    t: &T,
-    households: &[HouseholdState],
-    member: &PlayerId,
-    coordinator: &PlayerId,
-    wait: Duration,
-) -> Result<(), CoreError> {
-    join_checked(t, households, member, coordinator, wait, |_| Ok(()))
+    join_checked(t, households, member, coordinator, LEAVE_WAIT, |_| Ok(()))
 }
 
 /// Check both endpoints against the move's expected group membership before
@@ -1068,7 +1056,19 @@ pub fn leave<T: Transport + ?Sized>(
     households: &[HouseholdState],
     member: &PlayerId,
 ) -> Result<(), CoreError> {
+    leave_checked(t, households, member, |_| Ok(()))
+}
+
+/// A move checks both rooms in the same fresh household used to choose the
+/// departure action, before any delegation or self-join can be sent.
+pub(crate) fn leave_checked<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    member: &PlayerId,
+    guard: impl FnOnce(&HouseholdState) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
     let current = grouping_state::prepare_leave(t, households, member)?;
+    guard(&current)?;
     let households = std::slice::from_ref(&current);
     let host = addr(households, member)?;
     let mut lost_departure = None;

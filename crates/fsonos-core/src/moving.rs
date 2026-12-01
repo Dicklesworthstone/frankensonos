@@ -162,11 +162,36 @@ pub fn move_playback_within<T: Transport + ?Sized>(
     for step in steps {
         match step {
             MoveStep::Join => {
-                control::join_within(t, households, &to.player.id, &coordinator, join_deadline)?;
+                control::join_checked(
+                    t,
+                    households,
+                    &to.player.id,
+                    &coordinator,
+                    join_deadline,
+                    |state| {
+                        let mut current = HouseholdState::default();
+                        current.apply_topology(state);
+                        from.require_group(&current, &coordinator)?;
+                        to.require_group(&current, &to.coordinator.id)
+                    },
+                )?;
                 report.method = MoveMethod::Regrouped;
             }
             MoveStep::Leave => {
-                control::leave(t, households, &from.player.id)?;
+                let departure = control::leave_checked(t, households, &from.player.id, |current| {
+                    from.require_group(current, &coordinator)?;
+                    to.require_group(current, &coordinator)
+                });
+                if report.method == MoveMethod::Regrouped {
+                    departure.map_err(|cause| {
+                        CoreError::Uncertain(format!(
+                            "{} joined, but the move from {} did not complete: {cause}; inspect both rooms before another move",
+                            to.room.name, from.room.name
+                        ))
+                    })?;
+                } else {
+                    departure?;
+                }
                 report.method = MoveMethod::Regrouped;
             }
             MoveStep::Delegate => {

@@ -333,3 +333,66 @@ fn party_groups_the_household_under_the_playing_zone() {
     }
     assert_eq!(h[1].groups.len(), 2, "the other household is untouched");
 }
+
+#[test]
+fn moving_a_follower_refuses_its_former_group_before_touching_the_destination() {
+    let sim = sim();
+    let lan = sim.lan();
+    let initial = houses(&sim, &lan);
+    let office = id(&initial, "Office");
+    control::join(&lan, &initial, &office, &id(&initial, "Kitchen")).unwrap();
+    let planned = houses(&sim, &lan);
+    control::leave(&lan, &planned, &office).unwrap();
+
+    let since = sim.soap_log().len();
+    let result = moving::move_playback(
+        &lan,
+        &planned,
+        &resolve_room(&planned, "Office").unwrap(),
+        &resolve_room(&planned, "Den").unwrap(),
+    );
+    assert!(matches!(
+        result,
+        Err(MoveError::Core(fsonos_core::CoreError::TargetChanged(_)))
+    ));
+    assert!(
+        sim.soap_log()[since..]
+            .iter()
+            .all(|entry| entry.action.starts_with("Get"))
+    );
+}
+
+#[test]
+fn moving_between_grouped_followers_keeps_the_source_if_the_destination_left() {
+    let sim = sim();
+    let lan = sim.lan();
+    let initial = houses(&sim, &lan);
+    let kitchen = id(&initial, "Kitchen");
+    for room in ["Office", "Den"] {
+        control::join(&lan, &initial, &id(&initial, room), &kitchen).unwrap();
+    }
+    let planned = houses(&sim, &lan);
+    control::leave(&lan, &planned, &id(&planned, "Den")).unwrap();
+
+    let since = sim.soap_log().len();
+    let result = moving::move_playback(
+        &lan,
+        &planned,
+        &resolve_room(&planned, "Office").unwrap(),
+        &resolve_room(&planned, "Den").unwrap(),
+    );
+    assert!(matches!(
+        result,
+        Err(MoveError::Core(fsonos_core::CoreError::TargetChanged(_)))
+    ));
+    assert!(
+        sim.soap_log()[since..]
+            .iter()
+            .all(|entry| entry.action.starts_with("Get"))
+    );
+    let current = houses(&sim, &lan);
+    assert_eq!(
+        resolve_room(&current, "Office").unwrap().coordinator.id,
+        kitchen
+    );
+}

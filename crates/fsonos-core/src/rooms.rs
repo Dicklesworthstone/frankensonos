@@ -23,7 +23,7 @@ pub mod configuration;
 pub use aliases::{Alias, AliasError, AliasWarning, Aliases};
 
 use crate::{CoreError, HouseholdState, Room};
-use fsonos_types::{Generation, Player};
+use fsonos_types::{Generation, Player, PlayerId};
 
 /// Words that name targets rather than rooms; an alias cannot use them.
 pub const RESERVED: [&str; 3] = ["all", "everywhere", "here"];
@@ -54,6 +54,30 @@ pub struct ControlTarget<'a> {
     /// The coordinator of the room's group: the address for group-wide
     /// commands (transport, queue, group volume).
     pub coordinator: &'a Player,
+}
+
+impl ControlTarget<'_> {
+    /// A speaker can keep its old coordinator online after the named room
+    /// leaves. Bind the whole logical room to the intended group.
+    pub(crate) fn require_group(
+        &self,
+        current: &HouseholdState,
+        coordinator: &PlayerId,
+    ) -> Result<(), CoreError> {
+        if current.rooms.iter().any(|room| {
+            room.primary == self.room.primary
+                && room.coordinator == *coordinator
+                && room.players.len() == self.room.players.len()
+                && self.room.players.iter().all(|id| room.players.contains(id))
+        }) {
+            Ok(())
+        } else {
+            Err(CoreError::TargetChanged(format!(
+                "{} changed group or bonded players; refresh the rooms before continuing",
+                self.room.name
+            )))
+        }
+    }
 }
 
 /// Who is asking, and the owner's aliases.
