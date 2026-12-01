@@ -544,6 +544,23 @@ extension DaemonClient {
 }
 
 extension DaemonClient {
+    /// The daemon scans its speaker LAN even when its cached inventory is empty.
+    public func findSpeakers() async throws -> SpeakerDiscoveryReport {
+        try Task.checkCancellation()
+        var request = URLRequest(url: try endpoint.resource(["discovery", "refresh"]),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        let reply = try await transport.send(request)
+        try Task.checkCancellation()
+        try Self.check(reply)
+        return try Self.decode(SpeakerDiscoveryReport.self, from: reply.data).validated()
+    }
+}
+
+extension DaemonClient {
     /// A bounded daemon-side scan can outlast an ordinary 15-second panel read.
     /// Search is read-only, single-shot, and keeps the shared transport limits.
     public func searchQueue(_ selection: QueueSearchRequest) async throws -> QueueSearchPage {

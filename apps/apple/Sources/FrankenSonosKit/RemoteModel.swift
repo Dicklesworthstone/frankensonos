@@ -32,6 +32,10 @@ public struct RemoteResult: Identifiable, Sendable {
     public private(set) var house: LiveHouseView? { willSet { onChange?() } }
     public private(set) var selectedRoom: RoomID? { willSet { onChange?() } }
     public private(set) var active = false { willSet { onChange?() } }
+    public private(set) var findingSpeakers = false { willSet { onChange?() } }
+    public private(set) var discoveryReport: SpeakerDiscoveryReport? { willSet { onChange?() } }
+    public private(set) var discoveryProblem: String? { willSet { onChange?() } }
+    private var discoveryTask: Task<Void, Never>?
     public private(set) var panel: Panel = .queue { willSet { onChange?() } }
     public private(set) var queue: QueuePage? { willSet { onChange?() } }
     public private(set) var queueOffset: UInt32 = 0 { willSet { onChange?() } }
@@ -210,6 +214,7 @@ public struct RemoteResult: Identifiable, Sendable {
 
     public func suspend() {
         guard !stopped else { return }
+        discoveryTask?.cancel()
         if timelineFrozenAt == nil { timelineFrozenAt = Date() }
         active = false
         preferences.suspend()
@@ -277,6 +282,32 @@ public struct RemoteResult: Identifiable, Sendable {
         let live = live
         Task { await live.refresh() }
         refreshPanel()
+    }
+
+    public func findSpeakers() {
+        guard canSchedule, discoveryTask == nil else { return }
+        findingSpeakers = true; discoveryReport = nil; discoveryProblem = nil
+        let client = client
+        discoveryTask = Task { [weak self] in
+            defer { self?.discoveryTask = nil; self?.findingSpeakers = false }
+            do {
+                let report = try await client.findSpeakers()
+                try Task.checkCancellation()
+                guard let self, self.active else { return }
+                self.discoveryReport = report
+                self.refresh()
+            } catch {
+                guard let self, self.active, !Task.isCancelled else { return }
+                if let problem = error as? APIProblem {
+                    self.discoveryProblem = "\(problem.code) · \(problem.localizedDescription)"
+                } else { self.discoveryProblem = error.localizedDescription }
+            }
+        }
+    }
+
+    public func dismissDiscovery() {
+        guard !findingSpeakers else { return }
+        discoveryReport = nil; discoveryProblem = nil
     }
 
     public func search(_ text: String) {

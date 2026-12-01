@@ -110,6 +110,9 @@ import FrankenSonosKit
                 roomContext
                 connectionStatus
                 notices
+                if tab == .listen && (model.selectedZone == nil || model.findingSpeakers || model.discoveryReport != nil || model.discoveryProblem != nil) {
+                    SpeakerDiscoveryPanel(bridge: bridge)
+                }
                 switch tab {
                 case .listen:
                     if let zone = model.selectedZone {
@@ -139,6 +142,7 @@ import FrankenSonosKit
                     else { noRoom }
                 case .house:
                     HousePlaybackPanel(bridge: bridge) { destination = .listen }
+                    SpeakerDiscoveryPanel(bridge: bridge)
                     Button("Setup diagnostics", systemImage: "stethoscope") { showDiagnostics = true }
                         .buttonStyle(.bordered).disabled(!model.canSchedule)
                         .accessibilityHint("Inspect setup problems even when no rooms are discovered. Nothing plays.")
@@ -290,7 +294,7 @@ import FrankenSonosKit
     private var noRoom: some View {
         EmptyMusicState(title: model.selectedRoom == nil ? "Your music starts with a room" : "This room is unavailable",
                         systemImage: "hifispeaker.2",
-                        detail: model.selectedRoom == nil ? "Choose a room above to browse music and start listening." : "Refresh the house or choose another room. Your selection stays attached to its original household.")
+                        detail: model.selectedRoom == nil ? "Choose Find speakers in Listen or House, then select a room to start listening." : "Refresh the house or choose another room. Your selection stays attached to its original household.")
     }
 
     @ViewBuilder private func nowPlaying(_ zone: Zone) -> some View {
