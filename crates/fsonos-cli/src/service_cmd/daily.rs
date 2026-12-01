@@ -57,11 +57,10 @@ pub fn paths(manager: Manager, service: &Path) -> Vec<PathBuf> {
 #[must_use]
 pub fn files(manager: Manager, job: &Job, at: At) -> Vec<String> {
     let mut program = vec![job.program[0].clone(), "selftest".to_owned()];
-    // The service's `--seed` players, so the self-test finds the house the
-    // daemon does.
+    // Both jobs survey the same players with the same discovery window.
     let mut args = job.program.iter().skip(2);
     while let Some(arg) = args.next() {
-        if arg == "--seed" {
+        if matches!(arg.as_str(), "--seed" | "--wait") {
             program.push(arg.clone());
             program.extend(args.next().cloned());
         }

@@ -22,6 +22,8 @@ use crate::confine::Confined;
 /// The seed file in the data directory (see [`GlobalArgs::seed_addrs`]).
 pub const SEEDS_FILE: &str = "seeds.toml";
 
+pub(crate) const DEFAULT_WAIT_SECS: u64 = 2;
+
 /// Options every command accepts (and `serve` uses for discovery).
 #[derive(Debug, Clone, clap::Args)]
 pub struct GlobalArgs {
@@ -44,7 +46,7 @@ pub struct GlobalArgs {
     pub routes: Option<PathBuf>,
 
     /// Seconds to wait for SSDP replies.
-    #[arg(long, value_name = "SECS", default_value_t = 2, global = true)]
+    #[arg(long, value_name = "SECS", default_value_t = DEFAULT_WAIT_SECS, global = true)]
     pub wait: u64,
 
     /// Print JSON instead of text.

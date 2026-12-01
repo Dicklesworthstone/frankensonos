@@ -84,6 +84,44 @@ fn the_service_gets_the_settings_serve_would_get_here() {
     );
 }
 
+/// Installation must preserve simulator confinement when the job starts in HOME.
+#[test]
+fn discovery_settings_survive_service_install_and_the_scheduled_selftest() {
+    let cli = crate::Cli::try_parse_from([
+        "fsonos",
+        "--routes",
+        "demo house/routes.toml",
+        "--wait",
+        "7",
+        "service",
+        "install",
+    ])
+    .unwrap();
+    let job = super::job(&cli.global, &serve(&[]), &std::env::temp_dir()).unwrap();
+    let routes = std::path::absolute("demo house/routes.toml").unwrap();
+    let routes = routes.to_str().unwrap();
+    let at = daily::At { hour: 4, minute: 5 };
+    for manager in [Manager::Launchd, Manager::Systemd] {
+        let (path, wait) = match manager {
+            Manager::Launchd => (
+                format!("<key>FSONOS_ROUTES</key>\n\t\t<string>{}</string>", xml(routes)),
+                "<string>--wait</string>\n\t\t<string>7</string>",
+            ),
+            Manager::Systemd => (
+                format!("Environment={}", quoted(&format!("FSONOS_ROUTES={routes}"))),
+                "\"--wait\" \"7\"",
+            ),
+        };
+        for file in [
+            manager.render(&job),
+            daily::files(manager, &job, at).remove(0),
+        ] {
+            assert!(file.contains(&path), "{file}");
+            assert!(file.contains(wait), "{file}");
+        }
+    }
+}
+
 /// `start` reads back the data directory install wrote, however either
 /// manager's file escapes it.
 #[test]

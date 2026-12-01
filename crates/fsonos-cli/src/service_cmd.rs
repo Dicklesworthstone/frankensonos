@@ -162,6 +162,9 @@ fn job(global: &GlobalArgs, serve: &ServeArgs, home: &Path) -> anyhow::Result<Jo
     for seed in &global.seed {
         program.extend(["--seed".to_owned(), seed.to_string()]);
     }
+    if global.wait != crate::config::DEFAULT_WAIT_SECS {
+        program.extend(["--wait".to_owned(), global.wait.to_string()]);
+    }
     let mut env = vec![
         ("HOME".to_owned(), text(home)?),
         ("FSONOS_DATA_DIR".to_owned(), text(&data_dir)?),
@@ -170,11 +173,13 @@ fn job(global: &GlobalArgs, serve: &ServeArgs, home: &Path) -> anyhow::Result<Jo
             std::env::var("RUST_LOG").unwrap_or_else(|_| "info,fsqlite=error".to_owned()),
         ),
     ];
-    if let Some(seeds) = &global.seeds {
-        env.push((
-            "FSONOS_SEEDS".to_owned(),
-            text(&std::path::absolute(seeds)?)?,
-        ));
+    for (key, path) in [
+        ("FSONOS_SEEDS", &global.seeds),
+        ("FSONOS_ROUTES", &global.routes),
+    ] {
+        if let Some(path) = path {
+            env.push((key.to_owned(), text(&std::path::absolute(path)?)?));
+        }
     }
     // launchd starts a job with PATH=/usr/bin:/bin:/usr/sbin:/sbin, and a
     // systemd user manager with its own: keep this shell's, so a program
