@@ -7,6 +7,7 @@
 //! | `GET /events?since=<id>` | | server-sent events as the house changes ([`crate::events`]); resumes after `Last-Event-ID` or `since` |
 //! | `GET /zones` | | `[ZoneDto]` |
 //! | `GET /players` | | `[PlayerDto]`: every player, by household and room |
+//! | `POST /discovery/refresh` | `{}` | [`crate::surface::players::DiscoverDto`]: freshly discovered players, unreachable addresses and multicast diagnostics |
 //! | `GET /rooms` | | `[RoomDto]`: every room, its household and zone, and the aliases that name it |
 //! | `GET /rooms/resolve` | | `ResolvedRoomsDto`: the rooms and whole groups a target (a room, an alias, `all`) addresses |
 //! | `GET /zones/{room}` | | [`crate::ZoneDto`] (`room` is percent-decoded) |
@@ -871,7 +872,8 @@ impl Op {
     /// JSON), documented with the error answers it can give.
     fn entry(&self, web: &Arc<WebPolicy>, handle: Handler) -> RouteEntry {
         let write = self.method == Method::Post;
-        let may_have_mutated = self.method != Method::Get || self.id == "spotify_sign_in_callback";
+        let may_have_mutated = (self.method != Method::Get && self.id != "refresh_discovery")
+            || self.id == "spotify_sign_in_callback";
         let web = Arc::clone(web);
         let route = Route::new(self.method, self.path)
             .operation_id(self.id)

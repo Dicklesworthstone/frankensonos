@@ -295,6 +295,75 @@ impl Api {
     }
 }
 
+/// Give the ordinary read and explicit scan different results so a cached
+/// inventory cannot accidentally satisfy the refresh.
+fn discovery_api(policy: Policy) -> (Api, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let surface = Surface::new(
+        Box::new(Canned {
+            out_args: "",
+            sent: Arc::clone(&sent),
+        }),
+        Box::new(|_| Ok(house())),
+        policy,
+        Box::new(SystemClock),
+    )
+    .with_discovery(Box::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let mut households = house();
+        households[0].players[0].model = "Freshly observed".into();
+        Ok(fsonos_core::inventory::Survey {
+            households,
+            unreachable: vec![("192.0.2.12".into(), "device timed out".into())],
+            ssdp_error: Some("multicast unavailable".into()),
+            ..Default::default()
+        })
+    }));
+    let web = WebPolicy::for_listener("127.0.0.1:0".parse().unwrap(), &[]);
+    let identity = fsonos_api::Identity::fixed(Client::LoopbackHttp);
+    let app = fsonos_api::app(&Arc::new(surface), &identity, &web);
+    (Api::serve(app, sent, &web), calls)
+}
+
+#[test]
+fn discovery_refresh_returns_diagnostics_and_updates_the_inventory() {
+    use std::sync::atomic::Ordering;
+    let (api, calls) = discovery_api(Policy::default());
+    let (status, initial) = api.get("/players");
+    assert_eq!(status, 200, "{initial}");
+    let (status, invalid) = api.post("/discovery/refresh", &json!({"seeds": ["192.0.2.20"]}));
+    assert_eq!(status, 422, "{invalid}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let (status, found) = api.post("/discovery/refresh", &json!({}));
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(found["unreachable"], json!([["192.0.2.12", "device timed out"]]));
+    assert_eq!(found["ssdp_error"], "multicast unavailable");
+    assert_ne!(found["players"], initial);
+    let (status, players) = api.get("/players");
+    assert_eq!(status, 200);
+    assert_eq!(players, found["players"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn discovery_refresh_checks_both_permissions_before_contacting_the_lan() {
+    use std::sync::atomic::Ordering;
+    for tool in ["list_players", "refresh_discovery"] {
+        let policy = Policy::from_toml(&format!(
+            "[clients.\"loopback-http\"]\ndeny = [\"{tool}\"]"
+        ))
+        .unwrap();
+        let (api, calls) = discovery_api(policy);
+        let (status, denied) = api.post("/discovery/refresh", &json!({}));
+        assert_eq!(status, 403, "{tool}: {denied}");
+        assert_eq!(denied["code"], "POLICY_DENIED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[test]
 fn a_worker_panic_after_a_control_reports_an_uncertain_outcome_without_retrying() {
     let sent = Arc::new(Mutex::new(Vec::new()));

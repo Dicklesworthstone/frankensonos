@@ -4,10 +4,13 @@
 
 use fastapi::{JsonSchema, fastapi_openapi};
 use fsonos_core::HouseholdState;
+use fsonos_core::inventory::{DiscoveryReport, Survey};
 use fsonos_core::policy::Client;
 use fsonos_core::rooms::household_labels;
 use fsonos_types::Generation;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use super::Surface;
 use crate::failure::{ErrorCode, Failure};
@@ -16,6 +19,58 @@ pub mod targets;
 
 /// The tool name the players read is authorized as.
 pub const TOOL: &str = "list_players";
+
+/// Fresh discovery results. Each unreachable entry contains the address and
+/// diagnostic, in the same JSON form as direct `fsonos discover`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoverDto {
+    pub players: Vec<PlayerDto>,
+    pub unreachable: Vec<(String, String)>,
+    pub ssdp_error: Option<String>,
+}
+
+impl From<&Survey> for DiscoverDto {
+    fn from(survey: &Survey) -> Self {
+        Self {
+            players: player_views(&survey.households),
+            unreachable: survey.unreachable.clone(),
+            ssdp_error: survey.ssdp_error.clone(),
+        }
+    }
+}
+
+impl From<&DiscoveryReport> for DiscoverDto {
+    fn from(report: &DiscoveryReport) -> Self {
+        Self {
+            players: player_views(&report.households),
+            unreachable: report.unreachable.clone(),
+            ssdp_error: report.ssdp_error.clone(),
+        }
+    }
+}
+
+impl fastapi_openapi::JsonSchema for DiscoverDto {
+    fn schema() -> fastapi_openapi::Schema {
+        use fastapi_openapi::Schema;
+        let mut pair = Schema::array(String::schema());
+        if let Schema::Array(fields) = &mut pair {
+            fields.min_items = Some(2);
+            fields.max_items = Some(2);
+        }
+        Schema::object(
+            HashMap::from([
+                ("players".into(), Vec::<PlayerDto>::schema()),
+                ("unreachable".into(), Schema::array(pair)),
+                ("ssdp_error".into(), Option::<String>::schema()),
+            ]),
+            vec!["players".into(), "unreachable".into(), "ssdp_error".into()],
+        )
+    }
+
+    fn schema_name() -> Option<&'static str> {
+        Some("DiscoverDto")
+    }
+}
 
 /// One player.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -78,6 +133,40 @@ pub fn player_views(households: &[HouseholdState]) -> Vec<PlayerDto> {
 }
 
 impl Surface {
+    /// Run discovery from the selected controller and return only fresh
+    /// observations. A partially reachable house still returns its diagnostics.
+    pub fn discover(&self, client: &Client) -> Result<DiscoverDto, Failure> {
+        let guard = self.guard(client);
+        guard.authorize("refresh_discovery", true)?;
+        guard.authorize(TOOL, true)?;
+        if let Some(live) = &self.live {
+            let live = live.upgrade().ok_or_else(|| {
+                Failure::new(ErrorCode::NotReady, "the live discovery worker has stopped")
+            })?;
+            let found = live
+                .discover(Duration::from_secs(30))
+                .map_err(|why| Failure::new(ErrorCode::NotReady, why))?;
+            return Ok(DiscoverDto::from(found.as_ref()));
+        }
+
+        // Serialize standalone surveys with ordinary inventory reads. A slow
+        // older survey must not overwrite a more recent discovery in the cache.
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| Failure::new(ErrorCode::Internal, "household cache poisoned"))?;
+        let found = match &self.discovery {
+            Some(survey) => survey(&*self.transport)?,
+            None => Survey {
+                households: (self.survey)(&*self.transport)?,
+                ..Survey::default()
+            },
+        };
+        let report = DiscoverDto::from(&found);
+        *cache = Some((Instant::now(), found.households));
+        Ok(report)
+    }
+
     /// Every player the surface knows, for `client`.
     pub fn players(&self, client: &Client) -> Result<Vec<PlayerDto>, Failure> {
         self.guard(client).authorize(TOOL, true)?;

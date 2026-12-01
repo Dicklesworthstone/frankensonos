@@ -96,6 +96,11 @@ pub mod art;
 /// Finds the households (a LAN survey, say).
 pub type Survey = Box<dyn Fn(&dyn Transport) -> Result<Vec<HouseholdState>, Failure> + Send + Sync>;
 
+/// A full standalone discovery pass, including unreadable addresses.
+pub type DiscoverySurvey = Box<
+    dyn Fn(&dyn Transport) -> Result<fsonos_core::inventory::Survey, Failure> + Send + Sync,
+>;
+
 /// The owner's room aliases, in the data directory (see
 /// `fsonos_core::rooms::Aliases`).
 pub const ALIASES_FILE: &str = "aliases.toml";
@@ -115,6 +120,7 @@ pub const DOCTOR_REUSE: Duration = Duration::from_secs(30);
 pub struct Surface {
     transport: Arc<dyn Transport + Send + Sync>,
     survey: Survey,
+    discovery: Option<DiscoverySurvey>,
     cache: Mutex<Option<(Instant, Vec<HouseholdState>)>>,
     /// The house policy in force (see [`Surface::policy`]).
     policy: RwLock<Arc<Policy>>,
@@ -234,6 +240,7 @@ impl Surface {
         Self {
             transport: Arc::from(transport),
             survey,
+            discovery: None,
             cache: Mutex::new(None),
             policy: RwLock::new(Arc::new(policy)),
             policy_file: None,
@@ -257,6 +264,13 @@ impl Surface {
             spotify_redirect: None,
             spotify_sources: None,
         }
+    }
+
+    /// Supply configured seeds and remembered households for explicit standalone discovery.
+    #[must_use]
+    pub fn with_discovery(mut self, survey: DiscoverySurvey) -> Self {
+        self.discovery = Some(survey);
+        self
     }
 
     /// Read the households and playback from `live` (the daemon's model,

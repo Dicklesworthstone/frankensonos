@@ -3,10 +3,15 @@
 use fastapi::core::RouteEntry;
 use fastapi::{JsonSchema, Request, fastapi_openapi};
 
-use super::{Ctx, DAEMON, Op, answer, query_param};
+use super::{Ctx, DAEMON, Op, answer, body_or_default, query_param};
 use crate::failure::Failure;
 use crate::surface::players::targets::ResolvedRoomsDto;
-use crate::surface::players::{PlayerDto, TOOL};
+use crate::surface::players::{DiscoverDto, PlayerDto, TOOL};
+use serde::Deserialize;
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DiscoveryRequest {}
 
 #[derive(Debug, JsonSchema)]
 struct TargetQuery {
@@ -35,6 +40,22 @@ pub(super) fn routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             |surface, client, _| answer(surface.players(client)),
         )
         .response_schema::<Vec<PlayerDto>>(200, "The players"),
+        cx.route(
+            &Op::post(
+                "/discovery/refresh",
+                "refresh_discovery",
+                DAEMON,
+                "Run discovery now and report fresh players and unreachable addresses",
+            ),
+            |surface, client, request| {
+                answer(
+                    body_or_default(request, DiscoveryRequest {})
+                        .and_then(|_| surface.discover(client)),
+                )
+            },
+        )
+        .request_schema::<DiscoveryRequest>(false)
+        .response_schema::<DiscoverDto>(200, "The completed discovery pass"),
         cx.route(
             &Op::get(
                 "/rooms/resolve",
