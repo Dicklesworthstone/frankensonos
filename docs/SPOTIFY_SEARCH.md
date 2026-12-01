@@ -48,6 +48,14 @@ command lane. It preserves deliberate repeats, each group's result and queue
 insertion receipt, including partial or uncertain outcomes. A lost reply never
 causes an automatic playback or queue retry.
 
+To keep the selection for a routine or a later session, choose a single
+listening group and **Save selection as scene**. Both remotes verify each
+original Spotify page and the group membership before opening the scene
+editor. Enter a name, choose whether recall should start the music or load
+it silently, and review the scene before saving. The scene stores the chosen
+track and episode URIs in order, including repeats. Saving the scene leaves
+the current queue and playback alone.
+
 ### Native iPhone and Mac app
 
 Open **Spotify online** in the **Music** library panel. Choose one of the same six categories,

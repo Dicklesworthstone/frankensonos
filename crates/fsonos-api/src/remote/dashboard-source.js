@@ -448,24 +448,32 @@ const DashboardSource = (() => {
       return review(choice);
     }
     async function sceneSelection(page = state.contents, basket = state.contentsBasket) {
-      if (!canReview() || state.pending || targetSet() || state.sourceType !== 'playlist' || !page || page !== state.contents
-          || page.playlist.id !== state.playlist || basket !== state.contentsBasket) return null;
-      if (state.selectionTarget.trim()) {
-        state.message = 'Clear Selected-track destination to save a scene for the displayed group.';
-        publish(); return null;
+      const online = state.sourceType === 'catalog';
+      if (state.pending || targetSet()) return null;
+      if (online) {
+        if (!canReviewCatalog() || basket !== state.catalog.basket) return null;
+      } else {
+        if (!canReview() || state.sourceType !== 'playlist' || !page || page !== state.contents
+            || page.playlist.id !== state.playlist || basket !== state.contentsBasket) return null;
+        if (state.selectionTarget.trim()) {
+          state.message = 'Clear Selected-track destination to save a scene for the displayed group.';
+          publish(); return null;
+        }
       }
-      let selection;
-      try { selection = P.nativeSceneFromBasket(basket, state.group); }
-      catch (error) { state.message = C.problem(error); publish(); return null; }
-      retire(); const v = version;
-      state.loading = true; state.message = 'Checking the selected native occurrences for a reusable scene…'; publish();
+      retire(undefined, true, online); const v = version, abort = new AbortController();
+      reading = abort; state.loading = true; state.message = 'Checking the selected tracks for a reusable scene…'; publish();
       const valid = () => {
-        if (!live() || version !== v || !matching() || !controller.canControl() || !controller.state.topologyFresh
-            || basket !== state.contentsBasket || page !== state.contents) fail('The selected tracks or source group changed. Choose them again.');
+        if (!live() || version !== v || abort.signal.aborted || !matching() || !controller.canControl() || !controller.state.topologyFresh
+            || (online ? basket !== state.catalog.basket : basket !== state.contentsBasket || page !== state.contents)) {
+          fail('The selected tracks or source group changed. Choose them again.');
+        }
       };
-      try { await P.verifyNativeSceneSelection({ selection, call: targetCall, valid }); valid(); return selection; }
-      catch (error) { if (live() && version === v) state.message = C.problem(error); return null; }
-      finally { if (live() && version === v) { state.loading = false; publish(); } }
+      try {
+        if (online) return await P.catalogSceneFromBasket({ basket, group: state.group, call: targetCall, valid, signal: abort.signal });
+        const selection = P.nativeSceneFromBasket(basket, state.group);
+        await P.verifyNativeSceneSelection({ selection, call: targetCall, valid }); valid(); return selection;
+      } catch (error) { if (live() && version === v) state.message = C.problem(error); return null; }
+      finally { if (live() && version === v) { reading = null; state.loading = false; publish(); } }
     }
     async function reviewCatalog(mode, basket = state.catalog.basket) {
       if (!canReviewCatalog() || basket !== state.catalog.basket) return null;
@@ -616,18 +624,19 @@ const DashboardSource = (() => {
     let shownLineIn = null, shownLineInStatus = '';
     let shownSuggestions = null;
     const control = model({ call, controller, completed, now, changed: render });
+    async function openScene(page, basket) {
+      const selection = await control.sceneSelection(page, basket);
+      if (!selection || doc.hidden || !control.state.open) return;
+      const event = new CustomEvent('fsonos:scene-selection', { cancelable: true, detail: selection });
+      if (!doc.dispatchEvent(event)) control.close();
+      else { control.state.message = 'Finish or close the current scene draft, then choose Save selection as scene again.'; render(control.state); }
+    }
     const selectionPanel = P.playlistTrackSelectionPanel(doc, { review: control.reviewTracks, clear: control.clearTrackSelection,
-      destination: value => control.edit('selectionTarget', value), loadTargets: control.loadTargets, changeSelection: control.changeTrackSelection,
-      async scene(page, basket) {
-        const selection = await control.sceneSelection(page, basket);
-        if (!selection || doc.hidden || !control.state.open) return;
-        const event = new CustomEvent('fsonos:scene-selection', { cancelable: true, detail: selection });
-        if (!doc.dispatchEvent(event)) control.close();
-        else { control.state.message = 'Finish or close the current scene draft, then choose Save selection as scene again.'; render(control.state); }
-      } });
+      destination: value => control.edit('selectionTarget', value), loadTargets: control.loadTargets,
+      changeSelection: control.changeTrackSelection, scene: openScene });
     $('source-contents').append(selectionPanel.node);
     const catalogSelectionPanel = P.catalogSelectionPanel(doc, { review: control.reviewCatalog,
-      clear: control.catalog.clearSelection, changeSelection: control.catalog.editSelection });
+      clear: control.catalog.clearSelection, changeSelection: control.catalog.editSelection, scene: basket => openScene(null, basket) });
     $('source-online').append(catalogSelectionPanel.node);
     const managerPanel = P.playlistManagerPanel(control.manager, doc);
     $('source-playlist-manage').append(managerPanel.node);
@@ -686,7 +695,8 @@ const DashboardSource = (() => {
         P.renderCatalog($('source-catalog-items'), s.catalog, doc, { choose: control.chooseCatalog,
           select: control.catalog.toggle, disabled: !catalogReady });
       }
-      catalogSelectionPanel.render(s.catalog.basket, !catalogReady, !control.canReviewCatalog());
+      catalogSelectionPanel.render(s.catalog.basket, !catalogReady, !control.canReviewCatalog(),
+        !control.canReviewCatalog() || s.destinationMode === 'set' || !!s.pending);
       if (shownPlaylists !== s.playlists || shownPlaylistStatus !== s.playlistStatus) {
         shownPlaylists = s.playlists; shownPlaylistStatus = s.playlistStatus;
         const caption = s.playlistStatus === 'loading' ? 'Loading playlists…'

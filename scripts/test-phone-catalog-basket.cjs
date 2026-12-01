@@ -346,3 +346,38 @@ test('phone live catalog basket DOM shows exact URI, search provenance, editing 
   assert.equal(play.disabled, true); assert.ok(descendants(list()).filter(node => node.getAttribute?.('data-catalog-basket-action')).every(node => node.disabled));
   gate.resolve(); await until(() => h.api.state.result?.status === 'accepted'); assert.equal(h.writes().length, 1);
 });
+
+test('phone offers the ordered catalog basket to the scene editor after checking its pages and group', async () => {
+  const h = await fixture({ dom: true }), { first, second, episode } = await fillBasket(h);
+  const nodes = descendants(h.api.node);
+  nodes.find(node => node.tag === 'details').open = true;
+  const section = nodes.find(node => node.getAttribute?.('aria-label') === 'Selected Spotify tracks and episodes');
+  const button = descendants(section).find(node => node.textContent === 'Save selection as scene');
+  assert.ok(button.disabled); h.chooseDestination(SET); assert.ok(button.disabled);
+  h.api.edit('targetMode', 'group'); h.chooseDestination('Den@S1');
+  let handoff; h.doc.dispatchEvent = event => {
+    assert.equal(event.type, 'fsonos:scene-selection');
+    handoff = require('../crates/fsonos-api/src/remote/scenes.js').librarySelection(event.detail); return false;
+  };
+  const start = h.calls.length;
+  assert.equal(button.disabled, false); button.fire('click'); await until(() => handoff);
+  assert.deepEqual(handoff, { kind: 'tracks', group: { target: 'Den@S1', members: ['Den@S1'] },
+    tracks: [first, episode, second, episode].map(({ source_uri, title }) => ({ source_uri, title })) });
+  assert.deepEqual(h.calls.slice(start).map(([name]) => name), ['sourceSpotifySearch', 'sourceSpotifySearch', 'sourceSpotifySearch', 'zones']);
+  assert.equal(h.writes().length, 0);
+});
+
+test('phone retires scene handoff on missing catalog results, regrouping, or closing', async () => {
+  for (const fault of ['missing', 'regrouped', 'closed']) {
+    const h = await fixture(); await fillBasket(h); h.chooseDestination('Den@S1');
+    const basket = h.api.state.catalog.basket, gate = deferred();
+    if (fault === 'missing') h.pages.values().next().value.items = [];
+    if (fault === 'regrouped') h.zones[0].members.push('Kitchen');
+    if (fault === 'closed') h.custom = (name, args) => name === 'sourceSpotifySearch' ? gate.promise.then(() => h.page(args.query)) : undefined;
+    const result = h.api.sceneSelection(null, basket);
+    if (fault === 'closed') { h.api.close(); gate.resolve(); }
+    assert.equal(await result, null, fault);
+    assert.equal(h.writes().length, 0);
+    if (fault !== 'closed') assert.equal(h.api.state.catalog.basket, basket);
+  }
+});

@@ -382,3 +382,35 @@ test('dashboard DOM exposes exact search provenance, ordered controls and one re
   byId('source-confirm').fire('click'); await until(() => f.source.state.result && !f.source.state.writing);
   assert.equal(f.source.state.result.status, 'accepted'); assert.equal(f.writes().length, 1);
 });
+
+test('dashboard offers verified catalog tracks, episodes and repeats to its scene editor', async () => {
+  const f = await fixture({ dom: true }); await f.compose(f.origin);
+  const basket = f.source.state.catalog.basket;
+  const button = descendants(f.doc.getElementById('source-online')).find(node => node.textContent === 'Save selection as scene');
+  f.source.edit('destinationMode', 'set'); f.source.edit('destinationInput', 'everywhere'); assert.ok(button.disabled);
+  f.source.edit('destinationMode', 'selected'); assert.equal(button.disabled, false);
+  let handoff; f.doc.dispatchEvent = event => {
+    assert.equal(event.type, 'fsonos:scene-selection');
+    handoff = require('../crates/fsonos-api/src/remote/dashboard-scenes.js').selectionOf(event.detail); return false;
+  };
+  const start = f.calls.length; button.fire('click'); await until(() => handoff);
+  assert.deepEqual(handoff, { kind: 'tracks', group: { target: f.origin, members: ['Den@S2', 'Side@S2'] },
+    tracks: basket.map(({ item: { source_uri, title } }) => ({ source_uri, title })) });
+  assert.equal(f.calls.slice(start).filter(call => call.url.startsWith('/spotify/search?')).length, 3);
+  assert.equal(f.writes().length, 0);
+});
+
+test('dashboard scene handoff checks original catalog pages, membership and dialog lifetime', async () => {
+  for (const fault of ['missing', 'regrouped', 'closed']) {
+    const f = await fixture(); await f.compose(f.origin);
+    const basket = f.source.state.catalog.basket, gate = deferred();
+    if (fault === 'missing') f.lists.get('Calm|track').splice(0, 1);
+    if (fault === 'regrouped') f.zones[0].members.pop();
+    if (fault === 'closed') f.read(async (url, read) => { if (url.startsWith('/spotify/search?')) await gate.promise; return read(url); });
+    const result = f.source.sceneSelection(null, basket);
+    if (fault === 'closed') { f.source.close(); gate.resolve(); }
+    assert.equal(await result, null, fault);
+    assert.equal(f.writes().length, 0);
+    if (fault !== 'closed') assert.equal(f.source.state.catalog.basket, basket);
+  }
+});

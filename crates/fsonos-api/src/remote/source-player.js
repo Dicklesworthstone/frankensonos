@@ -154,6 +154,19 @@ const SourcePlayerRemote = (() => {
     }
   }
 
+  async function catalogSceneFromBasket({ basket, group, call, valid, signal }) {
+    await verifyCatalogSelection({ basket, valid, call: (name, args) => call(name, { ...args, signal }) });
+    valid();
+    const zones = await call('zones', { signal });
+    valid();
+    const found = groups(zones).findIndex(candidate => candidate.signature === group.signature);
+    if (found < 0) throw new Error('The listening group changed. Refresh rooms before saving this selection.');
+    const members = Object.freeze(zones[found].members.map(room => `${room}@${group.household}`).sort());
+    const Q = typeof QueueTracksRemote !== 'undefined' ? QueueTracksRemote : require('./queue-tracks.js');
+    return Object.freeze({ kind: 'tracks', tracks: Q.tracksOf(catalogSelection(basket)),
+      group: Object.freeze({ target: group.target, members }) });
+  }
+
   const catalogOrigin = entry => `${entry.query.kind === 'episode' ? 'Episode' : 'Track'} · Search “${entry.query.q}” · results from ${entry.query.offset + 1}`;
 
   // Both surfaces use the same read-only search lane. Editing, changing rooms
@@ -287,7 +300,7 @@ const SourcePlayerRemote = (() => {
     if (focus && !focus.disabled) focus.focus?.({ preventScroll: true });
   }
 
-  function catalogSelectionPanel(doc, { review, clear, changeSelection }) {
+  function catalogSelectionPanel(doc, { review, clear, changeSelection, scene }) {
     const node = doc.createElement('section'), help = doc.createElement('p'), list = doc.createElement('ol');
     node.className = 'source-track-selection'; node.setAttribute('aria-label', 'Selected Spotify tracks and episodes');
     help.className = 'source-help'; help.setAttribute('role', 'status');
@@ -298,13 +311,16 @@ const SourcePlayerRemote = (() => {
       const button = doc.createElement('button'); button.type = 'button'; button.textContent = label;
       button.addEventListener('click', () => { if (!button.disabled) void review(mode, current); }); actions.append(button); return button;
     });
+    const save = doc.createElement('button'); save.type = 'button'; save.textContent = 'Save selection as scene';
+    save.addEventListener('click', () => { if (!save.disabled) void scene(current); }); actions.append(save);
     const reset = doc.createElement('button'); reset.type = 'button'; reset.textContent = 'Clear Spotify selection';
     reset.addEventListener('click', () => { if (!reset.disabled) clear(); }); actions.append(reset);
     node.append(help, list, actions);
-    return { node, render(basket, disabled, reviewDisabled = disabled) {
+    return { node, render(basket, disabled, reviewDisabled = disabled, sceneDisabled = reviewDisabled) {
       current = basket; node.hidden = !basket.length;
       help.textContent = `${basket.length} of ${MAX_PLAYLIST_TRACKS} selected. Keep choosing tracks or episodes across search pages and queries, then review where to play them. Each original Spotify search page is checked again before sending.`;
       for (const button of buttons) button.disabled = reviewDisabled || !basket.length;
+      save.disabled = sceneDisabled || !basket.length;
       reset.disabled = disabled || !basket.length;
       if (shown === basket && shownDisabled === disabled) return;
       const focused = list.contains?.(doc.activeElement) ? doc.activeElement : null;
@@ -1907,26 +1923,33 @@ const SourcePlayerRemote = (() => {
     }
 
     async function sceneSelection(page = state.contents, basket = state.contentsBasket) {
-      if (disposed || !state.open || blocked() || manager.busy() || state.reading || state.pending || collective()
-          || state.sourceType !== 'playlist' || !page || page !== state.contents || basket !== state.contentsBasket
-          || page.playlist.id !== state.playlist) return null;
-      if (state.selectionTarget.trim()) {
-        state.message = 'Clear Selected-track destination to save a scene for the displayed group. Choose its scene rooms in the scene editor.';
-        publish(); return null;
+      const online = state.sourceType === 'catalog', group = selected();
+      if (disposed || !state.open || blocked() || manager.busy() || manager.state.cached || state.reading
+          || state.pending || collective() || !group) return null;
+      if (online) {
+        if (!basket?.length || basket !== catalog.state.basket || catalog.state.status === 'loading') return null;
+      } else {
+        if (state.sourceType !== 'playlist' || !page || page !== state.contents || basket !== state.contentsBasket
+            || page.playlist.id !== state.playlist) return null;
+        if (state.selectionTarget.trim()) {
+          state.message = 'Clear Selected-track destination to save a scene for the displayed group. Choose its scene rooms in the scene editor.';
+          publish(); return null;
+        }
       }
-      let selection;
-      try { selection = nativeSceneFromBasket(basket, selected()); }
-      catch (error) { state.message = problem(error); publish(); return null; }
-      invalidate(); const version = epoch;
-      state.reading = true; state.message = 'Checking the selected native occurrences for a reusable scene…'; publish();
+      invalidate(true, online ? null : false); const version = epoch, abort = new AbortController();
+      setReader = abort; state.reading = true; state.message = 'Checking the selected tracks for a reusable scene…'; publish();
       const valid = () => {
-        if (!current(version) || basket !== state.contentsBasket || page !== state.contents) {
-          throw new Error('The native selection changed or closed. Choose it again before creating a scene.');
+        if (!current(version) || abort.signal.aborted || (online ? basket !== catalog.state.basket
+            : basket !== state.contentsBasket || page !== state.contents)) {
+          throw new Error('The selection changed or closed. Choose it again before creating a scene.');
         }
       };
-      try { await verifyNativeSceneSelection({ selection, call, valid }); valid(); return selection; }
-      catch (error) { if (current(version)) state.message = problem(error); return null; }
-      finally { if (current(version)) { state.reading = false; publish(); } }
+      try {
+        if (online) return await catalogSceneFromBasket({ basket, group, call, valid, signal: abort.signal });
+        const selection = nativeSceneFromBasket(basket, group);
+        await verifyNativeSceneSelection({ selection, call, valid }); valid(); return selection;
+      } catch (error) { if (current(version)) state.message = problem(error); return null; }
+      finally { if (current(version)) { setReader = null; state.reading = false; publish(); } }
     }
 
     function clearTrackSelection() {
@@ -2097,19 +2120,19 @@ const SourcePlayerRemote = (() => {
     let shownCatalog = null, shownCatalogBusy = null, shownCatalogBasket = null, shownSuggestions = null;
     let shownLineIn = null, shownLineInStatus = '';
     const control = model({ call, execute, executeSet, changed: render });
+    async function openScene(page, basket) {
+      const selection = await control.sceneSelection(page, basket);
+      if (!selection || doc.hidden || !details.open || node.closest?.('[hidden], [inert]')) return;
+      const event = new CustomEvent('fsonos:scene-selection', { cancelable: true, detail: selection });
+      if (doc.dispatchEvent(event)) message.textContent = 'Finish or close the current scene draft, then choose Save selection as scene again.';
+      else { details.open = false; control.close(); }
+    }
     const onlineSelection = catalogSelectionPanel(doc, { review: control.reviewCatalog, clear: control.catalog.clearSelection,
-      changeSelection: control.catalog.editSelection });
+      changeSelection: control.catalog.editSelection, scene: basket => openScene(null, basket) });
     catalogFields.append(onlineSelection.node);
     const selectionPanel = playlistTrackSelectionPanel(doc, { review: control.reviewTracks, clear: control.clearTrackSelection,
-      changeSelection: control.changeTrackSelection,
-      destination: value => control.edit('selectionTarget', value), loadTargets: control.loadTargetSuggestions,
-      async scene(page, basket) {
-        const selection = await control.sceneSelection(page, basket);
-        if (!selection || doc.hidden || !details.open || node.closest?.('[hidden], [inert]')) return;
-        const event = new CustomEvent('fsonos:scene-selection', { cancelable: true, detail: selection });
-        if (doc.dispatchEvent(event)) message.textContent = 'Finish or close the current scene draft, then choose Save selection as scene again.';
-        else { details.open = false; control.close(); }
-      } });
+      changeSelection: control.changeTrackSelection, scene: openScene,
+      destination: value => control.edit('selectionTarget', value), loadTargets: control.loadTargetSuggestions });
     contentsFields.append(selectionPanel.node);
     const managerPanel = playlistManagerPanel(control.manager, doc);
     managerHost.append(managerPanel.node);
@@ -2149,7 +2172,7 @@ const SourcePlayerRemote = (() => {
       catalogFields.setAttribute('aria-busy', String(state.catalog.status === 'loading'));
       const catalogBusy = busy || state.catalog.status === 'loading';
       onlineSelection.render(state.catalog.basket, catalogBusy,
-        catalogBusy || !(set ? state.targetQuery.trim() : state.target));
+        catalogBusy || !(set ? state.targetQuery.trim() : state.target), catalogBusy || set || !state.target || !!state.pending);
       if (shownCatalog !== state.catalog.items || shownCatalogBusy !== catalogBusy || shownCatalogBasket !== state.catalog.basket) {
         shownCatalog = state.catalog.items; shownCatalogBusy = catalogBusy; shownCatalogBasket = state.catalog.basket;
         renderCatalog(catalogList, state.catalog, doc, { choose: control.chooseCatalog, select: control.catalog.toggle, disabled: catalogBusy });
@@ -2401,7 +2424,7 @@ const SourcePlayerRemote = (() => {
     playlistBasketPositions, verifyPlaylistBasket, togglePlaylistTrack, editPlaylistBasket, preparePlaylistBasket,
     nativeSceneSelection, nativeSceneFromBasket, nativeSceneSource, verifyNativeSceneSelection,
     commandBody, offeredSource, groups, playback, queue, queued, outcome, model, panel, routes, modes, MAX_BYTES, MAX_TITLE,
-    catalogKinds, catalogQuery, catalogPage, catalogModel, renderCatalog, catalogSelection, verifyCatalogSelection, catalogSelectionPanel, catalogOrigin,
+    catalogKinds, catalogQuery, catalogPage, catalogModel, renderCatalog, catalogSelection, verifyCatalogSelection, catalogSceneFromBasket, catalogSelectionPanel, catalogOrigin,
     CATALOG_LIMIT, MAX_QUERY_BYTES, MAX_CATALOG_OFFSET };
 })();
 
