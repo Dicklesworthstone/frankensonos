@@ -233,10 +233,27 @@ func reviewItem() -> QueueItem { QueueItem(position: 1, title: "Test entry", uri
     #expect(await transport.writes().isEmpty)
 }
 
-@Test func unchangedAverageCannotHideChangedMemberLevels() async throws {
+@Test(arguments: [-5, 5]) func groupNudgeSendsSignedDeltaAndDisplaysAppliedLevel(_ delta: Int) async throws {
     let transport = ReviewTransport()
     let session = try CommandReviewSession(client: reviewClient(transport))
-    let review = try await session.prepare(.groupVolume(25), in: reviewZone())
+    let review = try await session.prepare(.adjustGroupVolume(by: delta), in: reviewZone())
+    #expect(await transport.writes().isEmpty)
+    let receipt = try await session.execute(review)
+    let requests = await transport.writes()
+    let request = try #require(requests.first)
+    #expect(requests.count == 1)
+    #expect(request.url?.path == "/volume")
+    let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(request.httpBody))
+    #expect(body == ["zone": .string("Studio@TEST-A"), "group": .bool(true), "delta": .integer(Int64(delta))])
+    #expect(receipt.detail.contains("25%"))
+    #expect(receipt.detail.contains("Capped at 25"))
+}
+
+@Test(arguments: [NativeCommand.groupVolume(25), .adjustGroupVolume(by: 5)])
+func unchangedAverageCannotHideChangedMemberLevels(_ command: NativeCommand) async throws {
+    let transport = ReviewTransport()
+    let session = try CommandReviewSession(client: reviewClient(transport))
+    let review = try await session.prepare(command, in: reviewZone())
     await transport.setVolume("Studio@TEST-A", 30)
     await transport.setVolume("Hall@TEST-A", 30)
     await #expect(throws: ContractError.self) { try await session.execute(review) }

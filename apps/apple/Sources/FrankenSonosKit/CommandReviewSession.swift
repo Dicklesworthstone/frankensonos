@@ -256,7 +256,7 @@ fileprivate struct CommandObservation: Sendable {
         let rooms: Set<RoomID>
         if command.requiresFreshTopology || command.savedScene != nil {
             rooms = Set(relevant.flatMap(\.rooms))
-        } else if case .groupVolume = command {
+        } else if command.changesGroupVolume {
             rooms = zone.rooms
         } else {
             rooms = [RoomID(household: zone.household, room: command.room ?? zone.coordinatorRoom)]
@@ -394,7 +394,7 @@ fileprivate struct CommandObservation: Sendable {
                     throw ContractError.invalid("An affected room changed: \(id.address). Review the action again.")
                 }
             }
-        } else if case .groupVolume = command {
+        } else if command.changesGroupVolume {
             // Equal averages do not establish equal room levels.
             for (id, before) in house.states {
                 guard before.volume != nil, before.volume == current.house.states[id]?.volume else {

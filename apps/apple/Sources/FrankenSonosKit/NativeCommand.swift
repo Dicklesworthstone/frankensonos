@@ -13,6 +13,7 @@ public struct CommandReceipt: Equatable, Sendable {
 public enum NativeCommand: Equatable, Sendable {
     case pause, resume, next, previous
     case volume(Int, room: String?), groupVolume(Int), mute(Bool, room: String)
+    case adjustGroupVolume(by: Int)
     case fadeVolume(Int, room: String, seconds: UInt32), fadePause(seconds: UInt32)
     case seek(UInt32)
     case playSource(String), playFavorite(String)
@@ -45,6 +46,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .previous: "Previous track"
         case .volume(let n, _): "Set room volume to \(n)"
         case .groupVolume(let n): "Set group volume to \(n)"
+        case .adjustGroupVolume(let delta): "\(delta < 0 ? "Lower" : "Raise") group volume by \(delta.magnitude)"
         case .mute(let flag, _): flag ? "Mute room" : "Unmute room"
         case .fadeVolume(let level, let room, let seconds): "Fade \(room) to \(level)% over \(seconds) seconds"
         case .fadePause(let seconds): "Fade out and pause over \(seconds) seconds"
@@ -102,7 +104,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .listeningSettings(let change): change.explanation
         case .announce(let announcement): announcement.explanation
         case .announceJob(let announcement): announcement.explanation + "\n\nThis request returns once the daemon accepts a job. Open Announcement jobs to follow playback and restoration or request cancellation."
-        case .groupVolume: "Changes every member of this group. The daemon's per-room caps and quiet hours remain authoritative."
+        case .groupVolume, .adjustGroupVolume: "Changes every member of this group. The daemon's per-room caps and quiet hours remain authoritative."
         case .fadeVolume: "Gradually changes the selected speaker’s volume. House volume caps apply. A newer adjustment can interrupt the fade."
         case .fadePause: "Fades every room in this group to silence, pauses playback, then restores each room’s volume. A newer volume change can interrupt the fade."
         case .volume, .mute: "Changes only the named room. The group's music and membership are unchanged."
@@ -167,6 +169,12 @@ public enum NativeCommand: Equatable, Sendable {
         default: false
         }
     }
+    var changesGroupVolume: Bool {
+        switch self {
+        case .groupVolume, .adjustGroupVolume: true
+        default: false
+        }
+    }
     public var requiresFreshTopology: Bool {
         switch self { case .join, .leave, .party, .move, .announce, .announceJob, .fadePause: true; default: false }
     }
@@ -213,6 +221,9 @@ public enum NativeCommand: Equatable, Sendable {
             try require((0...100).contains(n), "Volume must be between 0 and 100.")
             path = ["volume"]; body["volume"] = .integer(Int64(n))
             if case .groupVolume = self { body["group"] = .bool(true) }
+        case .adjustGroupVolume(let delta):
+            try require(delta != 0 && (-100...100).contains(delta), "Choose a group volume change of 1 to 100 points.")
+            path = ["volume"]; body["group"] = .bool(true); body["delta"] = .integer(Int64(delta))
         case .mute(let value, _): path = ["mute"]; body["mute"] = .bool(value)
         case .fadeVolume(let level, _, let seconds):
             try require((0...100).contains(level), "Volume must be between 0 and 100.")
@@ -311,7 +322,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .fadePause:
             matches = current.isPlaying && !current.hasPlaybackError && current.track != nil
                 && before.samePlayback(as: current)
-        case .groupVolume: matches = before.groupVolume != nil && before.groupVolume == current.groupVolume
+        case .groupVolume, .adjustGroupVolume: matches = before.groupVolume != nil && before.groupVolume == current.groupVolume
         case .mute: matches = before.mute != nil && before.mute == current.mute
         case .queuePlay, .queueRemove, .queueMove, .join, .leave, .party, .move, .scene, .sleep:
             matches = true // Native queue checks and fresh topology validation remain mandatory.
@@ -450,7 +461,10 @@ public enum NativeCommand: Equatable, Sendable {
             let report = try DaemonClient.decode(Outcome.self, from: data)
             guard !report.done.isEmpty else { throw ClientError.unreadable }
             if case .volume = self { guard let n = report.volume, (0...100).contains(n) else { throw ClientError.unreadable } }
-            if case .groupVolume = self { guard let n = report.volume, (0...100).contains(n) else { throw ClientError.unreadable } }
+            if changesGroupVolume {
+                guard let n = report.volume, (0...100).contains(n) else { throw ClientError.unreadable }
+                return CommandReceipt(title: report.done, detail: (["Group volume \(n)%"] + (report.notes ?? []).map(\.detail)).joined(separator: "\n"))
+            }
             return CommandReceipt(title: report.done, detail: report.detail)
         }
     }

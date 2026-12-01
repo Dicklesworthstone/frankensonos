@@ -390,6 +390,14 @@ import FrankenSonosKit
                     RoomLevelControl(title: "Group volume", level: volume, enabled: model.canPrepare) {
                         model.prepare(.groupVolume($0), in: zone)
                     }.id("group-" + zone.id.address)
+                    HStack {
+                        Button("Lower by 5") { model.prepare(.adjustGroupVolume(by: -5), in: zone) }
+                            .disabled(!model.canPrepare || volume == 0)
+                            .accessibilityLabel("Lower group volume by five points")
+                        Button("Raise by 5") { model.prepare(.adjustGroupVolume(by: 5), in: zone) }
+                            .disabled(!model.canPrepare || volume == 100)
+                            .accessibilityLabel("Raise group volume by five points")
+                    }.buttonStyle(.bordered)
                 }
                 DisclosureGroup("Room levels · \(zone.members.count) rooms") {
                     memberLevels(zone).padding(.top, 16)
@@ -633,6 +641,9 @@ import FrankenSonosKit
             Text(uri).font(.callout.monospaced()).textSelection(.enabled)
         case .volume(_, let room):
             Text("Room: \(RoomID(household: review.zone.household, room: room ?? review.zone.coordinatorRoom).address)")
+        case .groupVolume, .adjustGroupVolume:
+            Text("Rooms: \(review.zone.members.joined(separator: ", "))")
+            if let level = review.state.groupVolume { Text("Current group volume: \(level)%") }
         case .fadeVolume(_, let room, _):
             Text("Speaker: \(RoomID(household: review.zone.household, room: room).address)")
         case .fadePause:
