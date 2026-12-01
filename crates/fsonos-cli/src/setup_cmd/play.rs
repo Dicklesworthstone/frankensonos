@@ -1,7 +1,7 @@
 //! Present the controller's checked audible-test result as one setup step.
 
-pub use fsonos_api::surface::setup_play::spotify_track;
 use fsonos_api::surface::setup_play::TestPlayReport;
+pub use fsonos_api::surface::setup_play::spotify_track;
 use fsonos_core::doctor::Status;
 
 use super::{Step, StepOutcome};

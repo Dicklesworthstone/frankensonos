@@ -44,7 +44,8 @@ pub(super) fn run(
             ),
             _ => {
                 let mut outcome = judge_checks(step, report.results());
-                if step == Step::Households && outcome.status == Status::Pass
+                if step == Step::Households
+                    && outcome.status == Status::Pass
                     && let Ok(rooms) = daemon.get("/rooms")
                 {
                     outcome.summary = households_line(rooms);

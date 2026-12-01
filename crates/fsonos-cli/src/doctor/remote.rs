@@ -99,7 +99,12 @@ impl Report {
 
     pub(crate) fn results(&self) -> impl Iterator<Item = (&str, Status, &str, Option<&str>)> {
         self.checks.iter().map(|check| {
-            (check.id.as_str(), check.status, check.summary.as_str(), check.remedy.as_deref())
+            (
+                check.id.as_str(),
+                check.status,
+                check.summary.as_str(),
+                check.remedy.as_deref(),
+            )
         })
     }
 

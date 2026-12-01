@@ -158,10 +158,18 @@ fn rank(status: Status) -> u8 {
 /// summaries and fixes.
 #[must_use]
 pub fn judge(step: Step, report: &Report) -> StepOutcome {
-    judge_checks(step, report.entries.iter().map(|entry| {
-        let result = &entry.result;
-        (entry.id.0, result.status, result.summary.as_str(), result.remedy.as_deref())
-    }))
+    judge_checks(
+        step,
+        report.entries.iter().map(|entry| {
+            let result = &entry.result;
+            (
+                entry.id.0,
+                result.status,
+                result.summary.as_str(),
+                result.remedy.as_deref(),
+            )
+        }),
+    )
 }
 
 fn judge_checks<'a>(
@@ -171,11 +179,7 @@ fn judge_checks<'a>(
     let entries: Vec<_> = checks
         .filter(|(id, ..)| step.checks().iter().any(|p| id.starts_with(p)))
         .collect();
-    let Some(worst) = entries
-        .iter()
-        .map(|e| e.1)
-        .max_by_key(|&s| rank(s))
-    else {
+    let Some(worst) = entries.iter().map(|e| e.1).max_by_key(|&s| rank(s)) else {
         return StepOutcome::new(step, Status::Skip, "nothing to check here");
     };
     let mut outcome = StepOutcome::new(
@@ -300,10 +304,12 @@ fn test_play(direct: &Direct, args: &SetupArgs) -> StepOutcome {
             "not asked for (--test-play <room> plays a favorite softly for 5 s, then puts it back)",
         );
     };
-    play::outcome(direct.setup_test_play(&fsonos_api::surface::setup_play::TestPlayRequest {
-        room: room.clone(),
-        track: args.test_track.clone(),
-    }))
+    play::outcome(
+        direct.setup_test_play(&fsonos_api::surface::setup_play::TestPlayRequest {
+            room: room.clone(),
+            track: args.test_track.clone(),
+        }),
+    )
 }
 
 /// Survey and run every doctor check once.

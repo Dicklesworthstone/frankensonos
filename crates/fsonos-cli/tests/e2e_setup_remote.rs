@@ -24,8 +24,19 @@ fn check(play: bool) {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let report = Report {
         entries: vec![
-            Entry { id: CheckId("lan.ssdp"), title: "Discovery".into(), result: CheckResult::warn("Remote multicast unavailable", "Check the daemon network.") },
-            Entry { id: CheckId("lan.households"), title: "Households".into(), result: CheckResult::pass("A remote household answered") },
+            Entry {
+                id: CheckId("lan.ssdp"),
+                title: "Discovery".into(),
+                result: CheckResult::warn(
+                    "Remote multicast unavailable",
+                    "Check the daemon network.",
+                ),
+            },
+            Entry {
+                id: CheckId("lan.households"),
+                title: "Households".into(),
+                result: CheckResult::pass("A remote household answered"),
+            },
         ],
     };
     // The child makes synchronous requests. Dropping its last socket after the
@@ -37,7 +48,9 @@ fn check(play: bool) {
             let mut stream = stream.unwrap();
             let mut line = String::new();
             let mut input = BufReader::new(&stream);
-            if input.read_line(&mut line).unwrap() == 0 { break; }
+            if input.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
             let path = line.split_whitespace().nth(1).unwrap();
             let mut length = 0;
             loop {
@@ -71,28 +84,47 @@ fn check(play: bool) {
         paths
     });
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fsonos"));
-    cmd.args(["--daemon-url", &url, "--data-dir"]).arg(&data)
-        .arg("--routes").arg(routes)
+    cmd.args(["--daemon-url", &url, "--data-dir"])
+        .arg(&data)
+        .arg("--routes")
+        .arg(routes)
         .args(["setup", "--json", "--yes", "--skip-spotify"]);
     if play {
-        cmd.args(["--test-play", "Remote Kitchen", "--test-track",
-            "https://open.spotify.com/track/0123456789ABCDEFGHIJKL"]);
+        cmd.args([
+            "--test-play",
+            "Remote Kitchen",
+            "--test-track",
+            "https://open.spotify.com/track/0123456789ABCDEFGHIJKL",
+        ]);
     }
     let result = cmd.output().unwrap();
     drop(std::net::TcpStream::connect(wake).unwrap());
     let mut expected = vec!["/health", "/doctor", "/rooms"];
-    if play { expected.push("/setup/test-play"); }
+    if play {
+        expected.push("/setup/test-play");
+    }
     assert_eq!(server.join().unwrap(), expected);
-    assert_eq!(result.status.code(), Some(if play { 7 } else { 6 }), "{}", String::from_utf8_lossy(&result.stderr));
-    let steps: Vec<Value> = std::str::from_utf8(&result.stdout).unwrap().lines()
-        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(
+        result.status.code(),
+        Some(if play { 7 } else { 6 }),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let steps: Vec<Value> = std::str::from_utf8(&result.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
     assert_eq!(steps.len(), 8);
     assert_eq!(steps[1]["summary"], "Remote multicast unavailable");
     assert_eq!(steps[2]["summary"], "S1: Remote Kitchen");
     if play {
         assert_eq!(steps[5]["summary"], "Remote renderer failed");
         assert_eq!(steps[5]["status"], "fail");
-        assert_eq!(steps[5]["remedies"][0], "Link Spotify in the remote household.");
+        assert_eq!(
+            steps[5]["remedies"][0],
+            "Link Spotify in the remote household."
+        );
     } else {
         assert_eq!(steps[5]["status"], "skip");
     }
