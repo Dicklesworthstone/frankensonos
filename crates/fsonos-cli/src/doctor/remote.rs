@@ -16,17 +16,24 @@ use std::fmt::Write as _;
 /// refuses the request or returns an unreadable report. The ordinary command
 /// still diagnoses this host, and --direct overrides an environment URL.
 pub(super) fn fetch(global: &GlobalArgs, prefix: Option<&str>) -> Result<Option<Report>, Failure> {
+    let Some(daemon) = selected(global)? else {
+        return Ok(None);
+    };
+    Report::from_daemon(&daemon, prefix).map(Some)
+}
+
+/// Select only a controller explicitly requested for setup or diagnosis.
+pub(crate) fn selected(global: &GlobalArgs) -> Result<Option<Daemon>, Failure> {
     if global.direct || (!global.daemon && global.daemon_url.is_none()) {
         return Ok(None);
     }
     let daemon = Daemon::find(global, true)?
         .ok_or_else(|| Failure::new(ErrorCode::NotReady, "doctor requires a running daemon"))?;
-    let report: Report = daemon.get("/doctor")?;
-    report.checked(prefix).map(Some)
+    Ok(Some(daemon))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub(super) struct Report {
+pub(crate) struct Report {
     schema: u32,
     exit_code: u8,
     counts: Counts,
@@ -86,6 +93,16 @@ impl Counts {
 }
 
 impl Report {
+    pub(crate) fn from_daemon(daemon: &Daemon, prefix: Option<&str>) -> Result<Self, Failure> {
+        daemon.get::<Self>("/doctor")?.checked(prefix)
+    }
+
+    pub(crate) fn results(&self) -> impl Iterator<Item = (&str, Status, &str, Option<&str>)> {
+        self.checks.iter().map(|check| {
+            (check.id.as_str(), check.status, check.summary.as_str(), check.remedy.as_deref())
+        })
+    }
+
     fn tally(&self) -> Counts {
         let mut counts = Counts::default();
         for check in &self.checks {

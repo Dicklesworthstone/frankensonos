@@ -43,6 +43,7 @@ use crate::direct::Direct;
 use crate::setup_spotify::{self, Prompt};
 
 pub mod play;
+mod remote;
 
 /// `fsonos setup`.
 #[derive(Debug, Clone, clap::Args)]
@@ -157,14 +158,22 @@ fn rank(status: Status) -> u8 {
 /// summaries and fixes.
 #[must_use]
 pub fn judge(step: Step, report: &Report) -> StepOutcome {
-    let entries: Vec<_> = report
-        .entries
-        .iter()
-        .filter(|e| step.checks().iter().any(|p| e.id.0.starts_with(p)))
+    judge_checks(step, report.entries.iter().map(|entry| {
+        let result = &entry.result;
+        (entry.id.0, result.status, result.summary.as_str(), result.remedy.as_deref())
+    }))
+}
+
+fn judge_checks<'a>(
+    step: Step,
+    checks: impl Iterator<Item = (&'a str, Status, &'a str, Option<&'a str>)>,
+) -> StepOutcome {
+    let entries: Vec<_> = checks
+        .filter(|(id, ..)| step.checks().iter().any(|p| id.starts_with(p)))
         .collect();
     let Some(worst) = entries
         .iter()
-        .map(|e| e.result.status)
+        .map(|e| e.1)
         .max_by_key(|&s| rank(s))
     else {
         return StepOutcome::new(step, Status::Skip, "nothing to check here");
@@ -174,15 +183,15 @@ pub fn judge(step: Step, report: &Report) -> StepOutcome {
         worst,
         entries
             .iter()
-            .filter(|e| e.result.status == worst)
-            .map(|e| e.result.summary.as_str())
+            .filter(|e| e.1 == worst)
+            .map(|e| e.2)
             .collect::<Vec<_>>()
             .join("; "),
     );
     outcome.remedies = entries
         .iter()
-        .filter(|e| matches!(e.result.status, Status::Warn | Status::Fail))
-        .filter_map(|e| e.result.remedy.clone())
+        .filter(|e| matches!(e.1, Status::Warn | Status::Fail))
+        .filter_map(|e| e.3.map(str::to_owned))
         .collect();
     outcome
 }
@@ -328,8 +337,7 @@ fn check(global: &GlobalArgs, serve: &ServeArgs) -> anyhow::Result<(Direct, Repo
 }
 
 /// The households and their rooms, as one line.
-fn households_line(direct: &Direct) -> Option<String> {
-    let rooms = direct.rooms().ok()?;
+fn households_line(rooms: Vec<fsonos_api::RoomDto>) -> String {
     let mut by_household: Vec<(String, Vec<String>)> = Vec::new();
     for room in rooms {
         match by_household.iter_mut().find(|(h, _)| *h == room.household) {
@@ -337,13 +345,11 @@ fn households_line(direct: &Direct) -> Option<String> {
             None => by_household.push((room.household, vec![room.name])),
         }
     }
-    Some(
-        by_household
-            .iter()
-            .map(|(h, names)| format!("{h}: {}", names.join(", ")))
-            .collect::<Vec<_>>()
-            .join("; "),
-    )
+    by_household
+        .iter()
+        .map(|(h, names)| format!("{h}: {}", names.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// One step on stdout: a JSON line, or a marked line with its fixes.
@@ -407,33 +413,52 @@ fn offer_seeds(
 
 /// `fsonos setup`; see the module docs.
 pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<ExitCode> {
-    let data_dir = crate::daemon::data_dir(global)?;
-    std::fs::create_dir_all(&data_dir)?;
+    let daemon = crate::doctor::remote::selected(global)?;
     let interactive = !args.yes && !global.json && std::io::stdin().is_terminal();
     // One reader for every question setup asks.
     let prompt = interactive.then(Prompt::start);
     let prompt = prompt.as_ref();
+    if let Some(daemon) = daemon {
+        return remote::run(&daemon, global, args, prompt);
+    }
+    let data_dir = crate::daemon::data_dir(global)?;
+    std::fs::create_dir_all(&data_dir)?;
     let (mut direct, mut report) = check(global, &args.serve)?;
+    walk(global.json, prompt, |step, retry| {
+        if retry {
+            (direct, report) = check(global, &args.serve)?;
+        }
+        let mut outcome = match step {
+            Step::SpotifyLogin => spotify_login(global, args, prompt),
+            Step::TestPlay => test_play(global, &direct, args),
+            Step::NextSteps => next_steps(&args.serve),
+            _ => judge(step, &report),
+        };
+        if step == Step::Discovery && offer_seeds(&data_dir, &report, &direct, prompt)? {
+            (direct, report) = check(global, &args.serve)?;
+            outcome = judge(step, &report);
+            outcome.summary.push_str(" (seeds.toml written)");
+        }
+        if step == Step::Households
+            && outcome.status == Status::Pass
+            && let Ok(rooms) = direct.rooms()
+        {
+            outcome.summary = households_line(rooms);
+        }
+        Ok(outcome)
+    })
+}
+
+fn walk(
+    json: bool,
+    prompt: Option<&Prompt>,
+    mut evaluate: impl FnMut(Step, bool) -> anyhow::Result<StepOutcome>,
+) -> anyhow::Result<ExitCode> {
     let mut outcomes = Vec::new();
     for step in Step::ALL {
+        let mut retry = false;
         let outcome = loop {
-            let mut outcome = match step {
-                Step::SpotifyLogin => spotify_login(global, args, prompt),
-                Step::TestPlay => test_play(global, &direct, args),
-                Step::NextSteps => next_steps(&args.serve),
-                _ => judge(step, &report),
-            };
-            if step == Step::Discovery && offer_seeds(&data_dir, &report, &direct, prompt)? {
-                (direct, report) = check(global, &args.serve)?;
-                outcome = judge(step, &report);
-                outcome.summary.push_str(" (seeds.toml written)");
-            }
-            if step == Step::Households
-                && outcome.status == Status::Pass
-                && let Some(line) = households_line(&direct)
-            {
-                outcome.summary = line;
-            }
+            let outcome = evaluate(step, retry)?;
             let Some(prompt) = prompt.filter(|_| outcome.status == Status::Fail) else {
                 break outcome;
             };
@@ -441,9 +466,9 @@ pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<ExitCode> {
             if !again(prompt) {
                 break outcome;
             }
-            (direct, report) = check(global, &args.serve)?;
+            retry = true;
         };
-        print(global.json, &outcome)?;
+        print(json, &outcome)?;
         outcomes.push(outcome);
     }
     Ok(ExitCode::from(exit_code(&outcomes)))

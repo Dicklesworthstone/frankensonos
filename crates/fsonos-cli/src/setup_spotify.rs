@@ -243,7 +243,7 @@ pub fn sign_in(global: &GlobalArgs, serve: &ServeArgs, prompt: Option<&Prompt>) 
 
 /// Once a daemon is selected, all setup writes and sign-in stay on it.
 /// Refused or uncertain requests must not create a second local configuration.
-fn sign_in_on_daemon(daemon: &Daemon, serve: &ServeArgs, prompt: Option<&Prompt>) -> SignIn {
+pub(crate) fn sign_in_on_daemon(daemon: &Daemon, serve: &ServeArgs, prompt: Option<&Prompt>) -> SignIn {
     let mut status = match daemon.get::<SignInDto>("/auth/spotify") {
         Ok(status) => status,
         Err(error) => return remote_failed(error),

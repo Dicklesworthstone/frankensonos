@@ -42,7 +42,7 @@ use std::time::Duration;
 use crate::config::{self, GlobalArgs, ServeArgs};
 use crate::direct::Direct;
 
-mod remote;
+pub(crate) mod remote;
 pub mod selftest_last;
 pub mod service;
 pub mod sign_in;
