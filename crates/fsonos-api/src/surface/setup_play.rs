@@ -371,6 +371,7 @@ impl Sample<'_> {
 struct RestoreTransport<'a, T: ?Sized> {
     inner: &'a T,
     check: &'a dyn Fn(&str) -> Result<(), ProtoError>,
+    confirm: &'a dyn Fn(&str) -> Result<(), ProtoError>,
 }
 
 impl<T: Transport + ?Sized> Transport for RestoreTransport<'_, T> {
@@ -392,7 +393,19 @@ impl<T: Transport + ?Sized> Transport for RestoreTransport<'_, T> {
         ) {
             (self.check)(name)?;
         }
-        self.inner.soap_post(host, path, action, body)
+        let reply = self.inner.soap_post(host, path, action, body);
+        if matches!(name, "SetAVTransportURI" | "Seek") {
+            // A source write can take effect even if its reply is lost. Keep
+            // the observed cursor for the snapshot restorer's own read-back,
+            // and preserve the original error when the write was refused.
+            let confirmed = (self.confirm)(name);
+            if let Ok(body) = &reply
+                && fsonos_proto::soap::parse_response(body, name).is_ok()
+            {
+                confirmed?;
+            }
+        }
+        reply
     }
 }
 
@@ -527,25 +540,33 @@ fn run_probe<T: Transport + ?Sized>(
     }
     // Setup never changed grouping or mute. A listener's volume adjustment
     // during the sample also belongs to the listener.
-    let check = |action: &str| {
+    let capture = || {
         let current = snapshot::capture(t, households, &coordinator, now)
             .map_err(|_| ProtoError::NotWired("could not confirm playback before restoration"))?;
         if !same_group(&before, &current) {
             return Err(ProtoError::NotWired("the group changed during restoration"));
         }
+        Ok(current)
+    };
+    // Selecting a queue can load a different track from the saved one. Keep
+    // the observed cursor until our track seek establishes the saved track.
+    // A listener's Next/Previous leaves the queue revision untouched.
+    let cursor = std::cell::Cell::new(None);
+    let check = |action: &str| {
+        let current = capture()?;
         let owned = match action {
             "SetAVTransportURI" | "Pause" | "Stop" => {
                 matches!(&current.source, SnapshotSource::Uri { uri, .. } if sample.source_matches(uri))
             }
             _ => match (&before.source, &current.source) {
-                // Restoring a queue's ordering or seeking to its original track
-                // follows source selection. At this point the queue is loaded.
                 (
                     SnapshotSource::Queue {
                         update_id: saved, ..
                     },
-                    SnapshotSource::Queue { update_id, .. },
-                ) => saved == update_id,
+                    SnapshotSource::Queue {
+                        track, update_id, ..
+                    },
+                ) => saved == update_id && cursor.get() == Some(*track),
                 (saved, actual) => same_source(saved, actual),
             },
         };
@@ -553,13 +574,39 @@ fn run_probe<T: Transport + ?Sized>(
             Ok(())
         } else {
             Err(ProtoError::NotWired(
-                "the listener selected a different source during restoration",
+                "the listener selected a different source or queue track during restoration",
             ))
         }
+    };
+    let confirm = |action: &str| {
+        let SnapshotSource::Queue {
+            track: saved,
+            update_id: revision,
+            ..
+        } = &before.source
+        else {
+            return Ok(());
+        };
+        let SnapshotSource::Queue {
+            track, update_id, ..
+        } = capture()?.source
+        else {
+            return Err(ProtoError::NotWired(
+                "the restored queue is no longer selected",
+            ));
+        };
+        if update_id != *revision || (action == "Seek" && *saved != 0 && track != *saved) {
+            return Err(ProtoError::NotWired(
+                "the restored queue or its current track changed",
+            ));
+        }
+        cursor.set(Some(track));
+        Ok(())
     };
     let guarded = RestoreTransport {
         inner: t,
         check: &check,
+        confirm: &confirm,
     };
     let restored = snapshot::restore_vetted(&guarded, households, &before, &RESTORE, &|op| {
         let approved = vet(op)?;
@@ -705,6 +752,76 @@ mod tests {
             soap::get_transport_info(&lan, host).unwrap().state,
             TransportState::Playing
         );
+    }
+
+    #[test]
+    fn queue_restoration_follows_its_own_cursor_and_respects_a_listeners_skip() {
+        use fsonos_proto::{control as soap, topology::get_zone_group_state};
+        use fsonos_sim::SimHousehold;
+        use std::cell::Cell;
+
+        for interrupt in [None, Some(Aspect::Position), Some(Aspect::Transport)] {
+            let sim = SimHousehold::standard().spawn().unwrap();
+            let player = sim.player("Kitchen").unwrap();
+            let host = player.ip;
+            let coordinator = PlayerId(player.uuid.clone());
+            let lan = sim.lan();
+            let mut house = HouseholdState::default();
+            house.apply_topology(&get_zone_group_state(&lan, host).unwrap());
+            let enqueue = |file| {
+                let uri = format!("x-file-cifs://nas.example.invalid/{file}.flac");
+                soap::enqueue_uri(&lan, host, &uri, "", 0, false)
+                    .unwrap()
+                    .first
+            };
+            enqueue("first");
+            let original = enqueue("original");
+            let next = enqueue("listener");
+            soap::play_from_queue(&lan, host, &coordinator).unwrap();
+            soap::seek_track(&lan, host, original).unwrap();
+            soap::seek_position(&lan, host, 47).unwrap();
+            soap::play(&lan, host).unwrap();
+
+            let skipped = Cell::new(false);
+            let vet = |op: &RestoreOp| {
+                if matches!(
+                    (interrupt, op),
+                    (Some(Aspect::Position), RestoreOp::SeekPosition(_))
+                        | (Some(Aspect::Transport), RestoreOp::Play)
+                ) && !skipped.replace(true)
+                {
+                    soap::seek_track(&lan, host, next).unwrap();
+                    soap::seek_position(&lan, host, 3).unwrap();
+                }
+                Ok(op.clone())
+            };
+            let result = run_probe(
+                &lan,
+                &[house],
+                "Kitchen",
+                Some("spotify:track:0123456789ABCDEFGHIJKL"),
+                Duration::ZERO,
+                0,
+                ProbeAccess {
+                    prepare: &|_| Ok(()),
+                    vet: &vet,
+                },
+            );
+            let current = soap::get_position_info(&lan, host).unwrap();
+            let state = soap::get_transport_info(&lan, host).unwrap().state;
+            if interrupt.is_some() {
+                assert!(skipped.get());
+                assert_eq!(result.status, Status::Warn, "{}", result.summary);
+                assert_eq!(current.track, next);
+                assert_eq!(current.position_secs, Some(3));
+                assert_eq!(state, TransportState::Stopped);
+            } else {
+                assert_eq!(result.status, Status::Pass, "{}", result.summary);
+                assert_eq!(current.track, original);
+                assert!(current.position_secs.is_some_and(|seconds| seconds >= 47));
+                assert_eq!(state, TransportState::Playing);
+            }
+        }
     }
 
     #[test]
