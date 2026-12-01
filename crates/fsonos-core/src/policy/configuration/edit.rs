@@ -158,10 +158,32 @@ fn plan(before: &Value, change: &PolicyEdit) -> Plan {
                 };
                 fields.insert("mcp_profile".into(), Value::String(name.into()));
             }
-            (
-                vec!["clients".into(), identity(before, "clients", client)],
-                Some(fields),
-            )
+            // Existing clients edit permissions without supplying a volume ceiling.
+            let key = identity(before, "clients", client);
+            if let Some(limit) = before
+                .get("clients")
+                .and_then(|entries| entries.get(key.as_str()))
+                .and_then(|rule| rule.get("max_volume"))
+            {
+                fields.insert("max_volume".into(), limit.clone());
+            }
+            (vec!["clients".into(), key], Some(fields))
+        }
+        PolicyEdit::SetClientVolume { client, max_volume } => {
+            let key = identity(before, "clients", client);
+            let mut fields = before
+                .get("clients")
+                .and_then(|entries| entries.get(key.as_str()))
+                .and_then(Value::as_table)
+                .cloned();
+            if let Some(value) = max_volume {
+                fields
+                    .get_or_insert_with(Table::new)
+                    .insert("max_volume".into(), integer(*value));
+            } else if let Some(existing) = &mut fields {
+                existing.remove("max_volume");
+            }
+            (vec!["clients".into(), key], fields)
         }
         PolicyEdit::RemoveClient { client } => (
             vec!["clients".into(), identity(before, "clients", client)],

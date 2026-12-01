@@ -7,8 +7,8 @@
 //! directory — a missing file means the built-in defaults — and is pure:
 //!
 //! * [`Policy::authorize`] gates every tool call, reads included.
-//! * [`Policy::evaluate`] bounds a volume change by the room caps, the
-//!   quiet-hours cap and the per-step limit, given the current volumes.
+//! * [`Policy::evaluate`] bounds a volume change by the room, client and
+//!   quiet-hours caps and the per-step limit, given the current volumes.
 //!
 //! Enforcement is central (every surface asks the same [`Policy`]), so the
 //! HTTP API, MCP server and CLI agree. A running daemon re-reads the file
@@ -31,6 +31,7 @@
 //!
 //! [clients."alice@example.com"]
 //! allow = ["list_zones", "get_zone_state", "play", "set_volume"]
+//! max_volume = 35        # applies even in rooms with a higher ceiling
 //!
 //! [clients.cli]
 //! capped = true          # the CLI is uncapped by default
@@ -404,6 +405,7 @@ struct ClientRules {
     /// ones need it, and with an `allow` list it adds to what that names.
     grant: Vec<String>,
     capped: Option<bool>,
+    max_volume: Option<u8>,
     /// It may change or delete scenes and schedules others saved
     /// ([`Policy::may_change`]).
     manage_others: bool,
@@ -469,6 +471,9 @@ pub struct ClientView {
     pub grant: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capped: Option<bool>,
+    /// Additional ceiling when volume caps apply to this client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_volume: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manage_others: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -625,6 +630,7 @@ impl Policy {
                 deny: c.deny.clone(),
                 grant: c.grant.clone(),
                 capped: c.capped,
+                max_volume: c.max_volume,
                 manage_others: c.manage_others,
                 mcp_profile: c.mcp_profile,
             })
@@ -726,8 +732,8 @@ impl Policy {
             .unwrap_or(*client != Client::Cli)
     }
 
-    /// The highest level `client` may set `room` to at `now`: its room cap
-    /// (or the quiet-hours cap when lower), or 100 when `client` is uncapped.
+    /// The lowest applicable room, client or quiet-hours ceiling; 100
+    /// when `client` is uncapped.
     /// For levels that are set outright, such as an announcement's; there is
     /// no step limit here.
     #[must_use]
@@ -735,8 +741,8 @@ impl Policy {
         self.cap_for(room, client, now).map_or(100, |(cap, _)| cap)
     }
 
-    /// The level `client` is held to in `room` at `now` (its room cap, or the
-    /// quiet-hours cap when lower), and why; `None` when `client` is uncapped.
+    /// The ceiling and its reason in this room at this time for a capped
+    /// client. An uncapped client returns `None`.
     #[must_use]
     pub fn cap_for(
         &self,
@@ -744,7 +750,7 @@ impl Policy {
         client: &Client,
         now: DateTime<FixedOffset>,
     ) -> Option<(u8, String)> {
-        self.is_capped(client).then(|| self.cap(room, now))
+        self.is_capped(client).then(|| self.cap(room, client, now))
     }
 
     /// Is `now` inside quiet hours?
@@ -753,15 +759,19 @@ impl Policy {
         self.quiet_hours.is_some_and(|q| q.contains(now.time()))
     }
 
-    /// The highest level `room` may be set to at `now`, and why.
-    fn cap(&self, room: &str, now: DateTime<FixedOffset>) -> (u8, String) {
+    fn cap(&self, room: &str, client: &Client, now: DateTime<FixedOffset>) -> (u8, String) {
         let room_max = self
             .rooms
             .get(&normalize_room(room))
             .and_then(|r| r.max_volume)
             .unwrap_or(self.defaults.max_volume);
-        match self.quiet_hours {
-            Some(q) if q.contains(now.time()) && q.max_volume < room_max => (
+        let client_max = self
+            .client_rules(client)
+            .and_then(|rules| rules.max_volume)
+            .unwrap_or(100);
+        let quiet = self.quiet_hours.filter(|q| q.contains(now.time()));
+        match quiet {
+            Some(q) if q.max_volume < room_max && q.max_volume <= client_max => (
                 q.max_volume,
                 format!(
                     "{room} is capped at {} during quiet hours ({}–{})",
@@ -769,6 +779,10 @@ impl Policy {
                     q.start.format("%H:%M"),
                     q.end.format("%H:%M")
                 ),
+            ),
+            _ if client_max < room_max => (
+                client_max,
+                format!("{room} is capped at {client_max} for {client}"),
             ),
             _ => (room_max, format!("{room} is capped at {room_max}")),
         }
@@ -859,7 +873,10 @@ impl Policy {
             return Decision::Allow;
         }
         let current: Vec<u8> = rooms.iter().map(|r| r.volume.min(100)).collect();
-        let caps: Vec<(u8, String)> = rooms.iter().map(|r| self.cap(&r.room, now)).collect();
+        let caps: Vec<(u8, String)> = rooms
+            .iter()
+            .map(|r| self.cap(&r.room, client, now))
+            .collect();
         let steps: Vec<u8> = rooms.iter().map(|r| self.step(&r.room)).collect();
         let level = group_level(&current);
         let target = match intent.change {
@@ -1021,6 +1038,7 @@ struct RawClient {
     #[serde(default)]
     grant: Vec<String>,
     capped: Option<bool>,
+    max_volume: Option<Volume>,
     #[serde(default)]
     manage_others: bool,
     mcp_profile: Option<McpProfile>,
@@ -1033,6 +1051,7 @@ impl From<RawClient> for ClientRules {
             deny: raw.deny,
             grant: raw.grant,
             capped: raw.capped,
+            max_volume: raw.max_volume.map(|v| v.0),
             manage_others: raw.manage_others,
             mcp_profile: raw.mcp_profile,
         }
@@ -1244,6 +1263,55 @@ max_volume = 25
             allowed(&capped.evaluate(&set(100, 60), &Client::Cli, at(NOON))),
             Some(VolumeChange::Set(70))
         );
+    }
+
+    #[test]
+    fn client_ceiling_bounds_playback_and_each_member_of_a_volume_change() {
+        let policy = Policy::from_toml(&format!(
+            "[clients.'TAG:assistant']\nmax_volume = 33\n[rooms.Nursery]\nmax_volume = 15\n{QUIET}"
+        ))
+        .unwrap();
+        let caller = agent();
+        assert_eq!(policy.max_volume("Kitchen", &caller, at(NOON)), 33);
+        assert_eq!(policy.max_volume("Kitchen", &caller, at("23:00")), 25);
+        assert_eq!(policy.max_volume("Nursery", &caller, at("23:00")), 15);
+        assert_eq!(policy.max_volume("Kitchen", &Client::McpStdio, at(NOON)), 70);
+
+        // From a group mean of 15, a move to 25 puts its louder room at 33.
+        let members = [("Kitchen", 20), ("Den", 10)];
+        for (requested, bounded) in [
+            (VolumeChange::Set(40), VolumeChange::Set(25)),
+            (VolumeChange::Adjust(25), VolumeChange::Adjust(10)),
+        ] {
+            let decision = policy.evaluate(&intent(requested, &members), &caller, at(NOON));
+            assert_eq!(allowed(&decision), Some(bounded));
+            assert!(
+                matches!(decision, Decision::Clamp { reason, .. } if reason.contains("tag:assistant"))
+            );
+        }
+    }
+
+    #[test]
+    fn client_ceiling_respects_explicit_exemptions_and_cli_defaults() {
+        let policy = Policy::from_toml(
+            "[clients.cli]\nmax_volume = 0\n[clients.'tag:assistant']\ncapped = false\nmax_volume = 0",
+        )
+        .unwrap();
+        for caller in [Client::Cli, agent()] {
+            assert_eq!(policy.cap_for("Kitchen", &caller, at(NOON)), None);
+            assert_eq!(
+                policy.evaluate(
+                    &intent(VolumeChange::Set(100), &[("Kitchen", 0)]),
+                    &caller,
+                    at(NOON)
+                ),
+                Decision::Allow
+            );
+        }
+        let capped = Policy::from_toml("[clients.cli]\ncapped = true\nmax_volume = 0").unwrap();
+        assert_eq!(capped.max_volume("Kitchen", &Client::Cli, at(NOON)), 0);
+        assert!(Policy::from_toml("[clients.cli]\nmax_volume = 101").is_err());
+        assert!(Policy::from_toml("[clients.cli]\nmax_volume = -1").is_err());
     }
 
     #[test]

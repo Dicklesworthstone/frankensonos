@@ -39,6 +39,10 @@ fn missing_policy_no_ops_do_not_create_it_and_empty_has_a_distinct_revision() {
         PolicyEdit::RemoveClient {
             client: "missing".into(),
         },
+        PolicyEdit::SetClientVolume {
+            client: "missing".into(),
+            max_volume: None,
+        },
         PolicyEdit::SetDefaults {
             max_volume: 70,
             max_step: 20,
@@ -142,6 +146,42 @@ fn complete_rules_round_trip_with_inheritance_and_empty_allow_list_distinguished
         cleared.quiet_hours.is_none() && cleared.rooms.is_empty() && cleared.clients.is_empty()
     );
     assert_eq!(cleared.defaults.max_volume, 65);
+}
+
+#[test]
+fn client_volume_edits_preserve_permissions_and_legacy_rule_edits_preserve_volume() {
+    let before = "[clients.'Tag:Tablet']\nallow = [] # deny by default\ngrant = ['auth']\n";
+    let cap = |value| PolicyEdit::SetClientVolume {
+        client: "TAG:TABLET".into(),
+        max_volume: value,
+    };
+    let added = edit(before, &cap(Some(22))).unwrap();
+    assert!(added.contains("allow = [] # deny by default\ngrant = ['auth']"));
+    let policy = Policy::from_toml(&added).unwrap().view();
+    assert_eq!(policy.clients[0].max_volume, Some(22));
+    assert_eq!(policy.clients[0].allow, Some(vec![]));
+    assert_eq!(edit(&added, &cap(None)).unwrap(), before);
+
+    let changed = edit(&added, &client("tag:tablet")).unwrap();
+    let rules = Policy::from_toml(&changed).unwrap().view();
+    assert_eq!(rules.clients[0].max_volume, Some(22));
+    assert_eq!(rules.clients[0].deny, ["next"]);
+    assert_eq!(rules.clients[0].mcp_profile, Some(McpProfile::Essentials));
+    let cleared = edit(&changed, &cap(None)).unwrap();
+    assert!(!cleared.contains("max_volume"));
+    assert_eq!(edit(&cleared, &cap(None)).unwrap(), cleared);
+
+    let only = edit("", &cap(Some(100))).unwrap();
+    let empty = edit(&only, &cap(None)).unwrap();
+    let rules = Policy::from_toml(&empty).unwrap().view();
+    assert_eq!(rules.clients.len(), 1);
+    assert_eq!(rules.clients[0].max_volume, None);
+    assert!(
+        serde_json::to_value(&rules.clients[0])
+            .unwrap()
+            .get("max_volume")
+            .is_none()
+    );
 }
 
 #[test]
@@ -385,6 +425,10 @@ fn invalid_values_are_refused_before_a_directory_or_lock_is_created() {
     let path = dir.path().join("absent/policy.toml");
     for change in [
         defaults(101),
+        PolicyEdit::SetClientVolume {
+            client: "guest".into(),
+            max_volume: Some(101),
+        },
         PolicyEdit::SetQuietHours {
             start: "22:00".into(),
             end: "22:00".into(),

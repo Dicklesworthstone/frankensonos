@@ -49,6 +49,11 @@ pub enum PolicyEdit {
         manage_others: bool,
         mcp_profile: Option<McpProfile>,
     },
+    /// Set or clear only the ceiling, retaining tool permissions and cap opt-outs.
+    SetClientVolume {
+        client: String,
+        max_volume: Option<u8>,
+    },
     RemoveClient {
         client: String,
     },
@@ -124,6 +129,12 @@ impl PolicyEdit {
                             ));
                         }
                     }
+                }
+            }
+            Self::SetClientVolume { client, max_volume } => {
+                client_name(client)?;
+                if let Some(value) = max_volume {
+                    volume(*value)?;
                 }
             }
             Self::RemoveClient { client } => client_name(client)?,
