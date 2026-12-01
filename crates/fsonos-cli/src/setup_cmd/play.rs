@@ -133,6 +133,16 @@ impl Sample<'_> {
         }
     }
 
+    /// Streams can expose a different track URI for each song. The transport
+    /// source identifies the station, while a requested Spotify track must
+    /// also match the renderer position.
+    fn source_matches(&self, observed: &str) -> bool {
+        match self {
+            Self::Favorite(favorite) => favorite.uri.as_deref() == Some(observed),
+            Self::Spotify(uri) => identifies_track(observed, uri),
+        }
+    }
+
     fn start<T: Transport + ?Sized>(
         &self,
         t: &T,
@@ -217,37 +227,56 @@ pub fn test_play<T: Transport + ?Sized>(
     });
     let state = observed.as_ref().map(|p| p.transport.state);
     let mut observation_error = None;
-    if let Some(uri) = test_track
-        && played.is_ok()
-    {
-        // Position can still report the requested recording after a listener
-        // selects a different source (including another occurrence in a queue).
-        // Read both the source and its actual track before crediting playback.
-        let host = target.coordinator.ip;
-        let media = control::require_coordinator(t, host, &coordinator)
-            .and_then(|()| Ok(fsonos_proto::control::get_media_info(t, host)?));
-        match media {
-            Ok(media) if identifies_track(&media.uri, uri) => {
-                if !observed.as_ref().is_some_and(|p| identifies_track(&p.position.uri, uri)) {
-                    observation_error = Some(format!("the player did not confirm {uri} as its current track"));
-                }
-            }
-            Ok(media) if !matches!(media.uri.as_str(), "" | "NOT_IMPLEMENTED") => {
-                let mut details = vec![format!("another source replaced {uri} during test playback")];
-                details.extend(restore_test_levels(t, households, &before.levels));
-                return outcome(
-                    Status::Fail,
-                    details.join("; "),
-                    Some("Inspect the room's current playback before repeating the test."),
-                );
-            }
-            _ => observation_error = Some(format!("the player did not confirm the source for {uri}")),
+    // Even a failed Play reply can follow an accepted source selection.
+    // Prove that our source and audience still own the test before restoring
+    // transport. A listener may have selected radio or regrouped the room.
+    let current = snapshot::capture(t, households, &coordinator, now);
+    let ownership_error = match &current {
+        Ok(current) if current.household != before.household
+            || current.members.len() != before.members.len()
+            || !current.members.iter().all(|member| before.members.contains(member)) =>
+        {
+            Some("the group changed during test playback".to_owned())
         }
+        Ok(current) if matches!(&current.source, SnapshotSource::Uri { uri, .. } if sample.source_matches(uri)) => None,
+        Ok(_) => Some(format!("another source replaced or prevented {} during test playback", sample.title())),
+        Err(error) => Some(format!("could not confirm the test source and group: {error}")),
+    };
+    if let Some(why) = ownership_error {
+        let mut details = vec![why];
+        if let Err(error) = &played {
+            details.push(format!("playback request failed: {error}"));
+        }
+        details.extend(restore_test_levels(t, households, &before.levels));
+        return outcome(
+            Status::Fail,
+            details.join("; "),
+            Some("Inspect the room's current playback before repeating the test."),
+        );
+    }
+    if let Some(uri) = test_track && played.is_ok()
+        && !observed.as_ref().is_some_and(|p| identifies_track(&p.position.uri, uri))
+    {
+        observation_error = Some(format!("the player did not confirm {uri} as its current track"));
     }
     if observed.as_ref().is_some_and(|p| p.transport.status == "ERROR_OCCURRED") {
         observation_error = Some("the renderer reported ERROR_OCCURRED during test playback".into());
     }
-    let restored = snapshot::restore(t, households, &before);
+    // Setup never changed grouping or mute. A listener's volume adjustment
+    // during the sample also belongs to the listener.
+    let restored = snapshot::restore_vetted(
+        t, households, &before,
+        &[snapshot::Aspect::Source, snapshot::Aspect::Position, snapshot::Aspect::Transport, snapshot::Aspect::Volume],
+        &|op| {
+            if let snapshot::RestoreOp::SetVolume { player, level } = op {
+                let current = control::volume(t, households, player).map_err(|e| e.to_string())?;
+                if current != TEST_VOLUME && current != *level {
+                    return Err("the room volume changed during test playback".into());
+                }
+            }
+            Ok(op.clone())
+        },
+    );
     match restored {
         Ok(report) if !report.skipped.is_empty() => trouble.extend(
             report
@@ -398,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn a_different_playing_source_cannot_pass_the_explicit_probe() {
+    fn a_listener_replacing_a_favorite_or_explicit_track_keeps_the_new_source() {
         use fsonos_proto::{ProtoError, control as soap, topology::get_zone_group_state};
         use fsonos_sim::{SimHousehold, SimLan};
         use std::cell::Cell;
@@ -448,7 +477,7 @@ mod tests {
             }
         }
 
-        for same_track in [false, true] {
+        for (same_track, explicit) in [(false, true), (true, true), (false, false)] {
             let sim = SimHousehold::standard().spawn().unwrap();
             let host = sim.player("Kitchen").unwrap().ip;
             let t = Takeover {
@@ -461,7 +490,7 @@ mod tests {
             house.apply_topology(&get_zone_group_state(&t.lan, host).unwrap());
             let volume = soap::get_volume(&t.lan, host).unwrap();
             let uri = "spotify:track:0123456789ABCDEFGHIJKL";
-            let result = test_play(&t, &[house], "Kitchen", Some(uri), Duration::ZERO, 0);
+            let result = test_play(&t, &[house], "Kitchen", explicit.then_some(uri), Duration::ZERO, 0);
             assert!(t.changed.get());
             assert_eq!(result.status, Status::Fail);
             assert!(result.summary.contains("another source replaced"));
