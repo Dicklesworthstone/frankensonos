@@ -60,9 +60,14 @@ therefore does not intentionally emit a signal.
 
 The reference is still recorded from the actual monitor. It is not replaced
 with the generated samples, and capture startup time is not used as a presumed
-acoustic emission time. The existing estimator and three-window agreement
-requirement are unchanged. If three windows cannot establish agreement, the
-measurement fails instead of generating an indefinite audible retry loop.
+acoustic emission time. A clean first capture can finish the measurement in 12–30 seconds. Three
+nonoverlapping excerpts must independently match the room microphone across the
+full lag range, agree within 40 ms, and support the whole recording's estimate.
+JSON then reports `windows_read: 1`, `agreeing_windows: 1` and
+`agreeing_excerpts: 3`. If that evidence is inconclusive, the collector can
+use three consecutive whole-capture estimates under the same three-probe
+budget. That result has `agreeing_windows: 3` and `agreeing_excerpts: 0`.
+The original room and source are checked again after estimation.
 
 Capture cancellation, failure and normal completion stop and reap the direct
 probe process before stopping the capture process. The probe's own FFmpeg

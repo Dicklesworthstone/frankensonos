@@ -301,7 +301,8 @@ pub fn wait(
                 deadline: Some(Instant::now() + prepared.measurement_timeout),
             };
             let mut probe = prepared.probe;
-            return measurement::collect(prepared.options.max_lag_ms, &stop, || {
+            let audible = probe.is_some();
+            let record = || {
                 stream.check()?;
                 verify(false)?;
                 if let Some(probe) = &mut probe {
@@ -313,8 +314,18 @@ pub fn wait(
                     verify(true)?;
                 }
                 Ok(bytes)
-            })
-            .map(Some);
+            };
+            let max_lag = prepared.options.max_lag_ms;
+            let measured = if audible {
+                measurement::collect_probe(max_lag, &stop, record)?
+            } else {
+                measurement::collect(max_lag, &stop, record)?
+            };
+            // Estimation can outlast the final capture-time observation.
+            stream.check()?;
+            verify(true)?;
+            anyhow::ensure!(!stop.requested(), "measurement cancelled or expired");
+            return Ok(Some(measured));
         }
         other => other,
     };

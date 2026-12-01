@@ -334,13 +334,14 @@ mod tests {
         assert_eq!(measured.windows_read, 3);
         assert!(measured.estimate.lag_samples.abs_diff(33_000) <= 2);
         let mut captures = 0;
-        let startup = measurement::collect_startup(options.max_lag_ms, &stop, || {
+        let startup = measurement::collect_probe(options.max_lag_ms, &stop, || {
             captures += 1;
             assert_eq!(captures, 1, "a clean first probe should finish calibration");
             capture::record(&options, &stop)
         })
         .unwrap();
-        assert!(startup.lag_samples.abs_diff(33_000) <= 2);
+        assert_eq!(startup.windows_read, 1);
+        assert!(startup.estimate.lag_samples.abs_diff(33_000) <= 2);
     }
 
     #[test]

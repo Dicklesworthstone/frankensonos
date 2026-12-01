@@ -77,6 +77,9 @@ ends the measurement without an estimate. Initial buffering may precede a
 window, but the speaker must report Playing afterward. Exact radio/HTTP aliases
 are accepted; a different path, query, coordinator or group is not.
 
+An explicit [audible probe](ACTIVE_CALIBRATION.md) can finish in one capture
+when three separate excerpts agree.
+
 The default measurement-phase budget is 180 seconds; `--measure-timeout` accepts
 10-600 seconds. An independent 64-window ceiling also applies. The deadline
 cancels an active PCM capture through its kill/reap path. It does not include
@@ -86,7 +89,7 @@ Ctrl-C cancels the measurement and follows the same cleanup path.
 
 On success, JSON is emitted only after capture is stopped and playback
 restoration has been attempted. It contains `mode: "live"`, `lag_seconds`,
-`lag_samples`, `sample_rate`, `agreeing_windows: 3`, `windows_read`,
+`lag_samples`, `sample_rate`, `agreeing_windows`, `agreeing_excerpts`, `windows_read`,
 `spread_samples`, `correlation_min` and `peak_ratio_min` (the lowest confidence
 values among those three windows), and the suggested negative
 `mpv_audio_delay_delta`. `mpv_modified` is always false. `playback_restored`

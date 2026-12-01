@@ -46,16 +46,17 @@ fn three_independent_audio_windows_finish_with_the_median_lag() {
 }
 
 #[test]
-fn startup_accepts_a_single_capture_with_three_matching_excerpts() {
+fn audible_probe_accepts_a_single_capture_with_three_matching_excerpts() {
     // The first 9 seconds provide three distinct 3-second dry excerpts.
     // Allow a delay anywhere in 0..5s, including well beyond an excerpt.
     let mut first = Some(pcm_window(14 * SAMPLE_RATE, 33_000, 101));
-    let lag = collect_startup(5_000, &stop(), || Ok(first.take())).unwrap();
-    assert_eq!(lag.lag_samples, 33_000);
+    let measured = collect_probe(5_000, &stop(), || Ok(first.take())).unwrap();
+    assert_eq!(measured.windows_read, 1);
+    assert_eq!(measured.estimate.lag_samples, 33_000);
 }
 
 #[test]
-fn startup_refuses_a_single_strong_peak_when_one_excerpt_is_missing_or_shifted() {
+fn audible_probe_refuses_a_single_strong_peak_when_one_excerpt_is_missing_or_shifted() {
     for missing in [true, false] {
         let mut first = pcm_window(14 * SAMPLE_RATE, 33_000, 101);
         let shifted = pcm_window(14 * SAMPLE_RATE, 36_000, 101);
@@ -81,10 +82,20 @@ fn startup_refuses_a_single_strong_peak_when_one_excerpt_is_missing_or_shifted()
         );
         let clean = pcm_window(14 * SAMPLE_RATE, 33_000, 102);
         let mut captures = [first, clean.clone(), clean].into_iter();
-        let lag = collect_startup(5_000, &stop(), || Ok(captures.next())).unwrap();
+        let measured = collect_probe(5_000, &stop(), || Ok(captures.next())).unwrap();
+        assert_eq!(measured.windows_read, 3);
         assert!(captures.next().is_none());
-        assert_eq!(lag.lag_samples, 33_000);
+        assert_eq!(measured.estimate.lag_samples, 33_000);
     }
+}
+
+#[test]
+fn passive_measurement_requires_new_captures_even_for_clean_probe_like_audio() {
+    let bytes = pcm_window(14 * SAMPLE_RATE, 33_000, 101);
+    let mut windows = [bytes.clone(), bytes.clone(), bytes].into_iter();
+    let measured = collect(5_000, &stop(), || Ok(windows.next())).unwrap();
+    assert_eq!(measured.windows_read, 3);
+    assert!(windows.next().is_none());
 }
 
 #[test]

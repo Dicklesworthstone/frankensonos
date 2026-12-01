@@ -21,6 +21,12 @@ pub struct Measurement {
 impl Measurement {
     /// Emit only after the caller has stopped capture and attempted restoration.
     pub fn emit(self, json: bool, room: &str, playback_restored: bool) -> anyhow::Result<()> {
+        let excerpts = self.windows_read == 1;
+        let evidence = if excerpts {
+            "three matching excerpts of one probe"
+        } else {
+            "three agreeing capture windows"
+        };
         crate::emit(
             json,
             &serde_json::json!({
@@ -31,7 +37,8 @@ impl Measurement {
                 "sample_rate": SAMPLE_RATE,
                 "correlation_min": self.estimate.correlation,
                 "peak_ratio_min": self.estimate.peak_ratio,
-                "agreeing_windows": 3,
+                "agreeing_windows": if excerpts { 1 } else { 3 },
+                "agreeing_excerpts": if excerpts { 3 } else { 0 },
                 "windows_read": self.windows_read,
                 "spread_samples": self.spread_samples,
                 "mpv_audio_delay_delta": -self.estimate.seconds(),
@@ -45,7 +52,7 @@ impl Measurement {
                     "Previous playback not fully restored; see the cleanup warnings."
                 };
                 format!(
-                    "Measured acoustic lag: {:.3} s across three agreeing windows.\n\
+                    "Measured acoustic lag: {:.3} s from {evidence}.\n\
                      Suggested audio-delay correction: -{:.3} s; no video player changed.\n\
                      {restored}\n",
                     self.estimate.seconds(),
@@ -103,7 +110,7 @@ fn check(stop: &Stop) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// In the first audible startup capture, look for three nonoverlapping pieces
+/// In the first audible probe capture, look for three nonoverlapping pieces
 /// of reference audio. Each must independently match somewhere in the full
 /// microphone lag range. A strong isolated transient cannot pass all three.
 fn probe_agreement(
@@ -140,12 +147,12 @@ pub(super) fn collect(
     collect_windows(max_lag_ms, stop, record, false)
 }
 
-pub(super) fn collect_startup(
+pub(super) fn collect_probe(
     max_lag_ms: u32,
     stop: &Stop,
     record: impl FnMut() -> anyhow::Result<Option<Vec<u8>>>,
-) -> anyhow::Result<Estimate> {
-    Ok(collect_windows(max_lag_ms, stop, record, true)?.estimate)
+) -> anyhow::Result<Measurement> {
+    collect_windows(max_lag_ms, stop, record, true)
 }
 
 /// `record` also checks the live encoder and the intended Sonos source before
@@ -155,7 +162,7 @@ fn collect_windows(
     max_lag_ms: u32,
     stop: &Stop,
     mut record: impl FnMut() -> anyhow::Result<Option<Vec<u8>>>,
-    audible_startup: bool,
+    audible_probe: bool,
 ) -> anyhow::Result<Measurement> {
     ensure!(
         (21..=14_000).contains(&max_lag_ms),
@@ -177,7 +184,7 @@ fn collect_windows(
         match estimate {
             Ok(estimate) => {
                 last_rejection = None;
-                if audible_startup && windows_read == 1 {
+                if audible_probe && windows_read == 1 {
                     let measured = probe_agreement(&reference, &microphone, max_lag, estimate);
                     check(stop)?;
                     if let Some(measured) = measured {

@@ -43,7 +43,7 @@ range. All three must agree within 40 ms and support the whole-recording
 estimate. If the excerpts disagree, calibration can still use the original
 three-capture method when the first full recording yielded a clear estimate.
 It emits at most three probes across both paths. The startup phase keeps its 180-second budget.
-[Measurement-only mode](ACTIVE_CALIBRATION.md) continues to require three full captures.
+[Measurement-only mode](ACTIVE_CALIBRATION.md) uses the same evidence when given an audible probe.
 Silence, ambiguous correlation or a failed capture cannot authorize a delay.
 The signal is digitally limited, not acoustically loudness-calibrated.
 
