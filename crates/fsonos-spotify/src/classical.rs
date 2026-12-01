@@ -893,6 +893,9 @@ pub struct ClassicalTrack {
     /// normalized name, or a song's Spotify artist URI when its ID is known
     /// (otherwise its normalized lead-artist name).
     pub composer_key: String,
+    /// Observed Spotify identity of this track's lead artist. A classical
+    /// composer's grouping key can differ from the credited artist.
+    pub lead_artist_id: Option<String>,
     pub known_composer: bool,
     /// Judged classical ([`CandidatePool::build`]): analysed into work and
     /// movement, with energy from its tempo marking. False for a song.
@@ -956,6 +959,7 @@ pub fn analyze(item: &LibraryItem) -> ClassicalTrack {
         work_key: format!("{composer_key}|{}", normalize(parts.work)),
         composer: name,
         composer_key,
+        lead_artist_id: item.artist_id.clone(),
         known_composer: known,
         classical: true,
         period: composer.map_or_else(|| period_from_genres(&item.genres), |c| c.period),
@@ -1010,6 +1014,7 @@ pub fn analyze_song(item: &LibraryItem) -> ClassicalTrack {
         work_key: format!("{artist_key}|{}", normalize(title)),
         composer: artist,
         composer_key: artist_key,
+        lead_artist_id: item.artist_id.clone(),
         known_composer: false,
         classical: false,
         period: Period::Unknown,

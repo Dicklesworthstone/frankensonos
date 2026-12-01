@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::SpotifyError;
 use crate::classical::{Period, normalize};
-use crate::steer::{DjConstraints, Moods, admits, artist_matches, credited, genre_matches};
+use crate::steer::{DjConstraints, Moods, admits, credits_any, genre_matches};
 use crate::works::Work;
 
 mod file;
@@ -80,8 +80,8 @@ pub struct Taste {
     pub moods: Vec<String>,
 }
 
-/// Specific things: artists by name, albums and tracks by Spotify URI
-/// (`spotify:album:…`, `spotify:track:…`) or by exact title.
+/// Specific artists, albums and tracks by Spotify URI. Artists also accept
+/// credited names, and albums and tracks accept titles.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Items {
@@ -250,7 +250,7 @@ impl Preferences {
         {
             if let Some(both) = pinned
                 .iter()
-                .find(|p| banned.iter().any(|b| normalize(b) == normalize(p)))
+                .find(|p| banned.iter().any(|b| same_entry(b, p)))
             {
                 return Err(format!("{kind} {both:?} is both pinned and banned"));
             }
@@ -327,7 +327,7 @@ impl Preferences {
             _ => {
                 let list = next.list_mut(key).ok_or_else(|| unknown_key(key))?;
                 let value = value.trim();
-                if !list.iter().any(|v| normalize(v) == normalize(value)) {
+                if !list.iter().any(|v| same_entry(v, value)) {
                     list.push(value.to_owned());
                 }
             }
@@ -350,7 +350,7 @@ impl Preferences {
             _ => {
                 let list = self.list_mut(key).ok_or_else(|| unknown_key(key))?;
                 match value {
-                    Some(value) => list.retain(|v| normalize(v) != normalize(value)),
+                    Some(value) => list.retain(|v| !same_entry(v, value)),
                     None => list.clear(),
                 }
             }
@@ -382,7 +382,7 @@ impl Taste {
         self.genres
             .iter()
             .any(|g| tags.iter().any(|t| genre_matches(g, t)))
-            || names_any(&self.artists, work)
+            || credits_any(work, &self.artists)
             || self
                 .eras
                 .iter()
@@ -403,29 +403,38 @@ impl Items {
             .first()
             .and_then(|m| m.track.album.as_deref())
             .map(normalize);
-        names_any(&self.artists, work)
+        credits_any(work, &self.artists)
             || self.albums.iter().any(|a| {
                 work.album_uri.as_deref() == Some(a.trim())
-                    || album.as_deref().is_some_and(|name| normalize(a) == name)
+                    || (!a.trim().starts_with("spotify:")
+                        && album.as_deref().is_some_and(|name| normalize(a) == name))
             })
             || self.tracks.iter().any(|t| {
-                let title = normalize(t);
+                let query = t.trim();
+                if work.movements.iter().any(|m| m.track.source_uri == query) {
+                    return true;
+                }
+                if query.starts_with("spotify:") {
+                    return false;
+                }
+                let title = normalize(query);
                 normalize(&work.title) == title
-                    || work.movements.iter().any(|m| {
-                        m.track.source_uri == t.trim() || normalize(&m.track.title) == title
-                    })
+                    || work
+                        .movements
+                        .iter()
+                        .any(|m| normalize(&m.track.title) == title)
             })
     }
 }
 
-fn names_any(artists: &[String], work: &Work) -> bool {
-    if artists.is_empty() {
-        return false;
+// Spotify IDs are opaque and case-sensitive. Only text entries are folded.
+fn same_entry(left: &str, right: &str) -> bool {
+    let (left, right) = (left.trim(), right.trim());
+    if left.starts_with("spotify:") || right.starts_with("spotify:") {
+        left == right
+    } else {
+        normalize(left) == normalize(right)
     }
-    let credits = credited(work);
-    artists
-        .iter()
-        .any(|q| credits.iter().any(|a| artist_matches(q, a)))
 }
 
 /// Whether a work fits a mood: its filters admit the work and, when it

@@ -407,3 +407,119 @@ fn cached_artist_ids_rebuild_distinct_songs_even_with_old_stored_work_keys() {
         assert_eq!(rebuilt.get(&track.track.source_uri).unwrap(), track);
     }
 }
+
+#[test]
+fn an_artist_uri_steers_one_namesake_and_overrides_only_its_ban() {
+    let mut tracks = namesakes();
+    tracks.push(song("renamed", "New music", "New credit", Some("first")));
+    tracks.push(song("legacy", "Old music", "Synthetic Namesake", None));
+    let mut prefs = Preferences::default();
+    let moods = Moods::builtin();
+    prefs
+        .add("ban.artists", "Synthetic Namesake", &moods)
+        .unwrap();
+    prefs
+        .add("favor.artists", "spotify:artist:first", &moods)
+        .unwrap();
+    let pool = works_of(&tracks).with_preferences(prefs, &moods);
+    assert!(pool.verdict(0).favored && pool.verdict(0).banned);
+    assert!(!pool.verdict(1).favored && pool.verdict(1).banned);
+    assert!(pool.verdict(2).favored && !pool.verdict(2).banned);
+    assert!(!pool.verdict(3).favored && pool.verdict(3).banned);
+
+    let mut select = Steer {
+        mood: None,
+        constraints: DjConstraints {
+            include_artists: vec!["spotify:artist:first".into()],
+            strict: true,
+            ..DjConstraints::default()
+        },
+    };
+    let picked: HashSet<_> = (0..64)
+        .map(|seed| {
+            let ctx = PickContext {
+                steer: Some(&select),
+                ..PickContext::default()
+            };
+            chosen(&pool, &ctx, seed).movements[0]
+                .track
+                .source_uri
+                .as_str()
+        })
+        .collect();
+    assert_eq!(
+        picked,
+        HashSet::from(["spotify:track:first", "spotify:track:renamed"])
+    );
+    select.constraints.exclude_artists = select.constraints.include_artists.clone();
+    let ctx = PickContext {
+        steer: Some(&select),
+        ..PickContext::default()
+    };
+    assert!(pick_next(&pool, &ctx, &DjConfig::default(), &mut Rng::new(7)).is_none());
+}
+
+#[test]
+fn exact_artist_selectors_follow_classical_credits_across_movements() {
+    let mut movements = [
+        song(
+            "first",
+            "Piano Sonata No. 1: I. Allegro",
+            "Ludwig van Beethoven",
+            Some("First"),
+        ),
+        song(
+            "second",
+            "Piano Sonata No. 1: II. Adagio",
+            "Ludwig van Beethoven",
+            Some("Second"),
+        ),
+    ];
+    for (index, item) in movements.iter_mut().enumerate() {
+        item.album_uri = Some("spotify:album:one".into());
+        item.track_number = Some(u32::try_from(index + 1).unwrap());
+    }
+    let pool = works_of(&movements);
+    assert_eq!(pool.len(), 1);
+    let work = &pool.works()[0];
+    assert_eq!(work.composer_key(), "ludwig van beethoven");
+    assert_eq!(work.movements.len(), 2);
+    for id in ["First", "Second", "second", "absent"] {
+        let mut prefs = Preferences::default();
+        prefs
+            .add(
+                "avoid.artists",
+                &format!("spotify:artist:{id}"),
+                &Moods::builtin(),
+            )
+            .unwrap();
+        assert_eq!(
+            prefs.verdict(work, "", &Moods::builtin()).avoided,
+            matches!(id, "First" | "Second")
+        );
+    }
+}
+
+#[test]
+fn exact_spotify_preferences_preserve_case_on_save_conflict_and_remove() {
+    let moods = Moods::builtin();
+    for (field, kind) in [
+        ("artists", "artist"),
+        ("albums", "album"),
+        ("tracks", "track"),
+    ] {
+        let pin = format!("pin.{field}");
+        let ban = format!("ban.{field}");
+        let upper = format!("spotify:{kind}:AbC");
+        let lower = format!("spotify:{kind}:abc");
+        let mut prefs = Preferences::default();
+        prefs.add(&pin, &upper, &moods).unwrap();
+        prefs.add(&pin, &lower, &moods).unwrap();
+        assert!(prefs.remove(&pin, Some(&lower)).unwrap());
+        assert!(!prefs.remove(&pin, Some(&lower)).unwrap());
+        prefs.add(&ban, &lower, &moods).unwrap();
+        assert!(prefs.add(&ban, &upper, &moods).is_err());
+        let accepted = Preferences::parse(&prefs.to_toml().unwrap(), "prefs", &moods).unwrap();
+        assert_eq!(accepted, prefs);
+    }
+}

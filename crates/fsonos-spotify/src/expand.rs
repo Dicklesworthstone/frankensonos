@@ -495,6 +495,8 @@ fn filled_in(template: &ClassicalTrack, t: &AlbumTrack) -> Option<ClassicalTrack
         },
         composer: template.composer.clone(),
         composer_key: template.composer_key.clone(),
+        // The album-track cache identifies the movement, but not its artist.
+        lead_artist_id: None,
         known_composer: template.known_composer,
         classical: template.classical,
         period: template.period,

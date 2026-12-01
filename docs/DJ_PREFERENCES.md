@@ -27,9 +27,21 @@ the renamed artist. Tracks without an artist ID retain name-based behavior.
 Saved DJ feeds continue to attribute listening to their exact ordered track
 identities and write new feedback using the current artist identity.
 
-Artist preferences and steering still accept the names you type. A name that
-matches multiple artists deliberately applies to all of them; use a specific
-track or album URI in a pin or ban when that distinction matters.
+To choose one namesake, copy its artist URI from `fsonos spotify-search
+"artist name" --kind artist` and use it in an artist preference or direction.
+For example, replace the placeholder in these commands with the returned URI:
+
+```sh
+fsonos dj prefs set favor.artists 'spotify:artist:<artist-id>'
+fsonos dj steer Kitchen --artist 'spotify:artist:<artist-id>' --strict
+```
+
+The same URI works with avoid, pin, ban, and artist exclusions. The DJ matches
+the case-sensitive ID of the lead artist observed on a library track. A
+classical work qualifies if any held movement credits that lead artist.
+Featured artists whose IDs were not cached can still be matched by name.
+A name still applies to every matching credit, including namesakes. Strict
+steering keeps the artist filter in effect even when the library has no match.
 
 ## Choose what happens when every candidate is avoided
 

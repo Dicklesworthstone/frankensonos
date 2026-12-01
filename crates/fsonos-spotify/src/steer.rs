@@ -39,8 +39,8 @@ pub struct DjConstraints {
     pub include_composers: Vec<String>,
     /// Never these composers.
     pub exclude_composers: Vec<String>,
-    /// Only works crediting one of these artists ("Miles Davis", "Beatles",
-    /// "Yo-Yo Ma"), in any genre; see [`artist_matches`].
+    /// Only works matching a credited name ("Miles Davis", "Beatles", …)
+    /// or an exact Spotify URI for an observed lead artist.
     pub include_artists: Vec<String>,
     /// Never works crediting one of these artists.
     pub exclude_artists: Vec<String>,
@@ -369,16 +369,10 @@ pub fn admits(
         }
     }
     if on(Relaxation::Artists) {
-        let credits = credited(work);
-        let credits_any = |queries: &[String]| {
-            queries
-                .iter()
-                .any(|q| credits.iter().any(|a| artist_matches(q, a)))
-        };
-        if !c.include_artists.is_empty() && !credits_any(&c.include_artists) {
+        if !c.include_artists.is_empty() && !credits_any(work, &c.include_artists) {
             return false;
         }
-        if credits_any(&c.exclude_artists) {
+        if credits_any(work, &c.exclude_artists) {
             return false;
         }
     }
@@ -459,19 +453,36 @@ fn in_period(work: &Work, haystack: &str, c: &DjConstraints) -> bool {
 #[must_use]
 pub fn names(work: &Work, constraints: &DjConstraints) -> bool {
     let c = constraints;
-    let credits = || credited(work);
     c.include_composers
         .iter()
         .any(|q| composer_matches(q, &work.composer))
-        || (!c.include_artists.is_empty()
-            && credits()
-                .iter()
-                .any(|a| c.include_artists.iter().any(|q| artist_matches(q, a))))
+        || credits_any(work, &c.include_artists)
         || (!c.include_genres.is_empty()
             && work
                 .genres()
                 .iter()
                 .any(|t| c.include_genres.iter().any(|q| genre_matches(q, t))))
+}
+
+/// A URI matches only observed lead-artist IDs. Name queries match all
+/// credits, including featured artists, composers and classical performers.
+pub(crate) fn credits_any(work: &Work, queries: &[String]) -> bool {
+    let mut names = None;
+    queries.iter().any(|query| {
+        let query = query.trim();
+        if query.starts_with("spotify:") {
+            return query.strip_prefix("spotify:artist:").is_some_and(|id| {
+                !id.is_empty()
+                    && work.movements.iter().any(|movement| {
+                        movement.lead_artist_id.as_deref().map(str::trim) == Some(id)
+                    })
+            });
+        }
+        names
+            .get_or_insert_with(|| credited(work))
+            .iter()
+            .any(|artist| artist_matches(query, artist))
+    })
 }
 
 /// Whether an artist query names `artist` (a credited name): a whole phrase
