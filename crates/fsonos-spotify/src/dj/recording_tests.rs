@@ -687,3 +687,40 @@ fn local_repeats_cannot_starve_older_music_heard_in_another_room() {
     // The other room's current selection still waits when timestamps tie.
     assert_ne!(picks[2].work.work_key, pool.works()[3].work_key);
 }
+
+#[test]
+fn a_shared_stream_cools_every_work_that_would_replay_it() {
+    let mut works = shelf().works().to_vec();
+    let shared = works[0].movements[1].track.source_uri.clone();
+    works[2].movements[0].track.source_uri.clone_from(&shared);
+    let pool = WorkPool::from_works(works);
+    let heard = [PlayRecord::at(shared, 100)];
+    let config = without_artist_spacing();
+    let local = Recency::scan(&pool, &heard, &config);
+    let elsewhere = Recency::default().heard_elsewhere(&pool, &heard);
+
+    // Work 1 includes a second recording; work 2 has a different title but
+    // contains the same stream. Work 3 has no association with the listen.
+    for work in &pool.works()[..3] {
+        let key = work.work_key.as_str();
+        assert_eq!(local.work_ago.get(key), Some(&0));
+        assert_eq!(local.work_at.get(key), Some(&100));
+        assert_eq!(elsewhere.elsewhere_at.get(key), Some(&100));
+    }
+    let fresh = &pool.works()[3];
+    for ctx in [
+        PickContext {
+            history: &heard,
+            now: Some(101),
+            ..PickContext::default()
+        },
+        PickContext {
+            elsewhere: &heard,
+            now: Some(101),
+            ..PickContext::default()
+        },
+    ] {
+        let pick = pick_next(&pool, &ctx, &config, &mut Rng::new(0)).unwrap();
+        assert_eq!(pick.work.work_key, fresh.work_key);
+    }
+}

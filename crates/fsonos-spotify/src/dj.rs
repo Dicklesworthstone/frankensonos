@@ -363,6 +363,9 @@ pub struct WorkPool {
     works: Vec<Work>,
     /// Track URI → (work, movement).
     by_track: HashMap<String, (usize, usize)>,
+    /// Earlier recordings containing the same stream. The primary index above
+    /// retains the last location for movement order and metadata lookups.
+    other_recordings: HashMap<String, Vec<usize>>,
     /// Per work, the normalized text steering keywords match against.
     haystacks: Vec<String>,
     /// Whether the works span more than one genre (else genre balance is
@@ -391,10 +394,19 @@ impl WorkPool {
             .map(|movement| movement.track.source_uri.clone())
             .collect();
         let mut by_track = HashMap::new();
+        let mut other_recordings: HashMap<String, Vec<usize>> = HashMap::new();
         for (w, work) in works.iter_mut().enumerate() {
             for (m, movement) in work.movements.iter_mut().enumerate() {
                 movement.explicit |= explicit.contains(&movement.track.source_uri);
-                by_track.insert(movement.track.source_uri.clone(), (w, m));
+                let uri = &movement.track.source_uri;
+                if let Some((previous, _)) = by_track.insert(uri.clone(), (w, m))
+                    && previous != w
+                {
+                    other_recordings
+                        .entry(uri.clone())
+                        .or_default()
+                        .push(previous);
+                }
             }
         }
         let haystacks = works.iter().map(haystack).collect();
@@ -413,6 +425,7 @@ impl WorkPool {
         Self {
             works,
             by_track,
+            other_recordings,
             haystacks,
             mixed_genres,
             preferences: Preferences::default(),
@@ -554,6 +567,18 @@ impl WorkPool {
         self.by_track
             .get(source_uri)
             .map(|&(work, movement)| self.works[work].movements[movement].explicit)
+    }
+
+    /// An observed stream cools every work that contains it. It may appear in
+    /// several album expansions, including recordings with different work keys.
+    fn recordings_with(&self, uri: &str) -> impl Iterator<Item = &Work> {
+        self.work_of(uri).into_iter().chain(
+            self.other_recordings
+                .get(uri)
+                .into_iter()
+                .flatten()
+                .map(|&index| &self.works[index]),
+        )
     }
 
     /// The work a track belongs to.
@@ -771,7 +796,12 @@ impl<'p> Recency<'p> {
             };
             let entry = &pool.works[w];
             let composer = entry.composer_key();
-            seen.work_ago.entry(&entry.work_key).or_insert(ago);
+            for recording in pool.recordings_with(&play.source_uri) {
+                seen.work_ago.entry(&recording.work_key).or_insert(ago);
+                if let Some(at) = play.played_at {
+                    seen.work_at.entry(&recording.work_key).or_insert(at);
+                }
+            }
             seen.composer_ago.entry(composer).or_insert(ago);
             if !entry.album_key.is_empty() {
                 seen.album_ago
@@ -779,7 +809,6 @@ impl<'p> Recency<'p> {
                     .or_insert(ago);
             }
             if let Some(at) = play.played_at {
-                seen.work_at.entry(&entry.work_key).or_insert(at);
                 seen.composer_at.entry(composer).or_insert(at);
             }
             if !new_play {
@@ -816,11 +845,13 @@ impl<'p> Recency<'p> {
     /// Add when each pool work was last heard in another room.
     fn heard_elsewhere(mut self, pool: &'p WorkPool, elsewhere: &[PlayRecord]) -> Self {
         for play in elsewhere {
-            let work = pool.by_track.get(play.source_uri.as_str());
-            if let (Some(&(w, _)), Some(at)) = (work, play.played_at) {
+            let Some(at) = play.played_at else {
+                continue;
+            };
+            for work in pool.recordings_with(&play.source_uri) {
                 let latest = self
                     .elsewhere_at
-                    .entry(&pool.works[w].work_key)
+                    .entry(&work.work_key)
                     .or_insert(at);
                 *latest = (*latest).max(at);
             }
