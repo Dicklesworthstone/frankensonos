@@ -2,6 +2,7 @@
 //! surface. Every write compares the observed revision; remote failures never
 //! fall back to the local aliases file.
 
+use fsonos_api::surface::players::targets::ResolvedRoomsDto;
 use fsonos_api::surface::room_config::{
     RoomConfigurationChange, RoomConfigurationDto, RoomConfigureRequest, RoomConfiguredDto,
 };
@@ -60,6 +61,35 @@ impl Target {
             Self::Local(surface) => surface.configure_rooms(&Client::Cli, request),
         }
     }
+}
+
+/// Read the same physical audience that a transport command can review.
+pub fn resolve(global: &GlobalArgs, target: &str) -> anyhow::Result<()> {
+    let view: ResolvedRoomsDto = match Daemon::find(global, global.daemon)? {
+        Some(daemon) => {
+            daemon.get(&format!("/rooms/resolve?target={}", crate::remote::pct(target)))?
+        }
+        None => crate::Direct::survey(global)?.resolve_rooms(target)?,
+    };
+    crate::emit(global.json, &view, |view| {
+        let mut out = format!("{} ({})\nSelected rooms\n", view.target, view.matched);
+        for room in &view.rooms {
+            let _ = writeln!(out, "  {} [{}]  {}", room.room, room.household, room.player);
+        }
+        out.push_str("Affected groups\n");
+        for group in &view.groups {
+            let _ = writeln!(
+                out,
+                "  {} [{}]  coordinator {}",
+                group.coordinator_room, group.household, group.coordinator
+            );
+            for member in &group.members {
+                let _ = writeln!(out, "    {}  {}", member.room, member.player);
+            }
+        }
+        let _ = writeln!(out, "Revision: {}", view.revision);
+        out
+    })
 }
 
 /// Read the selected house's complete aliases/defaults and current revision.

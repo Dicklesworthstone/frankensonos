@@ -78,6 +78,70 @@ fn assert_failed(receipt: &ApiError) {
     assert!(receipt.hint.contains("do not replay the batch"));
 }
 
+fn review_transport(s: &mut Scenario, mode: &str) -> String {
+    let review = s.cli(
+        "review-audience",
+        &[mode, "--json", "rooms", "resolve", "selected"],
+    );
+    assert!(review.ok(), "{review:?}");
+    let view: fsonos_api::surface::players::targets::ResolvedRoomsDto =
+        serde_json::from_str(&review.stdout).unwrap();
+    assert_eq!(view.target, "selected");
+    assert_eq!(view.rooms.len(), 2);
+    assert_eq!(view.groups.len(), 2);
+    let display = s.cli("show-audience", &[mode, "rooms", "resolve", "selected"]);
+    assert!(display.ok(), "{display:?}");
+    assert!(display.stdout.contains(&view.revision));
+    for group in &view.groups {
+        assert!(display.stdout.contains(&group.coordinator));
+        for member in &group.members {
+            assert!(display.stdout.contains(&member.player));
+        }
+    }
+
+    // A genuine token for the two-room alias cannot authorize a different
+    // target, even when that target names one of the reviewed rooms.
+    let start = s.sim_handle().unwrap().soap_log().len();
+    for command in ["pause", "resume", "next", "previous"] {
+        let result = s.cli(
+            &format!("wrong-{command}-review"),
+            &[
+                mode,
+                command,
+                "Kitchen",
+                "--expected-revision",
+                &view.revision,
+            ],
+        );
+        assert!(
+            !result.ok() && result.stderr.contains("NOT_COORDINATOR"),
+            "{result:?}"
+        );
+    }
+    let fade = s.cli(
+        "wrong-fade-review",
+        &[
+            mode,
+            "pause",
+            "Kitchen",
+            "--fade",
+            "1s",
+            "--expected-revision",
+            &view.revision,
+        ],
+    );
+    assert!(
+        !fade.ok() && fade.stderr.contains("NOT_COORDINATOR"),
+        "{fade:?}"
+    );
+    let calls = s.sim_handle().unwrap().soap_log();
+    assert!(calls[start..].iter().all(|call| !matches!(
+        call.action.as_str(),
+        "Pause" | "Stop" | "Play" | "Next" | "Previous" | "SetVolume"
+    )));
+    view.revision
+}
+
 fn partial_commands(via_daemon: bool) {
     let mut s = Scenario::start(if via_daemon {
         "control-batches-daemon"
@@ -134,6 +198,7 @@ fn partial_commands(via_daemon: bool) {
         daemon
     });
     let mode = if via_daemon { "--daemon" } else { "--direct" };
+    let revision = review_transport(&mut s, mode);
     let start = s.sim_handle().unwrap().soap_log().len();
     let paused = s.cli("partial-pause", &[mode, "--json", "pause", "selected"]);
     let receipt: OutcomeDto =
@@ -247,7 +312,17 @@ fn partial_commands(via_daemon: bool) {
         );
         s.sim_handle().unwrap().clear_faults(room).unwrap();
     }
-    let complete = s.cli("complete-pause", &[mode, "--json", "pause", "selected"]);
+    let complete = s.cli(
+        "complete-pause",
+        &[
+            mode,
+            "--json",
+            "pause",
+            "selected",
+            "--expected-revision",
+            &revision,
+        ],
+    );
     let receipt: OutcomeDto = serde_json::from_str(&complete.stdout).unwrap();
     s.check(
         "complete-pause",

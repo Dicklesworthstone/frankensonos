@@ -91,7 +91,7 @@ use fsonos_api::surface::schedules::{FadePauseRequest, FadeVolumeRequest};
 use fsonos_api::{
     ErrorCode, Failure, GroupRequest, HitDto, MoveRequest, MuteRequest, OutcomeDto, PartyRequest,
     PlayFavoriteRequest, PlayLineInRequest, PlayRequest, SearchPlayRequest, SearchRequest,
-    VolumeRequest, ZoneRequest,
+    TransportRequest, VolumeRequest, ZoneRequest,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -364,18 +364,19 @@ enum Command {
     },
     /// Pause a room's group.
     Pause {
-        zone: String,
+        #[command(flatten)]
+        target: TransportTarget,
         /// Fade the group out over this long first, then pause and put its
         /// volumes back (`10`, `10s` or `1m`; at most 60 s).
         #[arg(long, value_parser = parse_fade)]
         fade: Option<u32>,
     },
     /// Resume a room's group.
-    Resume { zone: String },
+    Resume(TransportTarget),
     /// Skip to the next track in a room's group.
-    Next { zone: String },
+    Next(TransportTarget),
     /// Go back a track in a room's group.
-    Previous { zone: String },
+    Previous(TransportTarget),
     /// Move within the track a room's group is on.
     Seek {
         zone: String,
@@ -502,8 +503,18 @@ enum Command {
     },
 }
 
+#[derive(clap::Args)]
+struct TransportTarget {
+    zone: String,
+    /// Require the exact audience revision returned by `rooms resolve <target>`.
+    #[arg(long, value_name = "REVISION")]
+    expected_revision: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum RoomsCommand {
+    /// Show the selected rooms, every affected group and their review revision.
+    Resolve { target: String },
     /// The complete saved aliases/defaults and their current editing revision.
     Configuration,
     /// The owner's names for rooms, stored on the selected daemon or locally.
@@ -834,6 +845,7 @@ fn rooms(global: &config::GlobalArgs, alias: Option<RoomsCommand>) -> anyhow::Re
             let rooms = Direct::survey(global)?.rooms()?;
             emit(global.json, &rooms, |r| direct::rooms_text(r))
         }
+        Some(RoomsCommand::Resolve { target }) => rooms_cmd::resolve(global, &target),
         Some(RoomsCommand::Configuration) => rooms_cmd::configuration(global),
         Some(RoomsCommand::Alias { action }) => rooms_cmd::alias(global, &action),
         Some(RoomsCommand::Default {
@@ -851,11 +863,33 @@ fn rooms(global: &config::GlobalArgs, alias: Option<RoomsCommand>) -> anyhow::Re
     }
 }
 
+/// The same transport target and revision go to either selected authority.
+fn transport_request(
+    command: &Command,
+) -> Option<(&'static str, TransportRequest, TransportAction)> {
+    let (path, target, action) = match command {
+        Command::Pause { target, fade: None } => ("/pause", target, TransportAction::Pause),
+        Command::Resume(target) => ("/resume", target, TransportAction::Resume),
+        Command::Next(target) => ("/next", target, TransportAction::Next),
+        Command::Previous(target) => ("/previous", target, TransportAction::Previous),
+        _ => return None,
+    };
+    let request = TransportRequest {
+        zone: target.zone.clone(),
+        expected_revision: target.expected_revision.clone(),
+    };
+    Some((path, request, action))
+}
+
 /// A control command, carried out directly under the house policy.
 fn run_control(global: &config::GlobalArgs, control: &Command) -> anyhow::Result<()> {
     let direct = Direct::survey(global)?;
     if let Some(req) = queue_request(control) {
         return emit_queue_outcome(global.json, &direct.queue_request(&req)?);
+    }
+    if let Some((_, request, action)) = transport_request(control) {
+        let outcome = direct.control_transport(&request, action)?;
+        return emit_control_outcome(global.json, &outcome);
     }
     let tool = tool_name(control);
     let outcome = match control {
@@ -866,12 +900,12 @@ fn run_control(global: &config::GlobalArgs, control: &Command) -> anyhow::Result
             fade: Some(secs),
         } => direct.fade_volume(&fade_volume_request(zone, level, *group, *secs)?)?,
         Command::Pause {
-            zone,
+            target,
             fade: Some(secs),
         } => direct.fade_out(&FadePauseRequest {
-            zone: zone.clone(),
+            zone: target.zone.clone(),
             fade_secs: *secs,
-            expected_revision: None,
+            expected_revision: target.expected_revision.clone(),
         })?,
         _ if takes_set(control) => {
             direct.run_set(tool, |households| plan_set_for(control, households))?
@@ -1131,9 +1165,9 @@ fn plan_for<'a>(
     match command {
         Command::Play { .. }
         | Command::Pause { .. }
-        | Command::Resume { .. }
-        | Command::Next { .. }
-        | Command::Previous { .. }
+        | Command::Resume(_)
+        | Command::Next(_)
+        | Command::Previous(_)
         | Command::Volume { .. }
         | Command::Mute { .. }
         | Command::Ungroup { .. } => unreachable!("a set-accepting command: see plan_set_for"),
@@ -1225,16 +1259,11 @@ fn plan_for<'a>(
     }
 }
 
-/// Does `command` accept a set of rooms (`all`, `everywhere`, a multi-room
-/// alias)? Those plan with [`plan_set_for`], the rest with [`plan_for`].
+/// Whether this command still needs the general room-set planner after specialized controls.
 fn takes_set(command: &Command) -> bool {
     matches!(
         command,
         Command::Play { .. }
-            | Command::Pause { .. }
-            | Command::Resume { .. }
-            | Command::Next { .. }
-            | Command::Previous { .. }
             | Command::Volume { .. }
             | Command::Mute { .. }
             | Command::Ungroup { .. }
@@ -1243,7 +1272,7 @@ fn takes_set(command: &Command) -> bool {
 }
 
 /// The commands a set-accepting subcommand stands for, planned against
-/// `households`: one per room (volume, mute) or group (playback, transport)
+/// `households`: one per room (volume, mute) or group (playback)
 /// its zone names. Existing groups remain independent.
 fn plan_set_for<'a>(
     command: &Command,
@@ -1271,18 +1300,6 @@ fn plan_set_for<'a>(
                 },
             )
         }
-        Command::Pause { zone: z, .. } => {
-            plan::plan_transport_set(households, &zone(z), TransportAction::Pause)
-        }
-        Command::Resume { zone: z } => {
-            plan::plan_transport_set(households, &zone(z), TransportAction::Resume)
-        }
-        Command::Next { zone: z } => {
-            plan::plan_transport_set(households, &zone(z), TransportAction::Next)
-        }
-        Command::Previous { zone: z } => {
-            plan::plan_transport_set(households, &zone(z), TransportAction::Previous)
-        }
         Command::Volume {
             zone, level, group, ..
         } => plan::plan_volume_set(households, &volume_request(zone, level, *group)?),
@@ -1305,9 +1322,9 @@ fn tool_name(command: &Command) -> &'static str {
     match command {
         Command::Play { .. } => "play",
         Command::Pause { .. } => "pause",
-        Command::Resume { .. } => "resume",
-        Command::Next { .. } => "next",
-        Command::Previous { .. } => "previous",
+        Command::Resume(_) => "resume",
+        Command::Next(_) => "next",
+        Command::Previous(_) => "previous",
         Command::Seek { .. } => "seek",
         Command::Volume { .. } => "set_volume",
         Command::Mute { .. } => "mute",
@@ -1582,6 +1599,15 @@ mod tests {
             .command
     }
 
+    fn plan_plain_transport(
+        args: &[&str],
+        houses: &[HouseholdState],
+    ) -> Result<Vec<Planned>, Failure> {
+        let (_, request, action) = transport_request(&parse(args)).unwrap();
+        assert!(request.expected_revision.is_none());
+        plan::plan_transport_set(houses, &ZoneRequest { zone: request.zone }, action)
+    }
+
     #[test]
     fn history_pages_are_opt_in_and_preserve_full_width_cursors() {
         assert!(matches!(
@@ -1836,7 +1862,7 @@ mod tests {
         let plan = |args: &[&str]| plan_for(&parse(args), &houses).unwrap();
         let plan_set = |args: &[&str]| plan_set_for(&parse(args), &houses).unwrap();
         assert_eq!(
-            plan_set(&["pause", "kitchen"]),
+            plan_plain_transport(&["pause", "kitchen"], &houses).unwrap(),
             [Planned::Transport {
                 member: PlayerId("RINCON_KIT".into()),
                 coordinator: PlayerId("RINCON_DEN".into()),
@@ -2159,7 +2185,7 @@ mod tests {
 
     #[test]
     fn unknown_rooms_fail_with_suggestions() {
-        let err = plan_set_for(&parse(&["pause", "Kitchn"]), &house()).unwrap_err();
+        let err = plan_plain_transport(&["pause", "Kitchn"], &house()).unwrap_err();
         assert_eq!(
             (err.code, err.exit_code()),
             (fsonos_api::ErrorCode::UnknownRoom, 3)
@@ -2173,7 +2199,7 @@ mod tests {
         let plan_set = |args: &[&str]| plan_set_for(&parse(args), &houses).unwrap();
         // Den and Kitchen play in one group: pausing everywhere pauses it once.
         assert_eq!(
-            plan_set(&["pause", "everywhere"]),
+            plan_plain_transport(&["pause", "everywhere"], &houses).unwrap(),
             [Planned::Transport {
                 member: PlayerId("RINCON_DEN".into()),
                 coordinator: PlayerId("RINCON_DEN".into()),

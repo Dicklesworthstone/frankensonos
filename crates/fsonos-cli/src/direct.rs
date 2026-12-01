@@ -2,8 +2,10 @@
 //! acts through the same [`Surface`] the daemon's HTTP API and MCP server
 //! use, as the house policy's `cli` client.
 
+use fsonos_api::plan::TransportAction;
 use fsonos_api::surface::dj_rehearse::{DjRehearsalDto, DjRehearseRequest};
 use fsonos_api::surface::eq::{EqDto, EqRequest, EqSetDto};
+use fsonos_api::surface::players::targets::ResolvedRoomsDto;
 use fsonos_api::surface::players::{PlayerDto, player_views};
 use fsonos_api::surface::queue::{QueueAddOutcome, QueueDto, QueueRequest};
 use fsonos_api::surface::schedules::{FadePauseRequest, FadeVolumeRequest};
@@ -11,7 +13,7 @@ use fsonos_api::surface::sonos_playlists::{PlaySonosPlaylistRequest, SonosPlayli
 use fsonos_api::{
     ActionDto, ActionsQuery, Command, DjMoodsDto, DjStatusDto, ErrorCode, Failure, FavoriteDto,
     HitDto, LineInSourcesDto, OutcomeDto, PlayDto, PlayFavoriteRequest, PlayLineInRequest, RoomDto,
-    SearchPlayRequest, SearchRequest, Surface, UndoDto, ZoneDto, ZoneStateDto,
+    SearchPlayRequest, SearchRequest, Surface, TransportRequest, UndoDto, ZoneDto, ZoneStateDto,
 };
 use fsonos_core::HouseholdState;
 use fsonos_core::clock::{Clock, SystemClock};
@@ -320,6 +322,20 @@ impl Direct {
             self.households()?;
         }
         self.surface.search_library(&Client::Cli, req)
+    }
+
+    pub fn resolve_rooms(&self, target: &str) -> Result<ResolvedRoomsDto, Failure> {
+        self.households()?;
+        self.surface.resolve_rooms(&Client::Cli, target)
+    }
+
+    pub fn control_transport(
+        &self,
+        request: &TransportRequest,
+        action: TransportAction,
+    ) -> Result<OutcomeDto, Failure> {
+        self.households()?;
+        self.surface.control_transport(&Client::Cli, request, action)
     }
 
     /// Every room with its household, zone and aliases.

@@ -706,9 +706,9 @@ fn routable(command: &Command) -> bool {
             | Command::Undo { .. }
             | Command::Play { .. }
             | Command::Pause { .. }
-            | Command::Resume { .. }
-            | Command::Next { .. }
-            | Command::Previous { .. }
+            | Command::Resume(_)
+            | Command::Next(_)
+            | Command::Previous(_)
             | Command::Seek { .. }
             | Command::Volume { .. }
             | Command::Mute { .. }
@@ -1010,14 +1010,14 @@ fn remember_rooms(global: &GlobalArgs, rooms: impl IntoIterator<Item = String>) 
 fn fade_request(command: &Command) -> Result<Option<(&'static str, serde_json::Value)>, Failure> {
     let (path, body) = match command {
         Command::Pause {
-            zone,
+            target,
             fade: Some(secs),
         } => (
             "/pause/fade",
             serde_json::to_value(FadePauseRequest {
-                zone: zone.clone(),
+                zone: target.zone.clone(),
                 fade_secs: *secs,
-                expected_revision: None,
+                expected_revision: target.expected_revision.clone(),
             }),
         ),
         Command::Volume {
@@ -1047,6 +1047,9 @@ fn control_request(
     let zone = |zone: &String| value(serde_json::to_value(ZoneRequest { zone: zone.clone() }));
     if let Some(fade) = fade_request(command)? {
         return Ok(fade);
+    }
+    if let Some((path, request, _)) = crate::transport_request(command) {
+        return Ok((path, value(serde_json::to_value(request))?));
     }
     Ok(match command {
         Command::Play {
@@ -1080,10 +1083,6 @@ fn control_request(
                 }))?,
             )
         }
-        Command::Pause { zone: z, .. } => ("/pause", zone(z)?),
-        Command::Resume { zone: z } => ("/resume", zone(z)?),
-        Command::Next { zone: z } => ("/next", zone(z)?),
-        Command::Previous { zone: z } => ("/previous", zone(z)?),
         Command::Seek { zone, position } => (
             "/seek",
             value(serde_json::to_value(crate::seek_request(zone, position)?))?,
