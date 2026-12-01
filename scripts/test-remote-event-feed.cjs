@@ -343,3 +343,137 @@ test('real redirect never moves the event request to another path', { timeout: 8
   t.after(() => feed.close()); feed.addEventListener('error', refused.resolve);
   await refused.promise; feed.close(); assert.deepEqual(paths, ['/events']);
 });
+
+function pollBody() {
+  const reply = body();
+  reply.response.headers = { get: key => key === 'content-type' ? 'application/json; charset=utf-8' : null };
+  reply.json = value => { reply.send(JSON.stringify(value)); reply.end(); };
+  return reply;
+}
+
+async function untilRequest(h, condition) {
+  for (let i = 0; i < 160; i++) {
+    await settle();
+    if (condition()) return;
+    await h.time.tick(1000);
+  }
+  assert.fail('The expected journal request did not arrive');
+}
+
+test('buffered handshakes fall back to one journal subscription with a fresh baseline and exact deltas', async t => {
+  const first = deferred(), second = deferred(), polls = [];
+  const h = harness((url, init, n) => {
+    if (url === '/events') return n === 1 ? first.promise : second.promise;
+    const poll = pollBody(); polls.push(poll); return poll.response;
+  });
+  t.after(() => h.feed.close());
+  await untilRequest(h, () => polls.length > 0);
+  assert.deepEqual(h.requests.map(r => r.url), ['/events', '/events', '/events?wait=0']);
+  assert.equal(h.events.filter(e => e.type === 'open').length, 0);
+  const obsolete = body(); first.resolve(obsolete.response); await settle();
+  assert.equal(obsolete.cancelled, 1);
+  polls[0].json({ events: [], last_id: 21 });
+  await untilRequest(h, () => polls.length === 2);
+  assert.equal(h.feed.readyState, 1);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=21');
+  const batch = { events: [
+    { id: 22, event: 'zone.state', data: { room: 'Étude', queue_changed: true } },
+    { id: 23, event: 'dj.status', data: { zone: 'Étude' } },
+  ], last_id: 23 };
+  const encoded = new TextEncoder().encode(JSON.stringify(batch));
+  const split = encoded.indexOf(0xc3) + 1;
+  polls[1].bytes(encoded.slice(0, split)); await settle();
+  assert.equal(h.events.filter(e => e.type === 'zone.state').length, 0);
+  polls[1].bytes(encoded.slice(split)); polls[1].end();
+  await untilRequest(h, () => polls.length === 3);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=23');
+  assert.deepEqual(h.events.filter(e => ['zone.state', 'dj.status'].includes(e.type))
+    .map(e => [e.type, e.lastEventId, JSON.parse(e.data)]), batch.events.map(e => [e.event, String(e.id), e.data]));
+  assert.equal(h.events.filter(e => e.type === 'open').length, 1);
+  for (const { init } of h.requests.slice(2)) {
+    assert.equal(init.method, 'GET'); assert.equal(init.body, undefined);
+    assert.equal(init.credentials, 'same-origin'); assert.equal(init.redirect, 'error'); assert.equal(init.cache, 'no-store');
+  }
+  h.feed.close();
+  polls[2].json({ events: [{ id: 24, event: 'zone.state', data: { room: 'Obsolete' } }], last_id: 24 });
+  await h.time.tick(90000);
+  assert.equal(h.requests.length, 5); assert.equal(h.time.pending, 0);
+  assert.equal(h.events.filter(e => e.type === 'zone.state').length, 1);
+});
+
+test('a completed SSE frame clears earlier stall evidence and its cursor resumes in polling', async t => {
+  const streams = [], polls = [];
+  const h = harness(url => {
+    const sink = url === '/events' ? streams : polls;
+    const reply = url === '/events' ? body() : pollBody();
+    sink.push(reply); return reply.response;
+  });
+  t.after(() => h.feed.close());
+  await untilRequest(h, () => streams.length === 2);
+  streams[1].send('id: 9007199254740993\nevent: zone.state\ndata: {}\n\n'); await settle();
+  // Even a long, later stall on this once-healthy stream cannot immediately select polling.
+  await untilRequest(h, () => h.requests.length >= 3);
+  assert.equal(h.requests[2].url, '/events');
+  await untilRequest(h, () => polls.length > 0);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=9007199254740993');
+  polls[0].json({ reset: 1, events: [], last_id: 0 });
+  await untilRequest(h, () => polls.length === 2);
+  const resets = h.events.filter(e => e.type === 'events.reset');
+  assert.equal(resets.length, 1);
+  assert.equal(Number(JSON.parse(resets[0].data).oldest), 1);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=0');
+});
+
+test('an incomplete JSON event batch never dispatches its valid prefix or opens the journal', async t => {
+  const first = pollBody(), second = pollBody(); let polls = 0;
+  const h = harness(url => url === '/events' ? new Promise(() => {}) : (++polls === 1 ? first : second).response);
+  t.after(() => h.feed.close());
+  await untilRequest(h, () => polls === 1);
+  first.json({ events: [
+    { id: 1, event: 'zone.state', data: { room: 'First' } },
+    { id: -2, event: 'zone.state', data: { room: 'Invalid' } },
+  ], last_id: 2 });
+  await settle();
+  assert.equal(h.feed.readyState, 0);
+  assert.equal(h.events.some(e => e.type === 'open' || e.type === 'zone.state'), false);
+  await untilRequest(h, () => polls === 2);
+  assert.equal(h.requests.at(-1).url, '/events?wait=0');
+});
+
+test('a 503 on the journal poll preserves Retry-After and never opens a second subscription', async t => {
+  let polls = 0;
+  const h = harness(url => {
+    if (url === '/events') return new Promise(() => {});
+    if (++polls === 1) return { status: 503, headers: { get: key => key === 'retry-after' ? '120' : null } };
+    return pollBody().response;
+  });
+  t.after(() => h.feed.close());
+  await untilRequest(h, () => polls === 1); await settle();
+  const expected = h.requests.at(-1).at + 120000;
+  await h.time.tick(expected - h.time.now() - 1);
+  assert.equal(polls, 1); assert.equal(h.feed.readyState, 0);
+  await h.time.tick(1);
+  assert.equal(polls, 2); assert.equal(h.requests.at(-1).url, '/events?wait=0');
+});
+
+test('JSON poll resumes above 2^53 and commits no prefix of a contradictory batch', async t => {
+  const polls = [], h = harness(url => {
+    if (url === '/events') return new Promise(() => {});
+    const reply = pollBody(); polls.push(reply); return reply.response;
+  });
+  t.after(() => h.feed.close());
+  await untilRequest(h, () => polls.length === 1);
+  polls[0].send('{"events":[],"last_id":9007199254740992}'); polls[0].end();
+  await untilRequest(h, () => polls.length === 2);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=9007199254740992');
+  const good = '{"id":9007199254740993,"event":"zone.state","data":{"room":"Study"}}';
+  polls[1].send('{"events":[' + good + ',{"id":9007199254740993,"event":"dj.status","data":{}}],"last_id":9007199254740993}');
+  polls[1].end();
+  await untilRequest(h, () => polls.length === 3);
+  assert.equal(h.events.filter(e => e.type === 'zone.state').length, 0);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=9007199254740992');
+  polls[2].send('{"events":[' + good + '],"last_id":9007199254740993}'); polls[2].end();
+  await untilRequest(h, () => polls.length === 4);
+  assert.deepEqual(h.events.filter(e => e.type === 'zone.state').map(e => e.lastEventId), ['9007199254740993']);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=9007199254740993');
+});

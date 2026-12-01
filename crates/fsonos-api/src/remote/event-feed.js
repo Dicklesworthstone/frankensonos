@@ -66,11 +66,47 @@ const RemoteEventFeed = (() => {
       && (id.length < 20 || id <= '18446744073709551615');
   }
 
+  // Validate the entire batch before publishing any of it. Keep the daemon's
+  // u64 cursor lexemes even on the far side of Number.MAX_SAFE_INTEGER.
+  function pollBatch(text, since) {
+    const exact = new WeakMap();
+    const batch = JSON.parse(text, function (key, value, context) {
+      if (['id', 'last_id', 'reset'].includes(key) && typeof value === 'number') {
+        if (!exact.has(this)) exact.set(this, new Map());
+        const digits = context?.source ?? (Number.isSafeInteger(value) ? String(value) : '');
+        exact.get(this).set(key, digits);
+      }
+      return value;
+    });
+    const bad = () => failure('The daemon returned an inconsistent event batch.', true);
+    const id = (owner, key) => {
+      const digits = exact.get(owner)?.get(key);
+      if (!digits || !validId(digits)) throw bad();
+      return digits;
+    };
+    if (!Array.isArray(batch?.events) || batch.events.length > 1024) throw bad();
+    const last = id(batch, 'last_id');
+    const oldest = batch.reset == null ? null : id(batch, 'reset');
+    if (oldest === '0') throw bad();
+    let previous = oldest ? BigInt(oldest) - 1n : BigInt(since || '0');
+    const events = batch.events.map(item => {
+      const cursor = id(item, 'id');
+      if (BigInt(cursor) <= previous || typeof item.event !== 'string'
+          || !item.event || ['open', 'error', 'events.reset'].includes(item.event)
+          || !Object.hasOwn(item, 'data')) throw bad();
+      previous = BigInt(cursor);
+      return { type: item.event, data: JSON.stringify(item.data), lastEventId: cursor };
+    });
+    if ((since || oldest || events.length) && previous !== BigInt(last)) throw bad();
+    return { events, last, oldest };
+  }
+
   function open(url = '/events', { fetcher = (...args) => fetch(...args),
     schedule = setTimeout, cancel = clearTimeout, now = monotonic, wallNow = Date.now,
     random = Math.random, gate = cooldown } = {}) {
     if (url !== '/events') throw new Error('Live events must use the daemon event endpoint.');
     let closed = false, readyState = 0, lastId = '', backoff = FIRST_RETRY, serverRetry = 0;
+    let polling = false, silentTimeouts = 0, unreadableBatches = 0;
     let abortAttempt = null, wakeRetry = null, retryTimer = null;
     const handlers = new Map();
     const emit = (type, detail = {}) => {
@@ -99,7 +135,9 @@ const RemoteEventFeed = (() => {
     });
 
     async function receive() {
-      const controller = new AbortController();
+      const controller = new AbortController(), since = lastId;
+      const started = now();
+      let receivedFrame = false;
       let done = false, deadline = null, reader = null, decoding = null;
       let rejectStopped;
       const stopped = new Promise((_, reject) => { rejectStopped = reject; });
@@ -114,13 +152,19 @@ const RemoteEventFeed = (() => {
       const stop = (error) => { if (!done) { cleanup(); rejectStopped(error); } };
       const arm = (ms) => {
         if (deadline !== null) cancel(deadline);
-        deadline = schedule(() => stop(failure('The live connection stopped responding.')), ms);
+        deadline = schedule(() => stop(Object.assign(failure('The live connection stopped responding.'), {
+          silentStream: !polling && !receivedFrame,
+        })), ms);
       };
       abortAttempt = stop;
-      arm(CONNECT_TIMEOUT);
+      arm(polling ? 30000 : CONNECT_TIMEOUT);
       const work = async () => {
-        const response = await fetcher(url, { method: 'GET', headers: {
-          Accept: 'text/event-stream', ...(lastId ? { 'Last-Event-ID': lastId } : {}),
+        // A zero-wait first read establishes the cursor before the view's
+        // reconnect snapshot. Later requests sleep inside the shared journal.
+        const endpoint = polling ? url + (since ? '?wait=15&since=' + since : '?wait=0') : url;
+        const response = await fetcher(endpoint, { method: 'GET', headers: {
+          Accept: polling ? 'application/json' : 'text/event-stream',
+          ...(!polling && since ? { 'Last-Event-ID': since } : {}),
         }, credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal });
         if (done || closed) { discard(response.body); return; }
         if (response.status !== 200) {
@@ -129,16 +173,43 @@ const RemoteEventFeed = (() => {
           error.retryAfter = retryAfter(response.headers?.get('retry-after'), wallNow());
           discard(response.body); throw error;
         }
-        if (response.headers?.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream'
+        if (response.headers?.get('content-type')?.split(';')[0].trim().toLowerCase()
+            !== (polling ? 'application/json' : 'text/event-stream')
             || typeof response.body?.getReader !== 'function') {
-          discard(response.body); throw failure('The live response is not an event stream.', true);
+          discard(response.body);
+          throw failure(polling ? 'The event batch is not JSON.' : 'The live response is not an event stream.', true);
         }
         reader = response.body.getReader();
         const decoder = new TextDecoder();
+        if (polling) {
+          let json = '';
+          let bytes = 0;
+          for (;;) {
+            const chunk = await reader.read();
+            if (done || closed) return;
+            if (chunk.done) break;
+            bytes += chunk.value.byteLength;
+            if (bytes > 8 * MAX_FRAME) throw failure('The event batch exceeds the receive limit.', true);
+            json += decoder.decode(chunk.value, { stream: true });
+          }
+          let batch;
+          try { batch = pollBatch(json + decoder.decode(), since); }
+          catch (error) { throw failure(error.message, true); }
+          unreadableBatches = 0;
+          if (readyState !== 1) { readyState = 1; emit('open'); }
+          if (batch.oldest !== null) emit('events.reset', { data: '{"oldest":' + batch.oldest + '}', lastEventId: '' });
+          for (const event of batch.events) {
+            if (closed) return;
+            emit(event.type, event);
+          }
+          lastId = batch.last; backoff = FIRST_RETRY;
+          if (since && !batch.oldest && !batch.events.length) gate.until = Math.max(gate.until, started + FIRST_RETRY);
+          return;
+        }
         decoding = parser({ lastId,
           cursor(id) { if (!validId(id)) throw failure('The event cursor is unreadable.', true); lastId = id; },
           retry(ms) { serverRetry = ms; },
-          activity() { if (!done && !closed) { backoff = FIRST_RETRY; arm(IDLE_TIMEOUT); } },
+          activity() { if (!done && !closed) { receivedFrame = true; silentTimeouts = 0; backoff = FIRST_RETRY; arm(IDLE_TIMEOUT); } },
           event(value) {
             if (done || closed) return;
             // A restarted journal may have no numbered events yet. Do not
@@ -165,10 +236,18 @@ const RemoteEventFeed = (() => {
         await wait(gate.until);
         if (closed) return;
         let error;
-        try { await receive(); }
+        try { await receive(); if (polling) continue; }
         catch (caught) { error = caught; }
         if (closed) return;
-        if (error?.protocol) lastId = '';
+        if (!polling) {
+          silentTimeouts = error?.silentStream ? silentTimeouts + 1 : 0;
+          if (silentTimeouts >= 2) polling = true;
+          if (error?.protocol) lastId = '';
+        } else if (error?.protocol && ++unreadableBatches >= 2) {
+          // A journal batch can exceed this client's size or precision limits.
+          // Try individual SSE frames with the last successfully delivered id.
+          polling = false; silentTimeouts = 0; unreadableBatches = 0;
+        }
         readyState = 0;
         const delay = Math.max(backoff + Math.floor(random() * backoff / 4), serverRetry, error?.retryAfter || 0);
         gate.until = Math.max(gate.until, now() + delay);

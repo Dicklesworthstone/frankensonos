@@ -1,10 +1,9 @@
 # Web remote event continuity
 
-The full remote at `/` (including its Studio layout) consumes the daemon's
-existing `/events` stream through `RemoteEventFeed`. A connection cannot remain
+The full remote at `/` and the Listening Room at `/dashboard` consume the
+daemon's `/events` journal through `RemoteEventFeed`. A connection cannot remain
 apparently live forever merely because the browser has not reported an error.
-The server's existing fifteen-second heartbeat comments count as activity;
-no backend route, event schema, subscription worker or polling loop was added.
+The server's existing fifteen-second heartbeat comments count as activity.
 
 Connection establishment has a fifteen-second deadline. Once headers arrive,
 forty-five seconds without a complete SSE block closes the reader and reports
@@ -26,7 +25,20 @@ Retries use an exponential base from one to sixty seconds plus jitter, subject
 to the server's longer minimum delay. `Retry-After` survives closing/replacing
 a feed in the same loaded page; extremely large hints do not overflow into a
 rapid retry loop. A full document reload is not persistent rate-limit storage.
-Only same-origin `GET /events` is issued. Redirects are refused.
+The remotes prefer the streamed feed.
+If two consecutive connection attempts time out before receiving a complete
+frame, the remote switches to the daemon's JSON event batches for the lifetime
+of that feed. This lets the remote keep showing changes through a proxy that
+buffers streaming responses. A quiet stream delivering heartbeats stays on SSE.
+
+A fresh batch reader first obtains the current journal cursor. A reader with a
+cursor resumes from that exact event. Subsequent reads wait up to 15 seconds on
+the server. Empty batches keep the connection live, and a journal reset asks
+the view to refresh its snapshot. A complete batch is validated before any
+events are delivered. Missed or malformed replies retain the last accepted
+cursor. All requests are same-origin GETs and share the stream's cancellation and
+retry rules. Redirects are refused. Two unreadable batches return the reader to
+SSE at its last good cursor. A resumed page also tries streaming again.
 
 ## Observation versus command lifetime
 
@@ -42,8 +54,8 @@ read-only command preflight is cancelled before its dependent write can start.
 This is not a server-side transaction or a cross-tab command lock. Native
 EventSource remains the fallback for standalone embeds or browsers without
 fetch streaming; without either, the pre-existing read fallback remains.
-The separate Listening Room dashboard and other independently mounted streams
-are not migrated by this change.
+The Listening Room dashboard shares the same transport and maintains its own
+snapshot and command state.
 
 ## Reproduce the software checks
 
@@ -54,8 +66,7 @@ node --test scripts/test-remote-event-feed.cjs \
 python3 scripts/test-remote-event-browser.py --chromium /path/to/chromium
 ```
 
-The first command covers 94 tests: 41 transport, 20 integration and 33 existing
-live-client/invalidation regressions. Three transport tests use real loopback HTTP sockets
+The Node suites exercise the transport, integration and live-state reconciliation. Three transport tests use real loopback HTTP sockets
 for reconnect/cursor delivery, stalled-body cancellation and redirect refusal.
 Deadlines are advanced deterministically rather than spending forty-five real
 seconds per failure. Integration tests execute the actual request broker,
