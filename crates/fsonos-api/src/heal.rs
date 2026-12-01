@@ -7,6 +7,8 @@
 //! when another speaker now answers the old one.
 //! Neither path restarts a command after earlier speaker writes may have
 //! taken effect: a fault from a later step does not roll the earlier ones back.
+//! A fresh survey may also reveal a new coordinator while the former leader
+//! is unreachable. Only an unsent command can switch leaders on that evidence.
 //! Coordinator recovery and address recovery share one retry budget.
 
 use fsonos_core::heal::{self, Recovery};
@@ -25,7 +27,15 @@ mod attempt;
 pub(crate) use attempt::Observed;
 mod volume;
 
-/// Carry `command` out. `fresh` is used only for an eligible address recovery;
+/// Where an initial attempt can be repeated after a fresh survey.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    Blocked,
+    SamePlayer,
+    Unsent,
+}
+
+/// Carry `command` out. `fresh` is used only for an eligible endpoint or group recovery;
 /// it is not called after a coordinator retry or a partially applied command.
 pub fn execute_healing<T: Transport + ?Sized>(
     transport: &T,
@@ -58,21 +68,21 @@ pub(crate) fn execute_healing_with<T: Transport + ?Sized>(
     fresh: impl FnOnce() -> Option<Vec<HouseholdState>>,
     prepare_retry: impl Fn(&[HouseholdState], &Command) -> Result<Vec<Note>, Failure>,
 ) -> Result<Executed, Failure> {
-    let can_readdress = Cell::new(true);
+    let retry = Cell::new(Retry::Blocked);
     let volume = RefCell::new(volume::RetryVolume::new(receipt));
     let result = on_new_coordinator(
         transport,
         households,
         guard,
         command,
-        &can_readdress,
+        &retry,
         &volume,
         &prepare_retry,
     );
     let Err(failure) = &result else {
         return result;
     };
-    if !can_readdress.get()
+    if retry.get() == Retry::Blocked
         || !(failure.code == ErrorCode::PlayerUnreachable || target_changed(failure))
     {
         return result;
@@ -86,36 +96,55 @@ pub(crate) fn execute_healing_with<T: Transport + ?Sized>(
     let Some(moved) = fresh() else {
         return result;
     };
-    match address(&moved, player) {
-        Some(to) if to != from => {
-            // A DHCP change can coincide with regrouping. The old coordinator
-            // is only the failed endpoint, never the room the caller named.
-            let command = current_command(households, &moved, command)?;
-            let mut notes = prepare_retry(&moved, &command)?;
-            let destination = command.addressed().map(|target| room(&moved, target));
-            let (retried, _) = observed_execute(transport, &moved, guard, command, &volume);
-            tracing::info!(
-                player = player.0.as_str(),
-                %from,
-                %to,
-                outcome = %retried.as_ref().map_or_else(|f| f.detail.clone(), |_| "ok".into()),
-                "player moved; retried at its new address"
-            );
-            retried.map(|mut executed| {
-                notes.append(&mut executed.outcome.notes);
-                executed.outcome.notes = notes;
-                let room = room(&moved, player);
-                healed(
-                    executed,
-                    format!(
-                        "{room} had moved from {from} to {to}; the command was sent to {}",
-                        destination.as_deref().unwrap_or(&room)
-                    ),
-                )
-            })
-        }
-        _ => result,
+    let address_change = address(&moved, player).filter(|to| *to != from);
+    if retry.get() == Retry::SamePlayer && address_change.is_none() {
+        return result;
     }
+    let rebound = match current_command(households, &moved, command) {
+        Ok(rebound) => rebound,
+        // Without new addressing evidence keep the original failure, including
+        // an uncertain write, when discovery cannot confirm the requested room.
+        Err(_) if address_change.is_none() || retry.get() == Retry::SamePlayer => return result,
+        Err(changed) => return Err(changed),
+    };
+    let destination_changed = rebound.addressed() != Some(player);
+    if destination_changed && retry.get() != Retry::Unsent {
+        // Even an absolute write with a lost reply may have affected the old
+        // group. Sending it to a different leader would change a second group.
+        return result;
+    }
+    if address_change.is_none() && !destination_changed {
+        return result;
+    }
+
+    let mut notes = prepare_retry(&moved, &rebound)?;
+    let destination = rebound
+        .addressed()
+        .map_or_else(|| room(&moved, player), |to| room(&moved, to));
+    let (retried, _) = observed_execute(transport, &moved, guard, rebound, &volume);
+    tracing::info!(
+        player = player.0.as_str(),
+        %from,
+        %destination,
+        outcome = %retried.as_ref().map_or_else(|f| f.detail.clone(), |_| "ok".into()),
+        "retried after fresh household survey"
+    );
+    retried.map(|mut executed| {
+        notes.append(&mut executed.outcome.notes);
+        executed.outcome.notes = notes;
+        let detail = if let Some(to) = address_change {
+            format!(
+                "{} had moved from {from} to {to}; the command was sent to {destination}",
+                room(&moved, player)
+            )
+        } else {
+            format!(
+                "{}'s group had a new coordinator; the command was sent to {destination}",
+                room(&moved, command.group_member().unwrap_or(player))
+            )
+        };
+        healed(executed, detail)
+    })
 }
 
 /// Rebind only the original requested room within its retained household.
@@ -168,7 +197,7 @@ fn observed_execute<T: Transport + ?Sized>(
     guard: &Guard<'_>,
     command: Command,
     volume: &RefCell<volume::RetryVolume>,
-) -> (Result<Executed, Failure>, bool) {
+) -> (Result<Executed, Failure>, Retry) {
     let repeat_safe = command.repeat_safe();
     let observed = attempt::Observed::new(transport);
     let result = volume
@@ -176,7 +205,13 @@ fn observed_execute<T: Transport + ?Sized>(
         .execute(&observed, households, guard, command);
     let prior = observed.preceding_writes();
     let unrepeatable = !repeat_safe && observed.wrote();
-    let blocked = result.is_err() && (prior > 0 || unrepeatable);
+    let retry = if prior > 0 || unrepeatable {
+        Retry::Blocked
+    } else if observed.wrote() {
+        Retry::SamePlayer
+    } else {
+        Retry::Unsent
+    };
     let result = result.map_err(|failure| {
         if prior > 0 {
             failure.with_hint(format!(
@@ -192,7 +227,7 @@ fn observed_execute<T: Transport + ?Sized>(
             failure
         }
     });
-    (result, blocked)
+    (result, retry)
 }
 
 /// A local preflight refusal has no UPnP fault code. Keep this separate from
@@ -208,14 +243,14 @@ fn on_new_coordinator<T: Transport + ?Sized>(
     households: &[HouseholdState],
     guard: &Guard<'_>,
     command: &Command,
-    can_readdress: &Cell<bool>,
+    allowed: &Cell<Retry>,
     volume: &RefCell<volume::RetryVolume>,
     prepare_retry: &impl Fn(&[HouseholdState], &Command) -> Result<Vec<Note>, Failure>,
 ) -> Result<Executed, Failure> {
     let Some(member) = command.group_member() else {
-        let (result, blocked) =
+        let (result, scope) =
             observed_execute(transport, households, guard, command.clone(), volume);
-        can_readdress.set(!blocked);
+        allowed.set(scope);
         return result;
     };
     let (refused, tried) = (RefCell::new(None), Cell::new(0));
@@ -226,7 +261,7 @@ fn on_new_coordinator<T: Transport + ?Sized>(
         if retry {
             // A second attempt on a new coordinator consumes the entire
             // recovery budget, including if its answer is lost afterward.
-            can_readdress.set(false);
+            allowed.set(Retry::Blocked);
         }
         let command = if retry {
             match current_command(households, hs, command) {
@@ -244,14 +279,16 @@ fn on_new_coordinator<T: Transport + ?Sized>(
         } else {
             Vec::new()
         };
-        let (result, blocked) = observed_execute(transport, hs, guard, command, volume);
+        let (result, scope) = observed_execute(transport, hs, guard, command, volume);
         let result = result.map(|mut executed| {
             notes.append(&mut executed.outcome.notes);
             executed.outcome.notes = notes;
             executed
         });
-        if blocked {
-            can_readdress.set(false);
+        if !retry {
+            allowed.set(scope);
+        }
+        if scope == Retry::Blocked {
             return Ok(result);
         }
         match result {

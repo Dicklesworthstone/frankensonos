@@ -2,9 +2,10 @@
 //! joins an unrelated group. Exercise both generations over real loopback
 //! SOAP, including the caps and history of the recovered playback audience.
 
+use fsonos_api::heal::execute_healing;
 use fsonos_api::plan::{TransportAction, plan_play, plan_transport, plan_volume};
 use fsonos_api::surface::{Surface, Survey};
-use fsonos_api::{ErrorCode, NoteCode, PlayRequest, VolumeRequest, ZoneRequest};
+use fsonos_api::{ErrorCode, Guard, NoteCode, PlayRequest, VolumeRequest, ZoneRequest};
 use fsonos_core::clock::SystemClock;
 use fsonos_core::policy::{Client, Policy};
 use fsonos_core::store::MemStore;
@@ -17,7 +18,9 @@ use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_sim::{SimHandle, SimHousehold, SimLan, SimModel, SimPlayerSpec};
 use fsonos_types::TransportState;
+use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 
 const STREAM: &str = "x-rincon-mp3radio://stream.example.invalid/recovered.mp3";
 
@@ -196,6 +199,156 @@ fn address_recovery_rebinds_the_requested_room_after_simultaneous_regrouping() {
             .unwrap();
         assert!(note.detail.contains(&new_address.to_string()), "{note:?}");
         assert!(note.detail.ends_with("sent to Office"), "{note:?}");
+    }
+}
+
+/// Fail the old leader's endpoint proof, or discard its first successful
+/// absolute group-volume acknowledgement. All other requests reach the sim.
+struct GroupVolumeFault {
+    lan: SimLan,
+    host: IpAddr,
+    lose_write: bool,
+    injected: Cell<bool>,
+}
+
+impl Transport for GroupVolumeFault {
+    fn soap_post(
+        &self,
+        host: IpAddr,
+        path: &str,
+        header: &str,
+        body: &str,
+    ) -> Result<String, ProtoError> {
+        let action = header.trim_matches('"').rsplit('#').next().unwrap();
+        let lost = || ProtoError::Network {
+            target: host.to_string(),
+            detail: "simulated unreachable old group leader".into(),
+        };
+        if host == self.host && action == "GetZoneGroupState" && !self.lose_write {
+            self.injected.set(true);
+            return Err(lost());
+        }
+        let reply = self.lan.soap_post(host, path, header, body)?;
+        if host == self.host
+            && action == "SetGroupVolume"
+            && self.lose_write
+            && !self.injected.get()
+        {
+            fsonos_proto::soap::parse_response(&reply, action)?;
+            self.injected.set(true);
+            return Err(lost());
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn unreachable_old_leader_can_rebind_an_unsent_volume_without_an_address_change() {
+    for s2 in [false, true] {
+        let sim = house(s2);
+        join(&sim, "Office", "Kitchen");
+        let cached = now(&sim);
+        let command = plan_volume(&cached, &volume()).unwrap();
+        let transport = GroupVolumeFault {
+            lan: sim.lan(),
+            host: sim.player("Kitchen").unwrap().ip,
+            lose_write: false,
+            injected: Cell::new(false),
+        };
+        join(&sim, "Kitchen", "Den");
+        let mark = sim.soap_log().len();
+        let guard = Guard {
+            policy: Arc::new(Policy::default()),
+            client: &Client::Cli,
+            clock: &SystemClock,
+        };
+        let surveyed = Cell::new(false);
+        let outcome = execute_healing(&transport, &cached, &guard, &command, || {
+            assert!(transport.injected.get());
+            surveyed.set(true);
+            Some(now(&sim))
+        })
+        .unwrap();
+        assert!(surveyed.get());
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .any(|note| note.code == NoteCode::Healed)
+        );
+        let log = sim.soap_log();
+        let writes: Vec<_> = log[mark..]
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.action.as_str(),
+                    "SnapshotGroupVolume" | "SetGroupVolume"
+                )
+            })
+            .map(|entry| {
+                (
+                    entry.room.as_str(),
+                    entry.action.as_str(),
+                    entry.result.is_ok(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                ("Office", "SnapshotGroupVolume", true),
+                ("Office", "SetGroupVolume", true)
+            ]
+        );
+        assert_eq!(
+            get_group_volume(&transport.lan, sim.player("Office").unwrap().ip).unwrap(),
+            31
+        );
+    }
+}
+
+#[test]
+fn a_lost_group_volume_reply_cannot_change_a_second_group_after_relocation() {
+    for s2 in [false, true] {
+        let mut sim = house(s2);
+        join(&sim, "Office", "Kitchen");
+        let cached = now(&sim);
+        let command = plan_volume(&cached, &volume()).unwrap();
+        let transport = GroupVolumeFault {
+            lan: sim.lan(),
+            host: sim.player("Kitchen").unwrap().ip,
+            lose_write: true,
+            injected: Cell::new(false),
+        };
+        let mark = sim.soap_log().len();
+        let guard = Guard {
+            policy: Arc::new(Policy::default()),
+            client: &Client::Cli,
+            clock: &SystemClock,
+        };
+        let surveyed = Cell::new(false);
+        let failure = execute_healing(&transport, &cached, &guard, &command, || {
+            assert!(transport.injected.get());
+            assert_eq!(
+                get_group_volume(&transport.lan, transport.host).unwrap(),
+                31
+            );
+            assert_ne!(sim.change_address("Kitchen").unwrap(), transport.host);
+            join(&sim, "Kitchen", "Den");
+            join(&sim, "Bedroom", "Office");
+            surveyed.set(true);
+            Some(now(&sim))
+        })
+        .unwrap_err();
+        assert!(surveyed.get());
+        assert_eq!(failure.code, ErrorCode::PlayerUnreachable, "{failure:?}");
+        let log = sim.soap_log();
+        let writes: Vec<_> = log[mark..]
+            .iter()
+            .filter(|entry| entry.action == "SetGroupVolume")
+            .map(|entry| (entry.room.as_str(), entry.result.is_ok()))
+            .collect();
+        assert_eq!(writes, [("Kitchen", true)], "{log:?}");
     }
 }
 
