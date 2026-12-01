@@ -69,6 +69,7 @@ pub mod sonos_playlists;
 pub mod spotify_auth;
 pub mod spotify_search;
 mod track_search;
+mod transport;
 
 pub mod announce;
 mod audience;
@@ -1116,7 +1117,7 @@ impl Surface {
         let run = self.run_set(households, &guard, &commands, true, execution);
         let incomplete_dj = (execution == set_runs::Execution::Dj || dj_targets::is_set(&commands))
             && run.outcomes.iter().any(Result::is_err);
-        let uncertain_source = execution == set_runs::Execution::ReviewedSource
+        let uncertain_reviewed = execution == set_runs::Execution::Reviewed
             && run.outcomes.iter().any(|result| {
                 result
                     .as_ref()
@@ -1145,9 +1146,9 @@ impl Surface {
         let before = level_undo::scope(before, households, &guard, &attempted, &snaps);
         let (decision, text, before) = log_entry(&result, before, missed.len());
         let before = recovery::protect(before, unsafe_undo);
-        let before = if uncertain_source {
+        let before = if uncertain_reviewed {
             Some(actions::before_state_not_undoable(
-                "uncertain reviewed source command",
+                "uncertain reviewed playback command",
             ))
         } else if incomplete_dj {
             Some(actions::before_state_not_undoable(

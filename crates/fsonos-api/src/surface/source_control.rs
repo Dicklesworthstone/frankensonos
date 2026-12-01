@@ -182,11 +182,9 @@ pub(super) fn confirm_revision(
     if resolve_view(rooms, target)?.revision != revision {
         return Err(Failure::new(
             ErrorCode::NotCoordinator,
-            "the reviewed source target or its physical groups changed; nothing was changed",
+            "the reviewed target or its physical groups changed; nothing was changed",
         )
-        .with_hint(
-            "Read the target again and review every affected group before a new source request.",
-        ));
+        .with_hint("Read the target again and review every affected group before another command."));
     }
     Ok(())
 }
@@ -356,7 +354,7 @@ impl Surface {
             .inspect_err(|failure| self.notice(failure))?;
         for command in &commands {
             let coordinator = command.addressed().ok_or_else(|| {
-                Failure::new(ErrorCode::Internal, "a reviewed source has no destination")
+                Failure::new(ErrorCode::Internal, "a reviewed command has no destination")
             })?;
             self.confirm_reviewed_group(&households, coordinator)?;
         }
@@ -365,14 +363,14 @@ impl Surface {
             tool,
             &households,
             commands,
-            set_runs::Execution::ReviewedSource,
+            set_runs::Execution::Reviewed,
         )
         .map(ReviewedSourceOutcome::Play)
     }
 
     /// The ordinary caps, queue replacement receipts and history remain in
     /// force, but recovery cannot redirect this already reviewed destination.
-    pub(super) fn execute_reviewed_source(
+    pub(super) fn execute_reviewed(
         &self,
         households: &[HouseholdState],
         guard: &Guard<'_>,
@@ -380,7 +378,7 @@ impl Surface {
         queue_undo: &mut Option<QueueUndo>,
     ) -> Result<OutcomeDto, Failure> {
         let coordinator = command.addressed().ok_or_else(|| {
-            Failure::new(ErrorCode::Internal, "a reviewed source has no destination")
+            Failure::new(ErrorCode::Internal, "a reviewed command has no destination")
         })?;
         let fence = AudienceTransport::new(self, households, coordinator);
         let _changing = self

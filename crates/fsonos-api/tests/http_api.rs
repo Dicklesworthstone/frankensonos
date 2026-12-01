@@ -21,6 +21,8 @@ use std::time::Duration;
 mod dj_rehearse_set;
 #[path = "http_api/room_configuration.rs"]
 mod room_configuration;
+#[path = "http_api/reviewed_transport.rs"]
+mod reviewed_transport;
 #[path = "http_api/scene_revisions.rs"]
 mod scene_revisions;
 #[path = "http_api/schedule_update.rs"]

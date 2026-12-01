@@ -132,7 +132,7 @@ impl Surface {
             "play_favorite",
             &households,
             commands,
-            set_runs::Execution::ReviewedSource,
+            set_runs::Execution::Reviewed,
         )?;
         Ok(SonosPlaylistTracksDto {
             done: outcome.done,

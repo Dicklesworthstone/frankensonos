@@ -56,7 +56,8 @@
 //! | `POST /queue/tracks` | [`crate::surface::queue::QueueTracksRequest`] | quietly inserts 1–10 ordered tracks or episodes next or at the end |
 //! | `POST /queue/play`, `/queue/remove`, `/queue/move` | the entries, by position and URI, at the queue's revision | play one, remove a run, or move them without restarting playback; edits report whether a complete undo backup was saved |
 //! | `POST /play-mode` | the zone and its shuffle and repeat | [`crate::OutcomeDto`], undoable |
-//! | `POST /pause`, `/resume`, `/next`, `/previous`, `/ungroup` | [`crate::ZoneRequest`] | [`crate::OutcomeDto`] |
+//! | `POST /pause`, `/resume`, `/next`, `/previous` | [`crate::TransportRequest`] | [`crate::OutcomeDto`], optionally bound to a room resolution revision |
+//! | `POST /ungroup` | [`crate::ZoneRequest`] | [`crate::OutcomeDto`] |
 //! | `POST /seek` | [`crate::SeekRequest`] | [`crate::OutcomeDto`] |
 //! | `POST /volume` | [`crate::VolumeRequest`] | [`crate::OutcomeDto`] |
 //! | `POST /mute` | [`crate::MuteRequest`] | [`crate::OutcomeDto`] |
@@ -132,7 +133,8 @@ use crate::plan::{
 use crate::reads::{FavoriteDto, HitDto, PlayDto, RoomDto, ZoneStateDto};
 use crate::request::{
     DjStartRequest, DjSteerRequest, GroupRequest, MoveRequest, MuteRequest, PartyRequest,
-    PlayFavoriteRequest, PlayRequest, SearchPlayRequest, SearchRequest, VolumeRequest, ZoneRequest,
+    PlayFavoriteRequest, PlayRequest, SearchPlayRequest, SearchRequest, TransportRequest, VolumeRequest,
+    ZoneRequest,
 };
 use crate::surface::Surface;
 use crate::surface::dj_rehearse::{DjRehearsalDto, DjRehearseRequest};
@@ -735,10 +737,15 @@ fn controls(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             TransportAction::Previous,
         ),
     ] {
-        routes.push(cx.control_set(
-            Op::post(path, id, CONTROL, summary),
-            move |h, r: &ZoneRequest| plan::plan_transport_set(h, r, action),
-        ));
+        routes.push(
+            cx.route(&Op::post(path, id, CONTROL, summary), move |s, c, req| {
+                answer(
+                    body::<TransportRequest>(req).and_then(|r| s.control_transport(c, &r, action)),
+                )
+            })
+            .request_schema::<TransportRequest>(true)
+            .response_schema::<OutcomeDto>(200, "What was done"),
+        );
     }
     routes
 }

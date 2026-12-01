@@ -314,7 +314,7 @@ impl Surface {
             "play_favorite",
             &households,
             commands,
-            set_runs::Execution::ReviewedSource,
+            set_runs::Execution::Reviewed,
         )?;
         Ok(QueueSelectionDto {
             done: outcome.done,

@@ -21,13 +21,23 @@ pub const MAX_ZONE_LEN: usize = 128;
 /// metadata, so an over-long one is truncated rather than rejected.
 pub const MAX_TITLE_LEN: usize = 256;
 
-/// Body naming one zone: `POST /pause|resume|next|previous|ungroup` and
+/// Body naming one zone for `POST /ungroup` and
 /// `POST /dj/{start|skip|stop}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneRequest {
     /// Room name, matched case-insensitively with curly apostrophes folded.
     pub zone: String,
+}
+
+/// Pause, resume or skip the physical groups selected by a room or room set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TransportRequest {
+    pub zone: String,
+    /// Revision from resolving this exact target with the same client identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<String>,
 }
 
 impl ZoneRequest {

@@ -29,7 +29,7 @@ pub(super) enum Execution {
     Ordinary,
     Scheduled,
     Dj,
-    ReviewedSource,
+    Reviewed,
 }
 
 /// A set as it ran: the zones captured before its commands (snapshots, and
@@ -96,8 +96,8 @@ impl Surface {
             let mut queue_undo = None;
             let outcome = if execution == Execution::Dj || dj_targets::is_set(commands) {
                 self.execute_dj_member(households, guard, command)
-            } else if execution == Execution::ReviewedSource {
-                self.execute_reviewed_source(households, guard, command, &mut queue_undo)
+            } else if execution == Execution::Reviewed {
+                self.execute_reviewed(households, guard, command, &mut queue_undo)
             } else if execution == Execution::Scheduled {
                 self.execute_scheduled_control(households, guard, command)
             } else {
@@ -172,8 +172,8 @@ impl Surface {
             let mut restored_queue = None;
             let outcome = if execution == Execution::Dj || dj_targets::is_set(commands) {
                 self.execute_dj_member(households, guard, command)
-            } else if execution == Execution::ReviewedSource {
-                self.execute_reviewed_source(households, guard, command, &mut restored_queue)
+            } else if execution == Execution::Reviewed {
+                self.execute_reviewed(households, guard, command, &mut restored_queue)
             } else if execution == Execution::Scheduled {
                 self.execute_scheduled_control(households, guard, command)
             } else {

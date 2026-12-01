@@ -63,8 +63,8 @@ pub use plan::Command;
 pub use reads::{FavoriteDto, HitDto, PlayDto, PlayPageDto, RoomDto, TrackDto, ZoneStateDto};
 pub use request::{
     DjStartRequest, DjSteerRequest, GroupRequest, MoveRequest, MuteRequest, PartyRequest,
-    PlayFavoriteRequest, PlayRequest, SearchPlayRequest, SearchRequest, SeekRequest, VolumeChange,
-    VolumeRequest, ZoneRequest,
+    PlayFavoriteRequest, PlayRequest, SearchPlayRequest, SearchRequest, SeekRequest,
+    TransportRequest, VolumeChange, VolumeRequest, ZoneRequest,
 };
 pub use surface::Surface;
 pub use surface::now_playing::NowPlayingDto;
