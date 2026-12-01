@@ -49,6 +49,86 @@ fn same_discover(s: &mut Scenario, no_seeds: &str) {
     );
 }
 
+/// A seed with a route to a closed socket yields a real read failure while
+/// the simulator's other players answer. Only the processes that own the
+/// survey receive that seed; a cached inventory or a local fallback loses it.
+#[test]
+fn discovery_reports_unreachable_seeds_from_the_selected_house() {
+    let mut s = Scenario::start("fresh-discovery");
+    s.sim(SimHousehold::standard());
+    let (offline, _socket) = s.spare_route();
+    let offline = offline.to_string();
+    let has_report = |report: &Value| {
+        report["players"]
+            .as_array()
+            .is_some_and(|players| !players.is_empty())
+            && report["unreachable"].as_array().is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry[0].as_str() == Some(offline.as_str())
+                        && entry[1].as_str().is_some_and(|reason| !reason.is_empty())
+                })
+            })
+    };
+
+    let policy = s.dir().join("data/policy.toml");
+    std::fs::write(&policy, "[clients.cli]\nallow = []\n").unwrap();
+    let before = s.sim_handle().unwrap().soap_log().len();
+    let denied = s.cli("direct-discovery-denied", &["--direct", "discover"]);
+    assert!(denied.stderr.contains("POLICY_DENIED"), "{denied:?}");
+    assert_eq!(s.sim_handle().unwrap().soap_log().len(), before);
+    std::fs::write(policy, "").unwrap();
+
+    let direct = s.cli(
+        "direct-discovery",
+        &["--direct", "--seed", &offline, "--json", "discover"],
+    );
+    assert!(
+        direct.ok() && has_report(&json(&direct.stdout)),
+        "{direct:?}"
+    );
+    let call = serde_json::json!({"name": "refresh_discovery", "arguments": {}});
+    {
+        // Warm addresses exist after the CLI survey. Standalone MCP must still
+        // perform full discovery, even when known players answer immediately.
+        let mut standalone = s.mcp_with(&["--direct", "--seed", &offline]);
+        standalone.use_modern_protocol();
+        let answer = standalone.request("tools/call", &call);
+        assert!(
+            has_report(&answer["result"]["structuredContent"]),
+            "{answer}"
+        );
+    }
+
+    let mut daemon = s.spawn(
+        "serve",
+        &["serve", "--seed", &offline, "--http", "127.0.0.1:0"],
+    );
+    assert!(
+        daemon
+            .wait_line("fsonos serve: live", Duration::from_secs(20))
+            .is_some()
+    );
+    let remote = s.cli("daemon-discovery", &["--daemon", "--json", "discover"]);
+    assert!(
+        remote.ok() && has_report(&json(&remote.stdout)),
+        "{remote:?}"
+    );
+
+    let mut bridged = s.mcp_with(&["--daemon"]);
+    bridged.initialize();
+    let answer = bridged.request("tools/call", &call);
+    let message = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains(&offline) && message.contains("unreachable"),
+        "{answer}"
+    );
+    drop(bridged);
+    drop(daemon);
+    s.finish();
+}
+
 /// `fsonos play --search` through the daemon (it needs no seeds): a bare
 /// --pick lists the daemon's matches, and the search plays the best.
 fn search_through_daemon(s: &mut Scenario, no_seeds: &str) {

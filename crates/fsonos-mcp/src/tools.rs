@@ -41,7 +41,7 @@ mod scenes;
 pub use scenes::{ApplyScene, DeleteScene, GetScene, ListScenes, SaveScene};
 
 mod players;
-pub use players::ListPlayers;
+pub use players::{ListPlayers, RefreshDiscovery};
 
 mod reviewed_sources;
 pub use reviewed_sources::{ControlSource, ResolveRooms};
@@ -835,7 +835,7 @@ fn from_daemon<T: DeserializeOwned>(
 ) -> Result<T, Failure> {
     serde_json::from_value(answer?).map_err(|e| {
         // The bridge decoded JSON, but a malformed receipt cannot confirm a write.
-        let code = if matches!(method, "POST" | "PUT" | "DELETE") {
+        let code = if matches!(method, "POST" | "PUT" | "DELETE") && path != "/discovery/refresh" {
             ErrorCode::OutcomeUncertain
         } else {
             ErrorCode::Internal

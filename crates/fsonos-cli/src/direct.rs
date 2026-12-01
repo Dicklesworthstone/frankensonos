@@ -5,8 +5,8 @@
 use fsonos_api::plan::TransportAction;
 use fsonos_api::surface::dj_rehearse::{DjRehearsalDto, DjRehearseRequest};
 use fsonos_api::surface::eq::{EqDto, EqRequest, EqSetDto};
+use fsonos_api::surface::players::DiscoverDto;
 use fsonos_api::surface::players::targets::ResolvedRoomsDto;
-use fsonos_api::surface::players::{PlayerDto, player_views};
 use fsonos_api::surface::queue::{QueueAddOutcome, QueueDto, QueueRequest};
 use fsonos_api::surface::schedules::{FadePauseRequest, FadeVolumeRequest};
 use fsonos_api::surface::sonos_playlists::{PlaySonosPlaylistRequest, SonosPlaylistDto};
@@ -20,7 +20,6 @@ use fsonos_core::clock::{Clock, SystemClock};
 use fsonos_core::inventory::{self, Survey};
 use fsonos_core::policy::{Client, Policy};
 use fsonos_core::store::{SqliteStore, Store as _};
-use serde::Serialize;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
@@ -32,15 +31,6 @@ pub struct Direct {
     survey: Survey,
 }
 
-/// `fsonos discover --json`.
-#[derive(Debug, Serialize)]
-pub struct DiscoverDto {
-    pub players: Vec<PlayerDto>,
-    /// Addresses that answered discovery but could not be read, with why.
-    pub unreachable: Vec<(String, String)>,
-    pub ssdp_error: Option<String>,
-}
-
 impl Direct {
     /// Survey the LAN (SSDP for `global.wait`, plus the seeds) and load the
     /// house policy from the data directory (defaults when there is none).
@@ -48,14 +38,7 @@ impl Direct {
         Self::opened(global, None, true)
     }
 
-    /// [`Self::survey`] waiting out discovery even when the known players
-    /// answer: `fsonos discover`, whose job is to find players nothing
-    /// knows yet.
-    pub fn discovering(global: &GlobalArgs) -> Result<Self, Failure> {
-        Self::opened(global, None, false)
-    }
-
-    /// [`Self::discovering`], with `doctor_checks` added to the doctor's
+    /// Survey the LAN including SSDP and add `doctor_checks` to the doctor's
     /// report.
     pub fn open(
         global: &GlobalArgs,
@@ -90,21 +73,7 @@ impl Direct {
                 wait,
             )?
         };
-        if let Some(dir) = global.data_dir() {
-            crate::completions::remember_rooms(
-                &dir,
-                survey
-                    .households
-                    .iter()
-                    .flat_map(|h| h.rooms.iter().map(|r| r.name.clone())),
-            );
-            // Seed-only surveys establish remembered addresses too. Saving
-            // an anonymous refresh retains any household identities the
-            // store already knows while updating the players' addresses.
-            if !survey.households.is_empty() {
-                crate::known_players::remember_in(&dir, &survey.households);
-            }
-        }
+        crate::known_players::remember_survey(data_dir.as_deref(), &survey);
         let policy = match global.data_dir() {
             Some(dir) => crate::daemon::policy(&dir)?,
             None => Policy::default(),
@@ -413,13 +382,17 @@ impl Direct {
     /// Every player found, by household then room.
     #[must_use]
     pub fn discover(&self) -> DiscoverDto {
-        let players = player_views(&self.survey.households);
-        DiscoverDto {
-            players,
-            unreachable: self.survey.unreachable.clone(),
-            ssdp_error: self.survey.ssdp_error.clone(),
-        }
+        DiscoverDto::from(&self.survey)
     }
+}
+
+/// A full discovery pass under the CLI's house policy.
+pub fn discover(global: &GlobalArgs) -> Result<DiscoverDto, Failure> {
+    let policy = match global.data_dir() {
+        Some(dir) => crate::daemon::policy(&dir)?,
+        None => Policy::default(),
+    };
+    crate::daemon::surface(global, policy)?.discover(&Client::Cli)
 }
 
 /// What to try when no player answered: where seeds come from, and the
@@ -642,6 +615,7 @@ pub fn favorites_text(favorites: &[FavoriteDto]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fsonos_api::surface::players::PlayerDto;
 
     #[test]
     fn status_distinguishes_a_renderer_error_from_an_ordinary_stop() {

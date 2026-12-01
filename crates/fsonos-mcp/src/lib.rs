@@ -232,6 +232,7 @@ fn configured_server(
             .tool(tools::GetNowPlaying)
             .tool(tools::ListRooms)
             .tool(tools::ListPlayers)
+            .tool(tools::RefreshDiscovery)
             .tool(tools::ResolveRooms)
             .tool(tools::ControlSource)
             .tool(tools::room_config::RoomConfiguration)

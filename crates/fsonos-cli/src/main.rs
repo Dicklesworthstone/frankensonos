@@ -817,14 +817,21 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 fn discover(global: &config::GlobalArgs) -> anyhow::Result<()> {
-    let found = Direct::discovering(global)?.discover();
+    let found = direct::discover(global)?;
+    emit_discovery(global.json, &found)
+}
+
+fn emit_discovery(
+    json: bool,
+    found: &fsonos_api::surface::players::DiscoverDto,
+) -> anyhow::Result<()> {
     for (addr, why) in &found.unreachable {
-        tracing::warn!("{addr}: found but unreadable: {why}");
+        tracing::warn!("{addr}: unreachable: {why}");
     }
     if let Some(err) = &found.ssdp_error {
-        tracing::warn!("SSDP failed, only seeds were tried: {err}");
+        tracing::warn!("SSDP discovery failed: {err}");
     }
-    emit(global.json, &found, direct::discover_text)
+    emit(json, found, direct::discover_text)
 }
 
 /// `fsonos zones`: every zone, or the one `room` plays in.

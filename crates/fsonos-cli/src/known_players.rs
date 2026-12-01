@@ -142,6 +142,22 @@ pub fn remember_in(data_dir: &Path, households: &[HouseholdState]) {
     }
 }
 
+/// Remember speaker addresses and room completions after a standalone survey.
+pub fn remember_survey(data_dir: Option<&Path>, found: &fsonos_core::inventory::Survey) {
+    if let Some(dir) = data_dir {
+        crate::completions::remember_rooms(
+            dir,
+            found
+                .households
+                .iter()
+                .flat_map(|h| h.rooms.iter().map(|r| r.name.clone())),
+        );
+        if !found.households.is_empty() {
+            remember_in(dir, &found.households);
+        }
+    }
+}
+
 /// What the live model calls after each survey that found the households
 /// (see `fsonos_core::live::LiveConfig::surveyed`): it remembers them in the
 /// data directory's store, kept open. `None` without a store.

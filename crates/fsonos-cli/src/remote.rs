@@ -31,7 +31,7 @@
 //! (`policy check`, ...) run directly.
 
 use fsonos_api::surface::announce::{AnnounceDto, AnnounceRequest};
-use fsonos_api::surface::players::PlayerDto;
+use fsonos_api::surface::players::DiscoverDto;
 use fsonos_api::surface::queue::{QueueAddOutcome, QueueDto};
 use fsonos_api::surface::schedules::{FadePauseRequest, SleepOutcome, SleepTimerDto};
 use fsonos_api::surface::sonos_playlists::{self, PlaySonosPlaylistRequest, SonosPlaylistDto};
@@ -631,7 +631,7 @@ fn refused(method: &str, path: &str, status: u16, text: &str) -> Failure {
 /// This includes untyped proxy errors: an upstream timeout can arrive after
 /// the daemon committed a change. Only a complete typed refusal is authoritative.
 fn unconfirmed(method: &str, path: &str, read_code: ErrorCode, detail: String) -> Failure {
-    if matches!(method, "POST" | "PUT" | "DELETE") {
+    if matches!(method, "POST" | "PUT" | "DELETE") && path != "/discovery/refresh" {
         let hint = if method == "POST" && path == "/announce" {
             "The announcement may still be running. Check playback and the action log before sending it again."
         } else {
@@ -838,16 +838,9 @@ fn read(daemon: &Daemon, global: &GlobalArgs, command: &Command) -> anyhow::Resu
     let json = global.json;
     match command {
         Command::Discover => {
-            let players: Vec<PlayerDto> = daemon.get("/players")?;
-            remember_rooms(global, players.iter().map(|p| p.room.clone()));
-            // The daemon keeps only the players it can read, and discovers on
-            // its own: nothing to report as unreachable or failed here.
-            let found = direct::DiscoverDto {
-                players,
-                unreachable: Vec::new(),
-                ssdp_error: None,
-            };
-            emit(json, &found, direct::discover_text)?;
+            let found: DiscoverDto = daemon.post("/discovery/refresh", &serde_json::json!({}))?;
+            remember_rooms(global, found.players.iter().map(|p| p.room.clone()));
+            crate::emit_discovery(json, &found)?;
         }
         Command::Zones { zone: Some(room) } => {
             let zone: ZoneDto = daemon.get(&format!("/zones/{}", pct(room)))?;

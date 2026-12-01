@@ -106,8 +106,16 @@ pub fn policy(data_dir: &Path) -> Result<Policy, Failure> {
 pub fn surface(global: &GlobalArgs, policy: Policy) -> Result<Surface, Failure> {
     let seeds = global.seed_addrs()?;
     let data_dir = global.data_dir();
-    let remembered = move || crate::known_players::remembered(data_dir.as_deref());
     let wait = global.wait();
+    let discover_seeds = seeds.clone();
+    let discover_dir = data_dir.clone();
+    let discovery: fsonos_api::surface::DiscoverySurvey = Box::new(move |transport| {
+        let known = crate::known_players::remembered_households(discover_dir.as_deref());
+        let found = fsonos_core::inventory::survey_known(transport, &discover_seeds, &known, wait)?;
+        crate::known_players::remember_survey(discover_dir.as_deref(), &found);
+        Ok(found)
+    });
+    let remembered = move || crate::known_players::remembered(data_dir.as_deref());
     let survey: fsonos_api::surface::Survey = Box::new(move |transport| {
         // Known players first, with no discovery window: a serve that already
         // knows the house must answer at once instead of blocking on the SSDP
@@ -117,10 +125,11 @@ pub fn surface(global: &GlobalArgs, policy: Policy) -> Result<Surface, Failure> 
             fsonos_core::inventory::survey_known_first(transport, &seeds, &remembered, wait)?;
         Ok(found.households)
     });
-    let mut surface =
-        Surface::new(global.lan()?, survey, policy, Box::new(SystemClock)).with_dj(Box::new(
-            crate::dj::SpotifyDj::new(global.data_dir().map(|d| d.join(crate::dj::MOODS_FILE))),
-        ));
+    let mut surface = Surface::new(global.lan()?, survey, policy, Box::new(SystemClock))
+        .with_discovery(discovery)
+        .with_dj(Box::new(crate::dj::SpotifyDj::new(
+            global.data_dir().map(|d| d.join(crate::dj::MOODS_FILE)),
+        )));
     if let Some(dir) = global.data_dir() {
         surface = crate::spotify_sources::install(surface, &dir, None);
     }

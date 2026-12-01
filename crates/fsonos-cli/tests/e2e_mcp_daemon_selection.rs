@@ -30,6 +30,7 @@ fn selected_failure(s: &mut Scenario, label: &str, args: &[&str], detail: &str) 
     for (name, arguments) in [
         ("set_volume", json!({ "zone": "Kitchen@S1", "volume": 29 })),
         ("events", json!({ "wait_secs": 0 })),
+        ("refresh_discovery", json!({})),
     ] {
         let answer = session.request(
             "tools/call",

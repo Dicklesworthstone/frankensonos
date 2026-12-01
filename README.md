@@ -494,7 +494,7 @@ a local agent, which hands the DJ, scenes, sleep timers and announcements to a
 running `serve`):
 
 ```text
-reads      list_zones · list_rooms · list_players · resolve_rooms · get_zone · get_zone_state · list_favorites
+reads      list_zones · list_rooms · list_players · refresh_discovery · resolve_rooms · get_zone · get_zone_state · list_favorites
            list_sonos_playlists · search_library · search_spotify · browse_library · playlist_contents · get_queue · search_queue
            get_play_mode · recent_plays · recent_actions · get_policy · doctor
            dj_status · dj_moods · dj_rehearse · events · echo
@@ -516,6 +516,13 @@ house      room_configuration · configure_rooms
            set_sleep_timer · add_schedule · update_schedule · pause_schedule · resume_schedule · remove_schedule
 resources  sonos://zones · sonos://zones/{room} · sonos://dj
 ```
+
+Use `list_players` to read the current inventory. When a speaker is missing or
+newly connected, `refresh_discovery` runs a fresh survey on the selected daemon,
+or on the local network when running standalone. `fsonos discover --json` and
+`POST /discovery/refresh` with an empty JSON object return the same report.
+It includes the players found, each unreachable address and its reason, and
+any SSDP error.
 
 For reviewed source playback, call `resolve_rooms` with a room or alias, inspect
 its complete affected groups, then pass its `target` as `zone` and its exact

@@ -638,4 +638,23 @@ fn resource_reads_use_daemon_state_and_propagate_failure() {
     );
 }
 
+#[test]
+fn refresh_returns_the_selected_daemons_diagnostics() {
+    let report = json!({
+        "players": [],
+        "unreachable": [["192.0.2.7", "connection refused"]],
+        "ssdp_error": "multicast unavailable"
+    });
+    let (backend, reply) = fixture(Some(Ok(report.clone())));
+    let result = backend.refresh_discovery().unwrap();
+    assert_eq!(result.structured_content, Some(report));
+    let message = text(&result);
+    assert!(message.contains("192.0.2.7: unreachable: connection refused"));
+    assert!(message.contains("SSDP discovery failed: multicast unavailable"));
+    assert_eq!(
+        *reply.calls.lock().unwrap(),
+        [json!(["POST", "/discovery/refresh", {}])]
+    );
+}
+
 mod extensions;
