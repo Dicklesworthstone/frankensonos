@@ -580,6 +580,24 @@ pub fn restart_exhausted_queue_in_order<T: Transport + ?Sized>(
     )
 }
 
+/// Continue a refilled queue only while its reviewed stopped occurrence,
+/// successor and revision still match. A definite final Play refusal keeps
+/// the successor available for a later stopped observation.
+pub fn restart_reviewed_queue_in_order<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    queue: QueueSkip<'_>,
+) -> Result<(), CoreError> {
+    queue_start::reviewed(
+        t,
+        addr(households, coordinator)?,
+        coordinator,
+        &queue,
+        queue_start::Start::ContinueAfterExhaustion,
+    )
+}
+
 /// Move from a reviewed occurrence to another on the same active queue.
 /// Keep the original group, source, cursor and target revision through the
 /// source selection, mode change, Seek and Play.
@@ -589,7 +607,13 @@ pub fn skip_queue_in_order<T: Transport + ?Sized>(
     coordinator: &PlayerId,
     skip: QueueSkip<'_>,
 ) -> Result<(), CoreError> {
-    queue_start::skip(t, addr(households, coordinator)?, coordinator, &skip)
+    queue_start::reviewed(
+        t,
+        addr(households, coordinator)?,
+        coordinator,
+        &skip,
+        queue_start::Start::Play,
+    )
 }
 
 /// The queue and occurrences an explicit skip was prepared against.

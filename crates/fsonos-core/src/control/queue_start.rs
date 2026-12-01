@@ -129,9 +129,13 @@ impl super::QueueSkip<'_> {
         host: IpAddr,
         coordinator: &PlayerId,
         before: &BrowseSnapshot,
-        stage: Stage,
-        post_source: Option<&soap::PositionInfo>,
+        review: Review<'_>,
     ) -> Result<(), ProtoError> {
+        let Review {
+            stage,
+            post_source,
+            intent,
+        } = review;
         if stage == Stage::Source {
             self.destination.confirm(transport, host, coordinator)?;
         } else {
@@ -164,13 +168,22 @@ impl super::QueueSkip<'_> {
             } else {
                 current.uri == uri || same_track(&current.uri, uri)
             };
-            if current.track != position || !matches {
+            let bookmark_changed = intent == Start::ContinueAfterExhaustion
+                && match stage {
+                    Stage::Source => current.position_secs != self.current.position_secs,
+                    Stage::Mode | Stage::Track => {
+                        post_source.is_some_and(|p| p.position_secs != current.position_secs)
+                    }
+                    Stage::Play => current.position_secs.is_some_and(|seconds| seconds > 0),
+                };
+            if current.track != position || !matches || bookmark_changed {
                 return Err(ProtoError::Malformed(
                     "the selected queue occurrence changed during skip".into(),
                 ));
             }
         }
-        if stage == Stage::Source
+        if intent != Start::ContinueAfterExhaustion
+            && stage == Stage::Source
             && soap::get_transport_info(transport, host)?.state != self.transport
         {
             return Err(ProtoError::Malformed(
@@ -184,15 +197,30 @@ impl super::QueueSkip<'_> {
                 "the active source changed during skip".into(),
             ));
         }
+        if intent == Start::ContinueAfterExhaustion {
+            let live = soap::get_transport_info(transport, host)?;
+            if live.state != TransportState::Stopped || live.status == "ERROR_OCCURRED" {
+                return Err(ProtoError::Malformed(
+                    "the exhausted queue is no longer stopped and ready to continue".into(),
+                ));
+            }
+        }
         Ok(())
     }
 }
 
-pub(super) fn skip<T: Transport + ?Sized>(
+struct Review<'a> {
+    stage: Stage,
+    post_source: Option<&'a soap::PositionInfo>,
+    intent: Start,
+}
+
+pub(super) fn reviewed<T: Transport + ?Sized>(
     transport: &T,
     host: IpAddr,
     coordinator: &PlayerId,
     skip: &super::QueueSkip<'_>,
+    intent: Start,
 ) -> Result<(), CoreError> {
     start(
         transport,
@@ -200,7 +228,7 @@ pub(super) fn skip<T: Transport + ?Sized>(
         coordinator,
         skip.target,
         true,
-        Start::Play,
+        intent,
         Some(skip),
     )
     .map(drop)
@@ -267,8 +295,11 @@ fn start<T: Transport + ?Sized>(
                 host,
                 coordinator,
                 &before,
-                stage,
-                post_source.as_ref(),
+                Review {
+                    stage,
+                    post_source: post_source.as_ref(),
+                    intent,
+                },
             )
             .map_err(|error| {
                 if stage == Stage::Source {

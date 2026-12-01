@@ -806,12 +806,19 @@ impl QueueFeed {
                 return Ok(0);
             }
         }
-        if !mode::maintain(self, at, playback)? {
+        use mode::exhaustion::Observation;
+        let observation = mode::exhaustion::observe(self, at, playback)?;
+        if matches!(observation, Observation::Changed) || !mode::maintain(self, at, playback)? {
             return Ok(0);
         }
         if let Some((end, part_way)) = self.dry(playback) {
             if !part_way || self.topped_up_past(at, end)? {
-                return self.play_on_past_the_end(at, plan, store, end);
+                return match observation {
+                    Observation::Stopped(stopped) => {
+                        self.play_on_past_the_end(at, plan, store, end, &stopped)
+                    }
+                    _ => Ok(0),
+                };
             }
             // Someone else's edit, not the feed's own top-up: theirs.
             self.dry_end = None;
@@ -1044,10 +1051,8 @@ impl QueueFeed {
         plan: Planning<'_>,
         store: &mut S,
         end: u32,
+        stopped: &mode::exhaustion::StoppedQueue,
     ) -> Result<usize, FeedError> {
-        let Some(group) = recovery::Group::read(at)? else {
-            return Ok(0);
-        };
         // A failed add forgets the queue's length, and a top-up waits for the
         // queue to be read back first, as on_playback does for other events.
         if self.queue_len.is_none() {
@@ -1065,25 +1070,37 @@ impl QueueFeed {
         self.queued = ahead;
         self.played
             .extend(played.into_iter().filter(|w| w.last().is_some()));
-        let queued = self.top_up(at, plan, store)?;
-        // From the first track past the old end: the rest of a work cut
-        // short before, or the new work.
-        if self
-            .queued
-            .iter()
-            .any(|w| w.last().is_some_and(|last| last > end))
-        {
-            // Refilling can take many HTTP exchanges. Retain the original
-            // audience and boot through them, not just the exhaustion read.
-            if recovery::Group::read(at)?.as_ref() != Some(&group) {
-                return Ok(queued);
+        let mut proof = enqueue::Batch::on_queue(at.coordinator)
+            .retaining(self.queue_continuity.clone(), false)
+            .requiring_revision(stopped.revision);
+        let queued = self.top_up_with(at, plan, store, &mut proof)?;
+        let Some(next) = end.checked_add(1) else {
+            return Ok(queued);
+        };
+        // Keep the original stopped selection and the revision advanced by
+        // our own appends. A fresh read alone could adopt a listener's change.
+        if let Some(successor) = self.queued.iter().find_map(|work| work.track_at(next)) {
+            use mode::exhaustion::Selection;
+            match stopped.selection(at)? {
+                Selection::Unchanged => {}
+                Selection::GroupChanged => return Ok(queued),
+                Selection::PlaybackChanged => {
+                    self.dry_end = None;
+                    return Ok(queued);
+                }
             }
-            let next = end + 1;
-            if let Err(error) = control::restart_exhausted_queue_in_order(
+            if let Err(error) = control::restart_reviewed_queue_in_order(
                 at.transport,
                 at.households,
                 at.coordinator,
-                next,
+                control::QueueSkip {
+                    destination: &stopped.destination,
+                    current: &stopped.position,
+                    transport: fsonos_types::TransportState::Stopped,
+                    update_id: proof.skip_revision().unwrap_or(stopped.revision),
+                    target: next,
+                    target_uri: successor,
+                },
             ) {
                 // Queue starts already confirm lost stage replies without
                 // repeating writes. If that confirmation failed, a durable
@@ -1378,14 +1395,24 @@ impl QueueFeed {
         plan: Planning<'_>,
         store: &mut S,
     ) -> Result<usize, FeedError> {
+        let mut proof = enqueue::Batch::on_queue(at.coordinator)
+            .retaining(self.queue_continuity.clone(), false);
+        self.top_up_with(at, plan, store, &mut proof)
+    }
+
+    fn top_up_with<T: Transport + ?Sized, S: Store + ?Sized>(
+        &mut self,
+        at: &Speakers<'_, T>,
+        plan: Planning<'_>,
+        store: &mut S,
+        proof: &mut enqueue::Batch,
+    ) -> Result<usize, FeedError> {
         // A failed trim read-back leaves positions untrusted. The next
         // playback event must reconcile before any partial work is completed.
         if self.queue_len.is_none() {
             return Ok(0);
         }
-        let mut proof = enqueue::Batch::on_queue(at.coordinator)
-            .retaining(self.queue_continuity.clone(), false);
-        self.finish_partial(at, store, plan, &mut proof)?;
+        self.finish_partial(at, store, plan, proof)?;
         let playing = self.playing.unwrap_or(0);
         let ahead = self
             .queued
@@ -1396,7 +1423,7 @@ impl QueueFeed {
         if ahead >= want {
             return Ok(0);
         }
-        self.enqueue(at, plan, store, want - ahead, &mut proof)?;
+        self.enqueue(at, plan, store, want - ahead, proof)?;
         Ok(want - ahead)
     }
 

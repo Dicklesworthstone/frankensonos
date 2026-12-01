@@ -377,3 +377,20 @@ fn a_refused_mode_or_seek_never_retains_a_restart_after_source_selection() {
         }
     }
 }
+
+#[test]
+fn a_stopped_seek_to_an_older_movement_prevents_automatic_restart() {
+    for s2 in [false, true] {
+        let rig = Rig::new(s2);
+        let mut feed = refilled_after_refusal(&rig);
+        soap::seek_track(&rig.lan, rig.host, 2).unwrap();
+        let start = rig.sim.soap_log().len();
+        assert_eq!(rig.tick(&rig.lan, &mut feed, &rig.event()).unwrap(), 0);
+        assert!(rig.writes_since(start).is_empty());
+        assert_eq!(soap::get_position_info(&rig.lan, rig.host).unwrap().track, 2);
+        assert_eq!(
+            soap::get_transport_info(&rig.lan, rig.host).unwrap().state,
+            TransportState::Stopped
+        );
+    }
+}

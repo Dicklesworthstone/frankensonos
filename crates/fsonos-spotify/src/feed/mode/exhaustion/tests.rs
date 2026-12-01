@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::net::IpAddr;
 use std::time::Duration;
 
+mod refill;
 mod restart;
 
 const ROOM: &str = "Exhaustion Room";
@@ -585,7 +586,10 @@ fn unrelated_playback_events_do_not_add_polling() {
     ] {
         let mut event = PlayerPlayback::default();
         event.transport = state;
-        assert!(permits(&feed, &at, &event).unwrap());
+        assert!(matches!(
+            observe(&feed, &at, &event).unwrap(),
+            Observation::Ordinary
+        ));
     }
 }
 

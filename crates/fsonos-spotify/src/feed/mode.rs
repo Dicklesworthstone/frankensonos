@@ -11,7 +11,7 @@ use super::recovery::Group;
 use super::stop::{self, Selected, Selection};
 use super::{FeedError, QueueFeed, QueuedWork, Speakers, host_of, placed, queue_track_uri};
 
-mod exhaustion;
+pub(super) mod exhaustion;
 
 /// Some players reject SetPlayMode while a stream, not the queue, is active.
 /// The core starts the queue, sets NORMAL, seeks, then plays; any failed
@@ -183,9 +183,6 @@ pub(super) fn maintain<T: Transport + ?Sized>(
     playback: &PlayerPlayback,
 ) -> Result<bool, FeedError> {
     if !feed.is_active() || feed.coordinator() != *at.coordinator {
-        return Ok(false);
-    }
-    if !exhaustion::permits(feed, at, playback)? {
         return Ok(false);
     }
     if !requires_order(playback.play_mode.as_deref()) {
