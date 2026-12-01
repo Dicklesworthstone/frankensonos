@@ -17,6 +17,31 @@ public struct QueueSelection: Equatable, Sendable {
     public init() {}
     public static func canSelect(_ item: QueueItem) -> Bool { QueueMove.hasIdentity(item) }
 
+    static func rangeCount(from first: UInt32, through last: UInt32, total: UInt32) throws -> UInt32 {
+        guard first > 0, last >= first, last <= total, last - first < UInt32(QueueMove.maximumCount) else {
+            throw ContractError.invalid("Choose 1 to 100 consecutive positions within the current queue.")
+        }
+        return last - first + 1
+    }
+
+    init(range: QueuePage, from first: UInt32, through last: UInt32, in zone: Zone,
+         visible: QueuePage, offset: UInt32) throws {
+        self.init()
+        try observe(visible, in: zone, offset: offset)
+        let count = try Self.rangeCount(from: first, through: last, total: visible.total)
+        _ = try range.validated(offset: first - 1, limit: count)
+        guard range.total == visible.total, range.items.count == Int(count),
+              let revision, range.revision?.utf8.elementsEqual(revision.utf8) == true,
+              range.playing.map({ $0 > 0 && $0 <= total }) != false,
+              range.items.allSatisfy(QueueMove.hasIdentity),
+              visible.items.filter({ (first...last).contains($0.position) }).allSatisfy({ prior in
+                  QueueMove.sameOccurrence(prior, range.items[Int(prior.position - first)])
+              }) else {
+            throw ContractError.invalid("The selected range is incomplete or the queue changed. Refresh and choose it again.")
+        }
+        items = range.items; playing = range.playing
+    }
+
     public mutating func clear() { self = Self() }
 
     /// A refresh can keep a selection only under the same revision and group.

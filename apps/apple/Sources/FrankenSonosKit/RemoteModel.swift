@@ -318,6 +318,22 @@ public struct RemoteResult: Identifiable, Sendable {
         invalidatePanel(); refreshPanel()
     }
 
+    public func readQueueRange(from first: UInt32, through last: UInt32, in zone: Zone,
+                               visible page: QueuePage, offset: UInt32) async throws -> QueueSelection {
+        let epoch = panelEpoch
+        func current() -> Bool {
+            active && canPrepare && panel == .queue && !panelLoading && house?.isConnected == true &&
+                epoch == panelEpoch && queue == page && queueOffset == offset && selectedZone?.sameGroup(as: zone) == true
+        }
+        let count = try QueueSelection.rangeCount(from: first, through: last, total: page.total)
+        guard current() else { throw ContractError.invalid("Open the current queue before selecting a range.") }
+        try Task.checkCancellation()
+        let range = try await client.queue(zone, offset: first - 1, limit: count)
+        try Task.checkCancellation()
+        guard current() else { throw ContractError.invalid("The displayed queue changed. Choose the range again.") }
+        return try QueueSelection(range: range, from: first, through: last, in: zone, visible: page, offset: offset)
+    }
+
     public func queuePage(offset: UInt32) {
         guard active else { return }
         panel = .queue; queueOffset = offset

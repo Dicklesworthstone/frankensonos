@@ -291,3 +291,20 @@ private actor BlockReader {
         selected.clear(); #expect(selected.isEmpty && selected.zone == nil)
     }
 }
+
+@Test func queueRangeRejectsGapsTruncationStaleRevisionsAndMismatchedVisibleOccurrences() throws {
+    let visible = blockPage(), zone = blockZone(), first: UInt32 = 24, last: UInt32 = 80
+    for bounds: (UInt32, UInt32) in [(0, 24), (24, 23), (1, 101), (25, 121), (.max, .max)] {
+        #expect(throws: ContractError.self) { try QueueSelection.rangeCount(from: bounds.0, through: bounds.1, total: visible.total) }
+    }
+    let full = blockPage(23, size: 57)
+    var replaced = full.items
+    replaced[0] = QueueItem(position: 24, title: "Other copy", uri: "renderer:other", creator: nil, album: nil)
+    for invalid in [blockPage(23, size: 56), blockPage(24, size: 57),
+                    blockPage(23, size: 57, revision: "new"),
+                    QueuePage(total: 120, items: replaced, playing: nil, revision: full.revision)] {
+        #expect(throws: ContractError.self) {
+            try QueueSelection(range: invalid, from: first, through: last, in: zone, visible: visible, offset: 0)
+        }
+    }
+}

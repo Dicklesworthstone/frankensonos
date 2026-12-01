@@ -18,6 +18,8 @@ private func integratedBlockPage(_ offset: UInt32, size: UInt32 = 25, replaced: 
 private actor BlockCommandTransport: DaemonTransport {
     var requests: [URLRequest] = []
     var queueOffsets: [UInt32] = []
+    var rangeReads = false
+    func allowRanges() { rangeReads = true }
     var playing: UInt32? = 2
     func setPlaying(_ value: UInt32?) { playing = value }
     var replaced = false, loseReply = false, shortReceipt = false, blocked = false
@@ -55,19 +57,20 @@ private actor BlockCommandTransport: DaemonTransport {
         if path.hasSuffix("/queue") {
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? []
             let offset = UInt32(query.first { $0.name == "offset" }?.value ?? "")!
-            #expect(query.contains(URLQueryItem(name: "limit", value: "25")))
+            let limit = try #require(UInt32(query.first(where: { $0.name == "limit" })?.value ?? ""))
+            #expect(rangeReads ? (1...100).contains(limit) : limit == 25)
             queueOffsets.append(offset)
             if heldOffset == offset {
                 heldOffset = nil; blocked = true
                 await withCheckedContinuation { gate = $0 }
             }
             let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
-            return HTTPReply(data: try encoder.encode(integratedBlockPage(offset, replaced: replaced, playing: playing)), status: 200)
+            return HTTPReply(data: try encoder.encode(integratedBlockPage(offset, size: limit, replaced: replaced, playing: playing)), status: 200)
         }
         throw ContractError.invalid("Unexpected block test route")
     }
     nonisolated func events(_ request: URLRequest) -> AsyncThrowingStream<EventSignal, Error> {
-        AsyncThrowingStream { $0.finish() }
+        AsyncThrowingStream { $0.yield(.connected) }
     }
 }
 
@@ -207,4 +210,34 @@ private func removalDraft(in zone: Zone, playing: UInt32? = 2) throws -> QueueBl
         await #expect(throws: ContractError.self) { try await session.execute(review) }
         #expect(await transport.writes().count == 1)
     }
+}
+
+@Test @MainActor func selectingAnOffPageQueueRangeUsesOneReadAndRejectsAResultAfterNavigation() async throws {
+    let transport = BlockCommandTransport()
+    await transport.allowRanges()
+    let model = RemoteModel(client: DaemonClient(endpoint: try DaemonEndpoint("https://music.example.test"), transport: transport))
+    model.resume()
+    defer { model.stop() }
+    let until = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.queue == nil || model.house?.isConnected != true || model.panelLoading {
+        guard ContinuousClock.now < until else { throw URLError(.timedOut) }
+        try await Task.sleep(for: .milliseconds(3))
+    }
+    let zone = try #require(model.selectedZone), page = try #require(model.queue)
+    let result = try await model.readQueueRange(from: 24, through: 87, in: zone, visible: page, offset: 0)
+    #expect(result.items.map(\.position) == Array(UInt32(24)...UInt32(87)))
+    let requests = await transport.requests.filter { $0.url?.query?.contains("limit=64") == true }
+    #expect(requests.count == 1 && requests[0].url?.query?.contains("offset=23") == true)
+    #expect(await transport.writes().isEmpty)
+    await transport.hold(23)
+    let task = Task { try await model.readQueueRange(from: 24, through: 87, in: zone, visible: page, offset: 0) }
+    let gateDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while !(await transport.blocked) {
+        guard ContinuousClock.now < gateDeadline else { task.cancel(); throw URLError(.timedOut) }
+        try await Task.sleep(for: .milliseconds(3))
+    }
+    model.queuePage(offset: 25)
+    await transport.release()
+    await #expect(throws: ContractError.self) { try await task.value }
+    #expect(await transport.writes().isEmpty)
 }

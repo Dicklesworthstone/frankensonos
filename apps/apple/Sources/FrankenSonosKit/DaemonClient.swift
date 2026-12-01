@@ -189,9 +189,16 @@ public struct DaemonClient: Sendable {
         return try await get(ZoneState.self, ["zones", address, "state"]).validated(for: zone)
     }
     public func queue(_ zone: Zone, offset: UInt32 = 0) async throws -> QueuePage {
-        try await get(QueuePage.self, ["zones", zone.id.address, "queue"], query: [
-            URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "limit", value: "25")
-        ]).validated(offset: offset)
+        try await queue(zone, offset: offset, limit: 25)
+    }
+
+    func queue(_ zone: Zone, offset: UInt32, limit: UInt32) async throws -> QueuePage {
+        guard (1...UInt32(QueueMove.maximumCount)).contains(limit) else {
+            throw ContractError.invalid("Choose a range of 1 to 100 queue entries.")
+        }
+        return try await get(QueuePage.self, ["zones", zone.id.address, "queue"], query: [
+            URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "limit", value: String(limit))
+        ]).validated(offset: offset, limit: limit)
     }
     public func dj(_ zone: Zone) async throws -> DJStatus {
         try await get(DJStatus.self, ["zones", zone.id.address, "dj"]).validated(for: zone)

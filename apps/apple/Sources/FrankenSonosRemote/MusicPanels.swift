@@ -852,6 +852,19 @@ private enum MusicLibraryMode: String, CaseIterable {
     @Binding var selecting: Bool
     let refreshID: UUID
     @State private var selection = QueueSelection()
+    @State private var firstPosition = ""
+    @State private var lastPosition = ""
+    @State private var rangeRequest: RangeRequest?
+
+    private struct RangeRequest {
+        let id = UUID()
+        let token: UUID
+        let first: UInt32
+        let last: UInt32
+        let zone: Zone
+        let page: QueuePage
+        let offset: UInt32
+    }
     @State private var problem: String?
     private var remote: RemoteModel { bridge.model }
     private var ready: Bool {
@@ -861,7 +874,11 @@ private enum MusicLibraryMode: String, CaseIterable {
     var body: some View {
         content
             .onAppear { observePage() }
-            .onDisappear { selection.clear(); selecting = false; problem = nil }
+            .task(id: rangeRequest?.id) { if let request = rangeRequest { await readRange(request) } }
+            .onChange(of: remote.queueOffset) { _, _ in rangeRequest = nil }
+            .onChange(of: firstPosition) { _, _ in rangeRequest = nil }
+            .onChange(of: lastPosition) { _, _ in rangeRequest = nil }
+            .onDisappear { rangeRequest = nil; selection.clear(); selecting = false; problem = nil }
             .onChange(of: remote.queue) { _, _ in observePage() }
             .onChange(of: remote.panelLoading) { _, loading in if !loading { observePage() } }
             .onChange(of: remote.selectedZone) { _, zone in
@@ -878,7 +895,7 @@ private enum MusicLibraryMode: String, CaseIterable {
         VStack(alignment: .leading, spacing: 12) {
             Button(selecting ? "Done selecting" : "Select queue entries",
                    systemImage: selecting ? "checkmark.circle" : "checklist") {
-                if selecting { selection.clear(); selecting = false; problem = nil }
+                if selecting { rangeRequest = nil; selection.clear(); selecting = false; problem = nil }
                 else if ready, let page = remote.queue, !page.items.isEmpty {
                     selecting = true; problem = nil; observePage()
                 }
@@ -914,7 +931,8 @@ private enum MusicLibraryMode: String, CaseIterable {
                 HStack { selectionButtons(page, zone: zone, offset: offset) }
                 VStack(alignment: .leading) { selectionButtons(page, zone: zone, offset: offset) }
             }
-            blockMoveMenu(page, zone: zone)
+            rangePicker(page, zone: zone, offset: offset)
+            blockMoveMenu(page, zone: zone).disabled(rangeRequest != nil)
             let token = selection.id
             Button("Review removing selected entries", systemImage: "trash", role: .destructive) {
                 guard isVisible(page, zone: zone, offset: offset), selection.isCurrent(token, page: page, zone: zone) else { return }
@@ -923,7 +941,43 @@ private enum MusicLibraryMode: String, CaseIterable {
                     remote.prepare(.queueRemoveBlock(removal), in: zone)
                     selection.clear(); selecting = false; problem = nil
                 } catch { problem = error.localizedDescription }
-            }.buttonStyle(.bordered).disabled(!ready || !selection.isContiguous || !selection.isCurrent(token, page: page, zone: zone))
+            }.buttonStyle(.bordered).disabled(rangeRequest != nil || !ready || !selection.isContiguous || !selection.isCurrent(token, page: page, zone: zone))
+        }
+    }
+
+    private func rangePicker(_ page: QueuePage, zone: Zone, offset: UInt32) -> some View {
+        DisclosureGroup("Select by queue position") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    TextField("First position", text: $firstPosition)
+                    TextField("Last position", text: $lastPosition)
+                }.textFieldStyle(.roundedBorder)
+                Button(rangeRequest == nil ? "Read and select range" : "Reading range…") {
+                    guard isVisible(page, zone: zone, offset: offset),
+                          let first = UInt32(firstPosition), let last = UInt32(lastPosition) else {
+                        problem = "Enter the first and last positions as whole numbers."; return
+                    }
+                    problem = nil
+                    rangeRequest = RangeRequest(token: selection.id, first: first, last: last, zone: zone, page: page, offset: offset)
+                }.buttonStyle(.bordered).disabled(!ready || rangeRequest != nil)
+                Text("Both positions are included. A successful read replaces the current selection.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func readRange(_ request: RangeRequest) async {
+        defer { if rangeRequest?.id == request.id { rangeRequest = nil } }
+        do {
+            let chosen = try await remote.readQueueRange(from: request.first, through: request.last,
+                in: request.zone, visible: request.page, offset: request.offset)
+            guard !Task.isCancelled, rangeRequest?.id == request.id, selection.id == request.token,
+                  isVisible(request.page, zone: request.zone, offset: request.offset) else { return }
+            selection = chosen; problem = nil
+        } catch {
+            if !Task.isCancelled && rangeRequest?.id == request.id && selection.id == request.token {
+                problem = error.localizedDescription
+            }
         }
     }
 
@@ -997,6 +1051,7 @@ private enum MusicLibraryMode: String, CaseIterable {
     }
 
     private func retire() {
+        rangeRequest = nil
         if !selection.isEmpty { problem = "The queue or connection was invalidated. Select entries again after it refreshes." }
         selection.clear()
     }
