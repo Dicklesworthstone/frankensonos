@@ -3,6 +3,7 @@
 //! destructive operation; an unplayable item must not silently shift positions.
 
 use super::{MoveError, ip};
+use crate::queue_source::destination::Destination;
 use crate::queue_source::native;
 use crate::queue_source::native::replay as native_replay;
 use crate::snapshot::{SnapshotSource, ZoneSnapshot};
@@ -387,15 +388,25 @@ impl Prepared {
         }
     }
 
-    /// Group joins can settle after playback was started. Recheck the exact
-    /// copied source and queue before allowing that wait to release the origin.
+    /// Recheck the copied source, queue revision and playback intent before
+    /// stopping the origin, including after waiting for other rooms to join.
     pub(super) fn confirm_destination<T: Transport + ?Sized>(
         &self,
         t: &T,
         host: IpAddr,
         target: &PlayerId,
         revision: Option<u32>,
+        original_group: Option<&Destination>,
     ) -> Result<(), MoveError> {
+        let destination = Destination::read(t, host, target)?;
+        if original_group.is_some_and(|original| !original.same_group(&destination)) {
+            return Err(invalid("the copied playback group changed before release"));
+        }
+        if let Source::Uri { item, .. } = &self.source
+            && !destination.has_source(&item.uri, &item.metadata)
+        {
+            return Err(invalid("the copied source changed before release"));
+        }
         verify::playback(
             t,
             host,
@@ -432,7 +443,9 @@ impl Prepared {
             self,
             revision,
             self.origin_verified_at.elapsed(),
-        )
+        )?;
+        destination.confirm(t, host, target)?;
+        Ok(())
     }
 
     /// Finish relocation only after the original playback is still proven
@@ -442,6 +455,7 @@ impl Prepared {
         t: &T,
         households: &[HouseholdState],
         snap: &ZoneSnapshot,
+        confirm_destination: impl FnOnce() -> Result<(), MoveError>,
     ) -> Result<(), MoveError> {
         let positioned = matches!(
             self.source,
@@ -457,7 +471,10 @@ impl Prepared {
             &snap.coordinator,
             positioned,
             self.play_mode.is_some(),
-            || self.confirm_origin(t, households, snap),
+            || {
+                confirm_destination()?;
+                self.confirm_origin(t, households, snap)
+            },
         )
     }
 }

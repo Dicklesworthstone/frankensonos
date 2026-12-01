@@ -396,3 +396,83 @@ fn moving_between_grouped_followers_keeps_the_source_if_the_destination_left() {
         kitchen
     );
 }
+
+#[test]
+fn copying_keeps_the_original_playing_if_the_destination_changes_during_release() {
+    use fsonos_proto::{ProtoError, Transport};
+    use std::cell::Cell;
+    use std::net::IpAddr;
+
+    struct EditDuringRelease {
+        inner: SimLan,
+        origin: IpAddr,
+        destination: IpAddr,
+        started: Cell<bool>,
+        edited: Cell<bool>,
+        append: bool,
+    }
+
+    impl Transport for EditDuringRelease {
+        fn http_get(&self, url: &str) -> Result<String, ProtoError> {
+            self.inner.http_get(url)
+        }
+
+        fn soap_post(
+            &self,
+            host: IpAddr,
+            path: &str,
+            action: &str,
+            body: &str,
+        ) -> Result<String, ProtoError> {
+            let name = action.trim_matches('"').rsplit('#').next().unwrap();
+            if host == self.origin
+                && name.starts_with("Get")
+                && self.started.get()
+                && !self.edited.replace(true)
+            {
+                if self.append {
+                    fsonos_proto::control::add_uri_to_queue(
+                        &self.inner,
+                        self.destination,
+                        "x-file-cifs://example.invalid/new-track.flac",
+                        "",
+                        false,
+                    )?;
+                } else {
+                    fsonos_proto::control::pause(&self.inner, self.destination)?;
+                }
+            }
+            let reply = self.inner.soap_post(host, path, action, body)?;
+            if host == self.destination && name == "Play" {
+                self.started.set(true);
+            }
+            Ok(reply)
+        }
+    }
+
+    for append in [false, true] {
+        let sim = sim();
+        let lan = sim.lan();
+        play_queue(&sim, &lan, "Kitchen");
+        let h = houses(&sim, &lan);
+        let from = resolve_room(&h, "Kitchen").unwrap();
+        let to = resolve_room(&h, "Living Room").unwrap();
+        let t = EditDuringRelease {
+            inner: sim.lan(),
+            origin: from.coordinator.ip,
+            destination: to.coordinator.ip,
+            started: Cell::new(false),
+            edited: Cell::new(false),
+            append,
+        };
+        let since = sim.soap_log().len();
+        assert!(moving::copy_playback(&t, &h, &from, &to).is_err());
+        assert!(t.edited.get());
+        assert_eq!(playing(&lan, &h, "Kitchen").0, TransportState::Playing);
+        assert!(
+            sim.soap_log()[since..]
+                .iter()
+                .all(|entry| entry.room != "Kitchen" || entry.action != "Stop")
+        );
+    }
+}

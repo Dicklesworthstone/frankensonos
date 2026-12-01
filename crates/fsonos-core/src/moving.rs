@@ -19,6 +19,7 @@
 //! [`rekey_dj_session`] from the old coordinator to [`coordinator_now`] of the
 //! target, as the surfaces do (a DJ feeding the queue moves its feed too).
 
+use crate::queue_source::destination::Destination;
 use crate::rooms::ControlTarget;
 use crate::snapshot;
 use crate::store::{Store, StoreError};
@@ -268,9 +269,10 @@ fn replay_instead_of_delegating<T: Transport + ?Sized>(
         arrived.extend(players.iter().cloned());
     }
     layout.confirm_replay(t, join_deadline.saturating_sub(started.elapsed()))?;
-    prepared.confirm_destination(t, target_host, target, revision)?;
-    layout.confirm_replay(t, Duration::ZERO)?;
-    prepared.release_origin(t, households, &snap)?;
+    prepared.release_origin(t, households, &snap, || {
+        prepared.confirm_destination(t, target_host, target, revision, None)?;
+        layout.confirm_replay(t, Duration::ZERO)
+    })?;
     Ok(true)
 }
 
@@ -301,8 +303,13 @@ pub fn copy_playback<T: Transport + ?Sized>(
     if prepared.is_empty() {
         return Ok(report);
     }
-    let _revision = prepared.apply(t, households, &snap, to.coordinator.ip, &to.coordinator.id)?;
-    prepared.release_origin(t, households, &snap)?;
+    let host = to.coordinator.ip;
+    let target = &to.coordinator.id;
+    let destination = Destination::read(t, host, target)?;
+    let revision = prepared.apply(t, households, &snap, host, target)?;
+    prepared.release_origin(t, households, &snap, || {
+        prepared.confirm_destination(t, host, target, revision, Some(&destination))
+    })?;
     report.method = MoveMethod::Copied;
     report.new_coordinator.clone_from(&to.coordinator.id);
     Ok(report)

@@ -223,16 +223,6 @@ impl Playback {
         }
     }
 
-    fn step<T: Transport + ?Sized>(
-        &self,
-        t: &T,
-        host: IpAddr,
-        target: &PlayerId,
-        step: Step<'_>,
-    ) -> Result<Self, MoveError> {
-        self.step_checked(t, host, target, step, || Ok(()))
-    }
-
     fn step_checked<T: Transport + ?Sized>(
         &self,
         t: &T,
@@ -308,6 +298,7 @@ pub(super) fn release<T: Transport + ?Sized>(
 ) -> Result<(), MoveError> {
     let mut playback = Playback::read(t, host, origin, mode_known)?;
     playback.positioned |= positioned;
-    verify_origin()?;
-    playback.step(t, host, origin, Step::Stop).map(drop)
+    playback
+        .step_checked(t, host, origin, Step::Stop, verify_origin)
+        .map(drop)
 }
