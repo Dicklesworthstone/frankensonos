@@ -37,11 +37,13 @@ private actor SpotifyStub: DaemonTransport {
     var imported = false, partial = false
     var redirect = testRedirect
     var requests: [URLRequest] = []
+    var syncReadTimes: [ContinuousClock.Instant] = []
     var overrides: [String: HTTPReply] = [:]
     var losePosts = false
     var blocked = false
     var inFlight = 0, maximumInFlight = 0
     private var gatePath: String?
+    private var matchesBeforeHold = 0
     private var gate: CheckedContinuation<Void, Never>?
 
     func setAuth(signed: Bool, pending: Bool) { signedIn = signed; self.pending = pending }
@@ -51,7 +53,9 @@ private actor SpotifyStub: DaemonTransport {
     func setRedirect(_ value: String) { redirect = value }
     func override(_ key: String, _ reply: HTTPReply?) { overrides[key] = reply }
     func loseWrites() { losePosts = true }
-    func hold(_ path: String) { gatePath = path; blocked = false }
+    func hold(_ path: String, afterMatches: Int = 0) {
+        gatePath = path; matchesBeforeHold = afterMatches; blocked = false
+    }
     func release() { let saved = gate; gate = nil; blocked = false; saved?.resume() }
     func writes() -> [URLRequest] { requests.filter { $0.httpMethod == "POST" } }
     func count(_ path: String) -> Int { requests.filter { $0.url?.path == path }.count }
@@ -59,6 +63,7 @@ private actor SpotifyStub: DaemonTransport {
         requests.append(request); inFlight += 1; maximumInFlight = max(maximumInFlight, inFlight)
         defer { inFlight -= 1 }
         let key = (request.httpMethod ?? "GET") + " " + request.url!.path
+        if key == "GET /dj/sync" { syncReadTimes.append(.now) }
         let reply: HTTPReply
         if let overridden = overrides[key] { reply = overridden }
         else {
@@ -73,9 +78,13 @@ private actor SpotifyStub: DaemonTransport {
             }
         }
         if gatePath == key {
-            gatePath = nil; blocked = true
-            // Deliberately ignore cancellation until the test releases I/O.
-            await withCheckedContinuation { gate = $0 }
+            if matchesBeforeHold > 0 {
+                matchesBeforeHold -= 1
+            } else {
+                gatePath = nil; blocked = true
+                // Deliberately ignore cancellation until the test releases I/O.
+                await withCheckedContinuation { gate = $0 }
+            }
         }
         if request.httpMethod == "POST" && losePosts {
             throw NSError(domain: "Synthetic callback echo", code: 1,
@@ -529,15 +538,23 @@ private func gate(_ stub: SpotifyStub) async throws {
 @Test @MainActor func spotifyFailureRetriesOnlyReadsAndStopsOnSuspension() async throws {
     let stub = SpotifyStub()
     await stub.override("GET /dj/sync", HTTPReply(data: Data(), status: 503))
-    let model = try await ready(stub, poll: .milliseconds(30))
+    await stub.hold("GET /dj/sync", afterMatches: 2)
+    let model = try SpotifySetupModel(client: client(stub),
+        timing: .init(poll: .milliseconds(30), maximumRetry: .milliseconds(320)))
     defer { model.stop() }
-    try await Task.sleep(for: .milliseconds(250))
-    let count = await stub.count("/dj/sync")
-    #expect(count >= 3 && count <= 5)
+    model.resume()
+    try await gate(stub)
+    let times = await stub.syncReadTimes
+    try #require(times.count == 3)
+    #expect(times[0].duration(to: times[1]) >= .milliseconds(30))
+    #expect(times[1].duration(to: times[2]) >= .milliseconds(60))
+
     model.suspend()
+    await stub.release()
     try await eventually { model.activity == .idle }
     let stopped = await stub.requests.count
-    try await Task.sleep(for: .milliseconds(70))
+    // The next retry would have a 120 ms delay.
+    try await Task.sleep(for: .milliseconds(160))
     #expect(await stub.requests.count == stopped)
     #expect(await stub.writes().isEmpty)
 }
