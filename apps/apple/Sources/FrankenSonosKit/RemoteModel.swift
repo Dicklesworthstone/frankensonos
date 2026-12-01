@@ -98,6 +98,7 @@ public struct RemoteResult: Identifiable, Sendable {
     private var lifecycle: Task<Void, Never>?
     private var actionTask: Task<Void, Never>?
     private var preparingCommand: NativeCommand?
+    private var overviewReviewZone: Zone?
     private var cancellation: Task<Void, Never>?
     private var panelTask: Task<Void, Never>?
     private var epoch: UInt64 = 0
@@ -531,6 +532,18 @@ public struct RemoteResult: Identifiable, Sendable {
     public func prepare(_ command: NativeCommand, in expectedZone: Zone? = nil) {
         if case .announceJob = command, !announcements.canStart { return }
         guard canPrepare, let zone = selectedZone, expectedZone.map({ $0.sameGroup(as: zone) }) != false else { return }
+        prepare(command, in: zone, overview: nil)
+    }
+
+    /// Overview actions belong to their own group, independently of which
+    /// room the listener has open or which other room reads are still pending.
+    public func preparePlayback(_ group: PlaybackOverview.Group) {
+        guard canSchedule, let command = group.transportCommand else { return }
+        overviewReviewZone = group.zone
+        prepare(command, in: group.zone, overview: group)
+    }
+
+    private func prepare(_ command: NativeCommand, in zone: Zone, overview: PlaybackOverview.Group?) {
         let target = RoomID(household: zone.household, room: command.room ?? zone.coordinatorRoom)
         actionPhase = .preparing; preparingCommand = command
         let token = epoch, barrier = cancellation, commands = commands
@@ -539,7 +552,7 @@ public struct RemoteResult: Identifiable, Sendable {
             await barrier?.value
             do {
                 try Task.checkCancellation()
-                let review = try await commands.prepare(command, in: zone)
+                let review = try await commands.prepare(command, in: zone, overview: overview)
                 guard let self, self.epoch == token && self.active && !Task.isCancelled else { return }
                 self.review = review
             } catch {
@@ -553,6 +566,7 @@ public struct RemoteResult: Identifiable, Sendable {
 
     public func confirm(_ id: UUID) {
         guard active, actionPhase == .idle, let reviewed = review, reviewed.id == id else { return }
+        overviewReviewZone = nil
         review = nil; actionPhase = .confirming
         if case .sonosPlaylistTracks = reviewed.command { sonosPlaylistTracks.clear() }
         if case .queueSelection = reviewed.command { queueCopy.clear() }
@@ -591,7 +605,7 @@ public struct RemoteResult: Identifiable, Sendable {
         playlistManagement.cancel()
         favoriteManagement.cancel()
         announcements.cancelReview()
-        epoch &+= 1; review = nil; preparingCommand = nil
+        epoch &+= 1; review = nil; preparingCommand = nil; overviewReviewZone = nil
         scheduleReview = nil; undoReview = nil; sceneMutationReview = nil
         actionTask?.cancel()
         let previous = cancellation, commands = commands
@@ -601,7 +615,10 @@ public struct RemoteResult: Identifiable, Sendable {
 
     public func dismissResult() { result = nil }
 
-    private func actionFinished() { actionTask = nil; preparingCommand = nil; scheduleAction = false; undoAction = false; sceneMutationAction = false; actionPhase = .idle }
+    private func actionFinished() {
+        if review == nil { overviewReviewZone = nil }
+        actionTask = nil; preparingCommand = nil; scheduleAction = false; undoAction = false; sceneMutationAction = false; actionPhase = .idle
+    }
 
     private func receive(_ value: LiveHouseView) {
         guard !stopped else { return }
@@ -615,6 +632,8 @@ public struct RemoteResult: Identifiable, Sendable {
             choseInitialRoom = true; selectedRoom = first.id
         }
         let newZone = selectedZone
+        if let expected = overviewReviewZone, let snapshot = value.snapshot,
+           !snapshot.zones.contains(where: { $0.sameGroup(as: expected) }) { cancelReview() }
         if actionPhase != .confirming, let review,
            review.playlistDestinations.contains(where: { destination in
                value.snapshot?.zones.contains(where: { $0.sameGroup(as: destination.zone) }) != true
@@ -629,7 +648,7 @@ public struct RemoteResult: Identifiable, Sendable {
             // Explicit selection changes and suspension still cancel requests.
             if playlistManagement.phase != .confirming { playlistManagement.cancel() }
             if favoriteManagement.phase != .confirming { favoriteManagement.cancel() }
-            if !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && !announcements.isEngaged && actionPhase != .confirming && !scheduleAction && scheduleReview == nil && !undoAction && undoReview == nil && !sceneMutationAction && sceneMutationReview == nil { cancelReview() }
+            if overviewReviewZone == nil && !preferences.isEngaged && !playlistManagement.isEngaged && !favoriteManagement.isEngaged && !announcements.isEngaged && actionPhase != .confirming && !scheduleAction && scheduleReview == nil && !undoAction && undoReview == nil && !sceneMutationAction && sceneMutationReview == nil { cancelReview() }
             queueOffset = 0
             invalidatePanel(); refreshPanel()
         } else if active && value.panelRevision != (previous?.panelRevision ?? 0) {

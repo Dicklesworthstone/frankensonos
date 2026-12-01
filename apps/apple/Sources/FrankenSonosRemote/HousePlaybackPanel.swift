@@ -40,6 +40,11 @@ import FrankenSonosKit
                         }
                         if let error = group.transportError { Text(error).font(.caption).foregroundStyle(.secondary) }
                         if let error = group.trackError { Text("Track unavailable: \(error)").font(.caption).foregroundStyle(.secondary) }
+                        if let title = group.transportTitle {
+                            Button(title) { model.preparePlayback(group) }
+                                .buttonStyle(.borderedProminent).disabled(!model.canSchedule || loading)
+                                .accessibilityHint("Review playback for \(group.zone.title) in \(group.zone.household).")
+                        }
                         Button("Open in Listen") {
                             if model.selectPlaybackGroup(group) { openListen() }
                             else { problem = "This group is missing from the room list or its membership changed. Refresh the house and try again." }
@@ -51,6 +56,9 @@ import FrankenSonosKit
             }
         }
         .remoteCard()
+        .onChange(of: model.result?.id) { _, result in
+            if result != nil { request = UUID() }
+        }
         .task(id: model.active ? request : nil) {
             guard model.active else { return }
             loading = true; problem = nil

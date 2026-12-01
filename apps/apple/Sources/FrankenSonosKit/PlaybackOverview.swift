@@ -18,6 +18,17 @@ public struct PlaybackOverview: Decodable, Sendable {
                       transportStatus: transportStatus, trackError: trackError)
         }
         public var playbackLabel: String { transportError == nil ? playback.playbackLabel : "Transport unavailable" }
+
+        var transportCommand: NativeCommand? {
+            guard transportError == nil, trackError == nil, !playback.hasPlaybackError else { return nil }
+            switch zone.transportState {
+            case "playing": return .pause
+            case "paused": return .resume
+            case "stopped" where track != nil: return .resume
+            default: return nil
+            }
+        }
+        public var transportTitle: String? { transportCommand?.title }
     }
 
     public let groups: [Group]
@@ -41,5 +52,20 @@ public struct PlaybackOverview: Decodable, Sendable {
 extension DaemonClient {
     public func playbackOverview() async throws -> PlaybackOverview {
         try await get(PlaybackOverview.self, ["now-playing"], timeout: 45).validated()
+    }
+
+    /// Resolve the displayed coordinator to a single physical group. Its
+    /// revision also covers members with reused names or a replaced speaker.
+    func playbackAudience(in zone: Zone) async throws -> SonosPlaylistAudience {
+        let target = zone.id.address
+        let audience = try await get(SonosPlaylistAudience.self, ["rooms", "resolve"],
+                                     query: [URLQueryItem(name: "target", value: target)])
+        let groups = try audience.zones(for: nil, target: target, in: [zone])
+        guard audience.matched == "room", groups.count == 1, audience.rooms.count == 1,
+              let room = audience.rooms.first, room.room == zone.coordinatorRoom,
+              room.household == zone.household, room.player == room.coordinator else {
+            throw ContractError.invalid("This room no longer identifies the displayed group. Refresh playback.")
+        }
+        return audience
     }
 }

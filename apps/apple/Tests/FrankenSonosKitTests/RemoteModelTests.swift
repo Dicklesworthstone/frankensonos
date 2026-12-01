@@ -25,6 +25,33 @@ private actor ScreenLayout {
     #expect(await transport.base.writes().isEmpty)
 }
 
+@Test @MainActor func overviewCanPauseTheExactGroupWhileAnUnrelatedRoomBlocksTheHouseSnapshot() async throws {
+    let transport = ScreenTransport()
+    let client = DaemonClient(endpoint: try DaemonEndpoint("https://music.example.test"), transport: transport)
+    let model = RemoteModel(client: client)
+    await transport.base.blockNext("/zones/Hall@TEST-A/state")
+    model.resume()
+    defer {
+        model.stop()
+        Task { await transport.base.release() }
+    }
+    try await waitForReviewGate(transport.base)
+    #expect(model.house?.snapshot == nil)
+    let group = try overviewTransportRow()
+    model.preparePlayback(group)
+    try await screenEventually { model.review != nil && model.actionPhase == .idle }
+    let review = try #require(model.review)
+    #expect(review.zone.id == RoomID(household: "TEST-B", room: "Studio"))
+    #expect(await transport.base.writes().isEmpty)
+    model.confirm(review.id); model.confirm(review.id)
+    try await screenEventually { model.result != nil && model.actionPhase == .idle }
+    #expect(model.result?.kind == .confirmed && model.result?.target == group.id)
+    let writes = await transport.base.writes()
+    #expect(writes.count == 1 && writes.first?.url?.path == "/pause")
+    let body = try JSONDecoder().decode([String: String].self, from: #require(writes.first?.httpBody))
+    #expect(body == ["zone": "Studio@TEST-B", "expected_revision": String(repeating: "a", count: 64)])
+}
+
 private final class ScreenTransport: DaemonTransport, Sendable {
     let base = ReviewTransport()
     let layout = ScreenLayout()

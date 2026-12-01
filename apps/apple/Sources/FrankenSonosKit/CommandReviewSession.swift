@@ -14,6 +14,7 @@ public struct CommandReview: Identifiable, Sendable {
     public let playlistDestinations: [SonosPlaylistDestinationReview]
     public let observedAt: Date
     fileprivate let observation: CommandObservation
+    fileprivate let playbackAudience: SonosPlaylistAudience?
 }
 
 /// The write side of a native remote. Observations are read before review and
@@ -34,20 +35,29 @@ public actor CommandReviewSession {
     public func cancel() { generation &+= 1; pending = nil }
 
     public func prepare(_ command: NativeCommand, in zone: Zone) async throws -> CommandReview {
+        try await prepare(command, in: zone, overview: nil)
+    }
+
+    func prepare(_ command: NativeCommand, in zone: Zone, overview: PlaybackOverview.Group?) async throws -> CommandReview {
         guard !busy else { throw ContractError.invalid("An action is still being checked or sent.") }
         busy = true
         defer { busy = false }
         generation &+= 1; pending = nil
         let token = generation
         _ = try command.payload(in: zone)
+        let audience = overview == nil ? nil : try await client.playbackAudience(in: zone)
         let observed = try await CommandObservation.read(client, command: command, zone: zone)
         try check(token)
         let bound = try observed.boundCommand(command)
+        let state = try observed.state(for: command, in: zone)
+        if let overview, !overview.playback.samePlayback(as: state) {
+            throw ContractError.invalid("Playback changed since this group was displayed. Refresh playback and choose it again.")
+        }
         let review = CommandReview(id: UUID(), command: bound, zone: zone,
-                                   state: try observed.state(for: command, in: zone),
+                                   state: state,
                                    dj: observed.dj, favorite: observed.favorite, sleepTimer: observed.sleepTimer,
                                    playlistDestinations: observed.playlistTargets?.destinations.map(\.review) ?? [],
-                                   observedAt: Date(), observation: observed)
+                                   observedAt: Date(), observation: observed, playbackAudience: audience)
         pending = review.id
         return review
     }
@@ -61,8 +71,14 @@ public actor CommandReviewSession {
         let token = generation
         let current = try await CommandObservation.read(client, command: review.command, zone: review.zone)
         try review.observation.validate(current, command: review.command, zone: review.zone)
+        if let audience = review.playbackAudience {
+            let latest = try await client.playbackAudience(in: review.zone)
+            guard audience.matches(latest) else {
+                throw ContractError.invalid("The group's physical speakers changed. Refresh playback and review the group again.")
+            }
+        }
         try check(token)
-        return try await client.perform(review.command, in: review.zone)
+        return try await client.perform(review.command, in: review.zone, playbackAudience: review.playbackAudience)
     }
 
     private func check(_ token: UInt64) throws {

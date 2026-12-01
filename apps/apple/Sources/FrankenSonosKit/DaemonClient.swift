@@ -232,6 +232,10 @@ public struct DaemonClient: Sendable {
     }
     /// No command is retried, redirected, queued offline, or replayed after reconnect.
     public func perform(_ command: NativeCommand, in zone: Zone) async throws -> CommandReceipt {
+        try await perform(command, in: zone, playbackAudience: nil)
+    }
+
+    func perform(_ command: NativeCommand, in zone: Zone, playbackAudience: SonosPlaylistAudience?) async throws -> CommandReceipt {
         try Task.checkCancellation()
         if case .cachedTracks(let selection) = command, !selection.isBound {
             throw ContractError.invalid("Review these selected tracks and their destination queue before sending.")
@@ -251,11 +255,14 @@ public struct DaemonClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(payload.body)
+        var body = payload.body
+        if let playbackAudience { body["expected_revision"] = .string(playbackAudience.revision) }
+        request.httpBody = try JSONEncoder().encode(body)
         try Task.checkCancellation()
         do {
             let reply = try await transport.send(request)
             if !(200..<300).contains(reply.status) {
+                if let failure = try playbackAudience?.playbackFailure(reply.data) { throw failure }
                 switch command {
                 case .pauseEverywhere(let pause):
                     if let failure = try pause.audience?.playbackFailure(reply.data) { throw failure }
@@ -269,6 +276,7 @@ public struct DaemonClient: Sendable {
                 }
             }
             try Self.check(reply)
+            if let playbackAudience { return try playbackAudience.playbackReceipt(reply.data) }
             return try command.receipt(reply.data, in: zone)
         } catch {
             // Once handed to URLSession, even cancellation is not evidence of no effect.

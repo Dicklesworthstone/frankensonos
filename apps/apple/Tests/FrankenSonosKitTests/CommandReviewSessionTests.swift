@@ -93,9 +93,10 @@ actor ReviewTransport: DaemonTransport {
         }
         if path == "/rooms/resolve" {
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            #expect(query?.first(where: { $0.name == "target" })?.value == "everywhere")
+            let target = try #require(query?.first(where: { $0.name == "target" })?.value)
+            let everywhere = target == "everywhere"
             var rooms: [[String: String]] = []
-            let groups: [[String: Any]] = zones().map { group in
+            let groups: [[String: Any]] = zones().filter { everywhere || $0.id.address == target }.map { group in
                 let members = group.members.map { name in
                     ["household": group.household, "room": name,
                      "player": RoomID(household: group.household, room: name).address,
@@ -103,11 +104,15 @@ actor ReviewTransport: DaemonTransport {
                 }
                 // A grouped member without an address is absent from the
                 // individually addressable rooms but remains in the group.
-                rooms.append(contentsOf: members.filter { $0["room"] != "Hall" || group.household != "TEST-A" })
+                if everywhere {
+                    rooms.append(contentsOf: members.filter { $0["room"] != "Hall" || group.household != "TEST-A" })
+                } else {
+                    rooms.append(contentsOf: members.filter { $0["player"] == target })
+                }
                 return ["household": group.household, "coordinator": group.id.address,
                         "coordinator_room": group.coordinatorRoom, "members": members]
             }
-            return try json(["target": "everywhere", "matched": "everywhere", "revision": houseRevision,
+            return try json(["target": target, "matched": everywhere ? "everywhere" : "room", "revision": houseRevision,
                              "groups": groups, "rooms": rooms])
         }
         if path == "/zones" {
