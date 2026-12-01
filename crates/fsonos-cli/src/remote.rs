@@ -693,6 +693,7 @@ fn routable(command: &Command) -> bool {
         Command::Discover
             | Command::Zones { .. }
             | Command::Search { .. }
+            | Command::NowPlaying
             | Command::Status { .. }
             | Command::Rooms { alias: None }
             | Command::Favorites { .. }
@@ -741,6 +742,7 @@ pub fn run(global: &GlobalArgs, command: &Command) -> anyhow::Result<bool> {
         )?,
         Command::Discover
         | Command::Zones { .. }
+        | Command::NowPlaying
         | Command::Status { .. }
         | Command::Rooms { alias: None }
         | Command::Favorites { .. }
@@ -855,6 +857,10 @@ fn read(daemon: &Daemon, global: &GlobalArgs, command: &Command) -> anyhow::Resu
             let zones: Vec<ZoneDto> = daemon.get("/zones")?;
             remember_rooms(global, zones.iter().flat_map(|z| z.members.iter().cloned()));
             emit(json, &zones, |z| direct::zones_text(z))?;
+        }
+        Command::NowPlaying => {
+            let report: fsonos_api::NowPlayingDto = daemon.get("/now-playing")?;
+            emit(json, &report, fsonos_api::NowPlayingDto::summary)?;
         }
         Command::Status { zone } => {
             let state: ZoneStateDto = daemon.get(&format!("/zones/{}/state", pct(zone)))?;

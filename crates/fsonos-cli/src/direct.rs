@@ -222,6 +222,11 @@ impl Direct {
         self.surface.zone(&Client::Cli, room)
     }
 
+    pub fn now_playing(&self) -> Result<fsonos_api::NowPlayingDto, Failure> {
+        self.households()?;
+        self.surface.now_playing(&Client::Cli)
+    }
+
     /// What `zone` is doing right now.
     pub fn status(&self, zone: &str) -> Result<ZoneStateDto, Failure> {
         self.households()?;

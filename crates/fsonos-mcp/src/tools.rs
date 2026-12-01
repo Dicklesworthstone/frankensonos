@@ -684,6 +684,13 @@ impl Backend {
         })
     }
 
+    pub fn now_playing(&self) -> McpResult<FinalCallToolResult> {
+        respond(|| {
+            let report = self.read("/now-playing", || self.surface.now_playing(&self.client))?;
+            Ok((report.summary(), report))
+        })
+    }
+
     /// The `list_zones` tool.
     /// The `list_rooms` tool.
     pub fn list_rooms(&self) -> McpResult<FinalCallToolResult> {
@@ -991,6 +998,14 @@ async fn get_queue(
 )]
 async fn list_rooms(ctx: &McpContext) -> McpResult<CompleteResult<FinalCallToolResult>> {
     with_backend_off_thread(ctx, Backend::list_rooms).await
+}
+
+#[tool(
+    description = "Read what is playing across the house in one request. Each group appears once with its household, member rooms, transport status, and current track or station. An unavailable room or track has its own error. Use get_zone_state for the volume or settings of one room.",
+    annotations(read_only, idempotent)
+)]
+async fn get_now_playing(ctx: &McpContext) -> McpResult<CompleteResult<FinalCallToolResult>> {
+    with_backend_off_thread(ctx, Backend::now_playing).await
 }
 
 #[tool(

@@ -229,6 +229,7 @@ fn configured_server(
         Profile::Essentials => builder,
         Profile::Full => builder
             .tool(Echo)
+            .tool(tools::GetNowPlaying)
             .tool(tools::ListRooms)
             .tool(tools::ListPlayers)
             .tool(tools::ResolveRooms)

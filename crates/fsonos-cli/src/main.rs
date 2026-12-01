@@ -141,6 +141,8 @@ enum Command {
     SpotifySearch(spotify_search_cmd::SpotifySearchArgs),
     /// What a room is doing: its group, the track or station, its volume.
     Status { zone: String },
+    /// Show the current music and transport state of every group in the house.
+    NowPlaying,
     /// List the Sonos favorites of a room's household, numbered.
     Favorites { zone: String },
     /// Preview the current native track or station before saving it to My Sonos.
@@ -677,6 +679,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             &search_request(&query, zone.as_deref(), limit),
             &Direct::survey(global)?,
         ),
+        Command::NowPlaying => {
+            let report = Direct::survey(global)?.now_playing()?;
+            emit(global.json, &report, fsonos_api::NowPlayingDto::summary)
+        }
         Command::Status { zone } => {
             let state = Direct::survey(global)?.status(&zone)?;
             emit(global.json, &state, direct::status_text)
@@ -1159,6 +1165,7 @@ fn plan_for<'a>(
         | Command::Search { .. }
         | Command::SpotifySearch(_)
         | Command::Doctor(_)
+        | Command::NowPlaying
         | Command::Status { .. }
         | Command::Favorites { .. }
         | Command::FavoriteCurrent { .. }

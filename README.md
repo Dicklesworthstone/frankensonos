@@ -156,6 +156,12 @@ are rejected before changing the active source.
 
 ### Playback errors and DJ recovery
 
+`fsonos now-playing --json`, `GET /now-playing`, and the full MCP profile’s
+`get_now_playing` report one row per group. Each row includes the household,
+rooms, transport, and current track or station. A failed read stays with its
+group, so the rest of the house remains visible. Policy allowlists for this
+read use `get_now_playing`, `list_zones`, and `get_zone_state`.
+
 `fsonos status ROOM`, API state, MCP and live events expose the speaker's
 reported transport status. `ERROR_OCCURRED` is distinct from an ordinary
 stop; an absent status means unknown. Phone and dashboard views display the
@@ -220,6 +226,7 @@ See [Listening history](docs/LISTENING_HISTORY.md).
 ```bash
 fsonos discover                                   # every player on the LAN, S1 and S2
 fsonos zones                                      # the groups and what each is doing
+fsonos now-playing                                # current music in every group across both households
 fsonos play "Living Room" --favorite "Morning"    # a Sonos favorite (or a URI, or --search "bwv 988")
 fsonos play all@S2 --favorite "Morning"           # the favorite on every existing S2 group
 fsonos playlists Kitchen                         # playlists saved on this Sonos household
