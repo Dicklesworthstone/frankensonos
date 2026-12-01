@@ -5,7 +5,7 @@
 use super::{JOIN_POLL, MoveError};
 use fsonos_proto::control::{self, MediaInfo, PositionInfo, TransportInfo};
 use fsonos_proto::soap::{self, AV_TRANSPORT};
-use fsonos_proto::topology::{ZoneGroupInfo, ZoneGroupState, get_zone_group_state};
+use fsonos_proto::topology::{ZoneGroupInfo, ZoneGroupState};
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{PlayerId, TransportState};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +55,8 @@ pub(super) struct Layout {
     pub(super) rooms: BTreeMap<String, Members>,
     source: PlayerId,
     target: PlayerId,
+    source_host: IpAddr,
+    target_host: IpAddr,
     original: Members,
     retained: Members,
     moved: Members,
@@ -72,6 +74,8 @@ impl Layout {
         state: &ZoneGroupState,
         source: &PlayerId,
         target: &PlayerId,
+        source_host: IpAddr,
+        target_host: IpAddr,
     ) -> Result<Self, MoveError> {
         crate::topology::validate(state)?;
         let original_group = group(state, source).ok_or_else(changed)?;
@@ -86,14 +90,31 @@ impl Layout {
         if !rooms.contains_key(&target.0) || !moved.contains(&target.0) {
             return Err(changed());
         }
-        Ok(Self {
+        let layout = Self {
             rooms,
             source: source.clone(),
             target: target.clone(),
+            source_host,
+            target_host,
             original,
             retained,
             moved,
-        })
+        };
+        if !layout.endpoints_match(state) {
+            return Err(changed());
+        }
+        Ok(layout)
+    }
+
+    fn endpoints_match(&self, state: &ZoneGroupState) -> bool {
+        crate::topology::player_at(state, self.source_host, &self.source)
+            && crate::topology::player_at(state, self.target_host, &self.target)
+    }
+
+    /// The destination may be the only reachable witness after a transfer.
+    fn read<T: Transport + ?Sized>(&self, t: &T) -> Result<ZoneGroupState, ProtoError> {
+        crate::topology::read_at(t, self.target_host, &self.target)
+            .or_else(|_| crate::topology::read_at(t, self.source_host, &self.source))
     }
 
     /// Only the rooms already moved belong to the new coordinator. Every
@@ -104,7 +125,8 @@ impl Layout {
         destination: &Members,
     ) -> Result<(), crate::CoreError> {
         crate::topology::validate(state)?;
-        if rooms(state, &self.source, &self.target) != self.rooms
+        if !self.endpoints_match(state)
+            || rooms(state, &self.source, &self.target) != self.rooms
             || group(state, &self.target).map(members).as_ref() != Some(destination)
             || !group(state, &self.source)
                 .is_some_and(|g| members(g).iter().eq(self.original.difference(destination)))
@@ -118,6 +140,7 @@ impl Layout {
 
     fn observe(&self, state: &ZoneGroupState) -> Observed {
         if crate::topology::validate(state).is_err()
+            || !self.endpoints_match(state)
             || rooms(state, &self.source, &self.target) != self.rooms
         {
             return Observed::Changed;
@@ -146,13 +169,11 @@ impl Layout {
     pub(super) fn confirm_replay<T: Transport + ?Sized>(
         &self,
         t: &T,
-        source_host: IpAddr,
-        target_host: IpAddr,
         deadline: Duration,
     ) -> Result<(), MoveError> {
         let started = Instant::now();
         loop {
-            let observed = read(t, source_host, target_host)?;
+            let observed = self.read(t)?;
             if self.observe(&observed) == Observed::Transferred {
                 return Ok(());
             }
@@ -173,16 +194,6 @@ fn changed() -> MoveError {
         "the handoff no longer matches the prepared group or source; replay was not attempted"
             .into(),
     )
-}
-
-/// The destination is the useful witness after handoff: the old coordinator
-/// may stop answering. A failed destination read may still use the old one.
-fn read<T: Transport + ?Sized>(
-    t: &T,
-    source_host: IpAddr,
-    target_host: IpAddr,
-) -> Result<ZoneGroupState, ProtoError> {
-    get_zone_group_state(t, target_host).or_else(|_| get_zone_group_state(t, source_host))
 }
 
 /// A queue URI changes coordinator during handoff, but its selected occurrence
@@ -285,21 +296,19 @@ fn incomplete(detail: impl std::fmt::Display) -> MoveError {
 /// fallback copy. A transitioning renderer may settle within the original wait.
 fn confirm_transfer<T: Transport + ?Sized>(
     t: &T,
-    source_host: IpAddr,
-    target_host: IpAddr,
     layout: &Layout,
     before: &Playback,
     started: Instant,
     deadline: Duration,
 ) -> Result<(), MoveError> {
     loop {
-        let now = Playback::read(t, target_host, &layout.target).map_err(incomplete)?;
+        let now = Playback::read(t, layout.target_host, &layout.target).map_err(incomplete)?;
         if !now.known_selection() || !before.matches_source(&now, &layout.source, &layout.target) {
             return Err(incomplete(
                 "the source, selected queue occurrence or position changed",
             ));
         }
-        let topology = read(t, source_host, target_host).map_err(incomplete)?;
+        let topology = layout.read(t).map_err(incomplete)?;
         if layout.observe(&topology) != Observed::Transferred {
             return Err(incomplete("the transferred group changed"));
         }
@@ -333,7 +342,8 @@ pub(super) fn handoff<T: Transport + ?Sized>(
     target: &PlayerId,
     deadline: Duration,
 ) -> Result<bool, MoveError> {
-    let layout = Layout::capture(&get_zone_group_state(t, source_host)?, source, target)?;
+    let topology = crate::topology::read_at(t, source_host, source)?;
+    let layout = Layout::capture(&topology, source, target, source_host, target_host)?;
     let before = Playback::read(t, source_host, source)?;
     if !before.known_intent() || !before.known_selection() {
         return Err(MoveError::SourceChanged(
@@ -341,7 +351,8 @@ pub(super) fn handoff<T: Transport + ?Sized>(
                 .into(),
         ));
     }
-    if layout.observe(&get_zone_group_state(t, source_host)?) != Observed::Unchanged {
+    let current = crate::topology::read_at(t, source_host, source)?;
+    if layout.observe(&current) != Observed::Unchanged {
         return Err(changed());
     }
     let started = Instant::now();
@@ -360,20 +371,12 @@ pub(super) fn handoff<T: Transport + ?Sized>(
     let refused = matches!(&sent, Err(ProtoError::SoapFault { .. }));
     let may_replay = sent.is_ok() || refused;
     loop {
-        let state = read(t, source_host, target_host);
+        let state = layout.read(t);
         let remaining = deadline.saturating_sub(started.elapsed());
         match state {
             Ok(state) => match layout.observe(&state) {
                 Observed::Transferred => {
-                    confirm_transfer(
-                        t,
-                        source_host,
-                        target_host,
-                        &layout,
-                        &before,
-                        started,
-                        deadline,
-                    )?;
+                    confirm_transfer(t, &layout, &before, started, deadline)?;
                     return Ok(true);
                 }
                 Observed::Unchanged if refused || remaining.is_zero() => {
@@ -386,8 +389,7 @@ pub(super) fn handoff<T: Transport + ?Sized>(
                         || current.transport.state != before.transport.state
                         || !current.known_selection()
                         || current.transport.status == "ERROR_OCCURRED"
-                        || layout.observe(&read(t, source_host, target_host)?)
-                            != Observed::Unchanged
+                        || layout.observe(&layout.read(t)?) != Observed::Unchanged
                     {
                         return Err(changed());
                     }
@@ -438,7 +440,14 @@ mod layout_tests {
     fn handoff_preserves_reverse_declared_bonds_and_nested_satellites() {
         let source = PlayerId("source".into());
         let target = PlayerId("target".into());
-        let layout = Layout::capture(&topology(false, true), &source, &target).unwrap();
+        let layout = Layout::capture(
+            &topology(false, true),
+            &source,
+            &target,
+            "192.0.2.1".parse().unwrap(),
+            "192.0.2.3".parse().unwrap(),
+        )
+        .unwrap();
         let after = topology(true, true);
         assert!(layout.observe(&after) == Observed::Transferred);
         assert!(
@@ -449,10 +458,37 @@ mod layout_tests {
     }
 
     #[test]
+    fn transferred_membership_at_reassigned_addresses_cannot_confirm_a_handoff() {
+        let source = PlayerId("source".into());
+        let target = PlayerId("target".into());
+        let layout = Layout::capture(
+            &topology(false, true),
+            &source,
+            &target,
+            "192.0.2.1".parse().unwrap(),
+            "192.0.2.3".parse().unwrap(),
+        )
+        .unwrap();
+        let mut after = topology(true, true);
+        let original = after.groups[0].members[0].location.clone();
+        after.groups[0].members[0].location = after.groups[1].members[0].location.clone();
+        after.groups[1].members[0].location = original;
+        assert!(crate::topology::validate(&after).is_ok());
+        assert!(layout.observe(&after) == Observed::Changed);
+    }
+
+    #[test]
     fn equal_group_membership_cannot_confirm_an_unpaired_room() {
         let source = PlayerId("source".into());
         let target = PlayerId("target".into());
-        let layout = Layout::capture(&topology(false, true), &source, &target).unwrap();
+        let layout = Layout::capture(
+            &topology(false, true),
+            &source,
+            &target,
+            "192.0.2.1".parse().unwrap(),
+            "192.0.2.3".parse().unwrap(),
+        )
+        .unwrap();
         let unpaired = topology(true, false);
         assert!(layout.observe(&unpaired) == Observed::Changed);
         assert!(

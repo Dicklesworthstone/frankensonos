@@ -238,18 +238,19 @@ fn replay_instead_of_delegating<T: Transport + ?Sized>(
 ) -> Result<bool, MoveError> {
     let source_host = ip(households, coordinator)?;
     let target_host = ip(households, target)?;
-    let topology = get_zone_group_state(t, source_host)?;
-    let layout = delegation::Layout::capture(&topology, coordinator, target)?;
+    let topology = crate::topology::read_at(t, source_host, coordinator)?;
+    let layout =
+        delegation::Layout::capture(&topology, coordinator, target, source_host, target_host)?;
     let mut arrived = layout.rooms[&target.0].clone();
     let snap = snapshot::capture(t, households, coordinator, 0)?;
     let prepared = replay::Prepared::new(t, households, &snap, target)?;
     if prepared.is_empty() {
         return Ok(false);
     }
-    layout.require_unchanged(&get_zone_group_state(t, source_host)?)?;
+    layout.require_unchanged(&crate::topology::read_at(t, source_host, coordinator)?)?;
     prepared.confirm_queue(t)?;
     control::leave(t, households, target)?;
-    layout.require_partition(&get_zone_group_state(t, target_host)?, &arrived)?;
+    layout.require_partition(&crate::topology::read_at(t, target_host, target)?, &arrived)?;
     let revision = prepared.apply(t, households, &snap, target_host, target)?;
     let started = std::time::Instant::now();
     for (primary, players) in &layout.rooms {
@@ -266,14 +267,9 @@ fn replay_instead_of_delegating<T: Transport + ?Sized>(
         )?;
         arrived.extend(players.iter().cloned());
     }
-    layout.confirm_replay(
-        t,
-        source_host,
-        target_host,
-        join_deadline.saturating_sub(started.elapsed()),
-    )?;
+    layout.confirm_replay(t, join_deadline.saturating_sub(started.elapsed()))?;
     prepared.confirm_destination(t, target_host, target, revision)?;
-    layout.confirm_replay(t, source_host, target_host, Duration::ZERO)?;
+    layout.confirm_replay(t, Duration::ZERO)?;
     prepared.release_origin(t, households, &snap)?;
     Ok(true)
 }

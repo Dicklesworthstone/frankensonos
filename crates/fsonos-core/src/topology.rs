@@ -91,6 +91,15 @@ pub fn validate_response(
     Ok(())
 }
 
+pub(crate) fn player_at(topology: &ZoneGroupState, host: IpAddr, player: &PlayerId) -> bool {
+    topology
+        .groups
+        .iter()
+        .flat_map(|group| &group.members)
+        .flat_map(|member| std::iter::once(member).chain(&member.satellites))
+        .any(|member| member.uuid == *player && member.ip() == Some(host) && !member.is_zone_bridge)
+}
+
 /// A household-wide topology can be read from any player. Merely naming a
 /// coordinator does not prove that the responding endpoint owns its queue.
 pub(crate) fn coordinator_at(

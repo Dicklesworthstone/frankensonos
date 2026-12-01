@@ -134,15 +134,6 @@ fn coordinator_changed() -> CoreError {
     )
 }
 
-fn topology_player_at(topology: &ZoneGroupState, host: IpAddr, player: &PlayerId) -> bool {
-    topology
-        .groups
-        .iter()
-        .flat_map(|group| &group.members)
-        .flat_map(|member| std::iter::once(member).chain(&member.satellites))
-        .any(|member| member.uuid == *player && member.ip() == Some(host) && !member.is_zone_bridge)
-}
-
 /// Cleanup immediately after a confirmed leave may use a household witness
 /// when the player's own coherent topology still shows its old membership.
 /// Address movement, missing players and unreadable self evidence stay strict.
@@ -160,7 +151,7 @@ pub(crate) fn require_coordinator_after_leave<T: Transport + ?Sized>(
         return Ok(());
     }
     let original = coordinator_changed();
-    if !topology_player_at(&topology, host, coordinator) {
+    if !crate::topology::player_at(&topology, host, coordinator) {
         return Err(original);
     }
     let mut matches = households
@@ -183,7 +174,7 @@ pub(crate) fn require_coordinator_after_leave<T: Transport + ?Sized>(
         read.push(witness.ip);
         if let Ok(topology) = get_zone_group_state(transport, witness.ip)
             && crate::topology::coordinator_at(&topology, host, coordinator).unwrap_or(false)
-            && topology_player_at(&topology, witness.ip, &witness.id)
+            && crate::topology::player_at(&topology, witness.ip, &witness.id)
             && Instant::now() < until
         {
             return Ok(());

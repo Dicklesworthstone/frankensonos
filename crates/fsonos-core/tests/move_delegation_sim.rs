@@ -892,3 +892,30 @@ fn quiet_native_transfers_cannot_be_confirmed_by_a_failed_renderer() {
         }
     }
 }
+
+#[test]
+fn reused_room_addresses_cannot_receive_a_handoff_or_trigger_replay() {
+    for generation in [1, 2] {
+        for stale_source in [false, true] {
+            let mut f = Fixture::new(generation, true);
+            let peer_host = f.sim.player("Companion").unwrap().ip;
+            let stale = if stale_source { &f.source } else { &f.target };
+            f.houses[0]
+                .players
+                .iter_mut()
+                .find(|player| player.id == *stale)
+                .unwrap()
+                .ip = peer_host;
+
+            let before = f.sim.soap_log().len();
+            assert!(f.handoff(&f.sim.lan(), Duration::ZERO).is_err());
+            assert!(
+                f.sim.soap_log()[before..]
+                    .iter()
+                    .all(|entry| entry.action.starts_with("Get"))
+            );
+            let position = soap::get_position_info(&f.sim.lan(), f.source_host).unwrap();
+            assert_eq!((position.track, position.position_secs), (2, Some(37)));
+        }
+    }
+}
