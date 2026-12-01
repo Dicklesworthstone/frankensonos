@@ -46,13 +46,13 @@ const PolicyConfiguration = (() => {
     return { room: value.room, max_volume: value.max_volume ?? null, max_step: value.max_step ?? null };
   }
   function clientOf(value) {
-    known(value, ['client', 'allow', 'deny', 'grant', 'capped', 'manage_others', 'mcp_profile'], 'A client rule');
-    if (!text(value.client) || !optional(value.capped, v => typeof v === 'boolean')
+    known(value, ['client', 'allow', 'deny', 'grant', 'capped', 'max_volume', 'manage_others', 'mcp_profile'], 'A client rule');
+    if (!text(value.client) || !optional(value.max_volume, v => number(v, 100)) || !optional(value.capped, v => typeof v === 'boolean')
         || !optional(value.manage_others, v => typeof v === 'boolean')
         || !optional(value.mcp_profile, v => ['essentials', 'full'].includes(v))) fail('A client rule is unreadable.');
     return { client: value.client, allow: value.allow == null ? null : rules(value.allow), deny: rules(value.deny),
       grant: rules(value.grant ?? []), capped: value.capped ?? null, manage_others: value.manage_others ?? false,
-      mcp_profile: value.mcp_profile ?? null };
+      mcp_profile: value.mcp_profile ?? null, max_volume: value.max_volume ?? null };
   }
   function configurationOf(value) {
     known(value, ['revision', 'defaults', 'quiet_hours', 'rooms', 'clients'], 'The house policy');
@@ -99,11 +99,16 @@ const PolicyConfiguration = (() => {
           max_volume: uintInput(draft.max_volume, 'Room maximum volume', 100, true), max_step: uintInput(draft.max_step, 'Room largest increase', 100, true),
         } : {}) });
       }
-      case 'set_client': case 'remove_client': {
+      case 'client_volume': case 'set_client': case 'remove_client': {
         if (!text(draft.client)) fail('Enter the exact client key, up to 512 UTF-8 bytes.');
         const existing = clientIn(base, draft.client);
         if (draft.existing !== null && existing?.client !== draft.existing || draft.existing === null && existing) fail('That client rule already exists or its identity changed. Open the saved entry.');
         const client = existing?.client ?? draft.client;
+        if (draft.kind === 'client_volume') {
+          const max = uintInput(draft.max_volume, 'Client maximum volume', 100, true);
+          if (max === null && !existing) fail('Enter a maximum volume for this new client.');
+          return max === null ? freeze({ kind: 'clear_client_volume', client }) : freeze({ kind: 'set_client_volume', client, max_volume: max });
+        }
         if (draft.kind === 'remove_client') return freeze({ kind: draft.kind, client });
         if (!['inherit', 'only'].includes(draft.allow_mode) || !['inherit', 'capped', 'uncapped'].includes(draft.capped)
             || !['inherit', 'essentials', 'full'].includes(draft.mcp_profile) || typeof draft.manage_others !== 'boolean') fail('Choose valid client rule options.');
@@ -125,7 +130,11 @@ const PolicyConfiguration = (() => {
       if (kind === 'set_room') rooms = [...rooms, roomOf({ ...value, room: existing?.room ?? value.room })];
     } else {
       const existing = clientIn(base, value.client); clients = clients.filter(row => row !== existing);
-      if (kind === 'set_client') clients = [...clients, clientOf({ ...value, client: lower(existing?.client ?? value.client) })];
+      const client = lower(existing?.client ?? value.client);
+      if (kind === 'set_client') clients = [...clients, clientOf({ ...value, client, max_volume: existing?.max_volume })];
+      if (kind === 'set_client_volume' || kind === 'clear_client_volume' && existing) {
+        clients = [...clients, clientOf({ deny: [], ...existing, client, max_volume: value.max_volume ?? null })];
+      }
     }
     return freeze({ ...base, defaults, quiet_hours, rooms, clients });
   }
@@ -140,7 +149,7 @@ const PolicyConfiguration = (() => {
       default: {
         const row = clientIn(config, change.client);
         if (!row) return `Client “${change.client}”: no individual rules; base policy applies.`;
-        return `Client “${row.client}”: ${row.allow === null ? 'base tool access' : row.allow.length ? `allow only ${row.allow.join(', ')}` : 'explicit empty allow list'}; deny ${row.deny.join(', ') || 'none'}; grant ${row.grant.join(', ') || 'none'}; caps ${row.capped === null ? 'inherited' : row.capped ? 'enabled' : 'disabled'}; administration ${row.manage_others ? 'enabled' : 'disabled'}; MCP tool list ${row.mcp_profile ?? 'inherited'}.`;
+        return `Client “${row.client}”: ${row.allow === null ? 'base tool access' : row.allow.length ? `allow only ${row.allow.join(', ')}` : 'explicit empty allow list'}; deny ${row.deny.join(', ') || 'none'}; grant ${row.grant.join(', ') || 'none'}; caps ${row.capped === null ? 'inherited' : row.capped ? 'enabled' : 'disabled'}; client volume limit ${row.max_volume ?? 'inherited'}; administration ${row.manage_others ? 'enabled' : 'disabled'}; MCP tool list ${row.mcp_profile ?? 'inherited'}.`;
       }
     }
   }
@@ -195,6 +204,10 @@ const PolicyConfiguration = (() => {
         const row = key === null ? null : config.rooms.find(each => each.room === key);
         if (key !== null && !row || kind === 'remove_room' && !row) return false;
         draft = { existing: row?.room ?? null, room: row?.room ?? '', max_volume: row?.max_volume == null ? '' : String(row.max_volume), max_step: row?.max_step == null ? '' : String(row.max_step) };
+      } else if (kind === 'client_volume') {
+        const row = key === null ? null : config.clients.find(each => each.client === key);
+        if (key !== null && !row) return false;
+        draft = { existing: row?.client ?? null, client: row?.client ?? '', max_volume: row?.max_volume == null ? '' : String(row.max_volume) };
       } else if (['set_client', 'remove_client'].includes(kind)) {
         const row = key === null ? null : config.clients.find(each => each.client === key);
         if (key !== null && !row || kind === 'remove_client' && !row) return false;

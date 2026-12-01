@@ -168,6 +168,36 @@ fn defaults_quiet_hours_room_limits_and_client_rules_take_effect_without_restart
 }
 
 #[test]
+fn a_reviewed_client_volume_change_preserves_permissions_and_updates_playback_caps() {
+    let (_directory, surface) = fixture(Some("[rooms.Den]\nmax_volume = 16\n"));
+    let listener = Client::Tailnet("listener@example.test".into());
+    apply(&surface, client_rule(listener.key(), false));
+    let day = DateTime::parse_from_rfc3339("2026-11-26T12:00:00+00:00").unwrap();
+    let limited = apply(
+        &surface,
+        PolicyConfigurationChange::SetClientVolume {
+            client: listener.key().to_owned(),
+            max_volume: 22,
+        },
+    );
+    assert_eq!(limited.configuration.policy.clients[0].max_volume, Some(22));
+    apply(&surface, client_rule(listener.key(), true));
+    assert_eq!(surface.policy().max_volume("Den", &listener, day), 16);
+    assert_eq!(surface.policy().max_volume("Kitchen", &listener, day), 22);
+    apply(
+        &surface,
+        PolicyConfigurationChange::ClearClientVolume {
+            client: listener.key().to_owned(),
+        },
+    );
+    assert_eq!(surface.policy().max_volume("Kitchen", &listener, day), 70);
+    assert_eq!(
+        surface.policy().mcp_profile(&listener),
+        Some(McpProfile::Essentials)
+    );
+}
+
+#[test]
 fn tool_permission_cannot_grant_its_own_administration_and_denies_still_apply() {
     let (directory, surface) = fixture(Some(
         "[clients.delegate]\nallow = ['read', 'configure_policy']\n\
@@ -356,7 +386,7 @@ fn request_wire_format_excludes_owner_changes_and_preserves_optional_rule_meanin
     assert!(serde_json::from_value::<PolicyConfigureRequest>(forged).is_err());
     let schema = PolicyConfigurationChange::json_schema();
     let choices = schema["oneOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 7);
+    assert_eq!(choices.len(), 9);
     assert!(
         choices
             .iter()

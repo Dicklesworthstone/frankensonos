@@ -59,10 +59,19 @@ function fixture(surface, { snapshot = configuration(), dom = false, demo = fals
         if (kind === 'set_room') config.rooms.push(change);
         break;
       }
+      case 'set_client_volume': case 'clear_client_volume': {
+        let row = config.clients.find(each => each.client.toLowerCase() === change.client.toLowerCase());
+        if (kind === 'set_client_volume') {
+          if (!row) { row = { client: change.client.toLowerCase(), deny: [] }; config.clients.push(row); }
+          row.max_volume = change.max_volume;
+        } else if (row) delete row.max_volume;
+        break;
+      }
       case 'set_client': case 'remove_client': {
         const at = config.clients.findIndex(row => row.client.toLowerCase() === change.client.toLowerCase());
-        if (at >= 0) config.clients.splice(at, 1);
-        if (kind === 'set_client') config.clients.push({ ...change, client: change.client.toLowerCase() });
+        const old = at >= 0 ? config.clients.splice(at, 1)[0] : null;
+        if (kind === 'set_client') config.clients.push({ ...change, client: change.client.toLowerCase(),
+          ...(old?.max_volume == null ? {} : { max_volume: old.max_volume }) });
         break;
       }
       default: throw new Error('Unexpected change');
@@ -121,6 +130,22 @@ for (const surface of ['phone', 'dashboard']) {
     await reload(f); assert.equal(await f.control.save(review(f, 'clear_quiet_hours')), true);
     assert.equal(f.config().quiet_hours, undefined); assert.equal(f.writes().length, 5);
     assert.ok(f.calls.every(call => call.url === '/policy/configuration'));
+  });
+
+  test(`${surface}: a client ceiling survives permission edits and clears without losing grants`, async () => {
+    const f = await fixture(surface).ready();
+    const key = 'agent@example.test';
+    const limit = review(f, 'client_volume', { max_volume: '0' }, key);
+    assert.deepEqual(limit.body.change, { kind: 'set_client_volume', client: key, max_volume: 0 });
+    assert.equal(await f.control.save(limit), true);
+    await reload(f);
+    assert.equal(await f.control.save(review(f, 'set_client', { deny: 'dj\nqueue' }, key)), true);
+    assert.equal(f.config().clients.find(row => row.client === key).max_volume, 0);
+    await reload(f);
+    const clear = review(f, 'client_volume', { max_volume: '' }, key);
+    assert.deepEqual(clear.body.change, { kind: 'clear_client_volume', client: key });
+    assert.equal(await f.control.save(clear), true);
+    assert.deepEqual(f.config().clients.find(row => row.client === key).grant, ['auth']);
   });
 
   test(`${surface}: full client edits retain grants, admin flag, and MCP profile; empty allow is distinct from inherited`, async () => {

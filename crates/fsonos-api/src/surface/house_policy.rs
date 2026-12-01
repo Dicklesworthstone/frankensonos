@@ -91,6 +91,9 @@ impl PolicyDto {
             if client.manage_others {
                 rules.push("may change others' scenes and schedules".to_owned());
             }
+            if let Some(max) = client.max_volume {
+                rules.push(format!("maximum volume {max} when capped"));
+            }
             match client.capped {
                 Some(true) => rules.push("capped".to_owned()),
                 Some(false) => rules.push("uncapped".to_owned()),

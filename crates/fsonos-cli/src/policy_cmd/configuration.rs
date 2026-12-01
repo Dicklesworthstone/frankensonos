@@ -135,6 +135,8 @@ pub struct RoomSet {
 pub enum ClientChange {
     /// Change selected client fields, preserving other permissions.
     Set(ClientSet),
+    /// Set or clear this client’s maximum volume. Other permissions are preserved.
+    Volume(ClientVolume),
     /// Remove the complete rule for this client.
     #[command(alias = "remove")]
     Rm(ClientName),
@@ -146,6 +148,21 @@ pub struct ClientName {
     client: String,
     #[command(flatten)]
     revision: Revision,
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(group(ArgGroup::new("ceiling").required(true).args(["max_volume", "inherit_max_volume"])))]
+pub struct ClientVolume {
+    #[arg(value_name = "CLIENT")]
+    client: String,
+    #[command(flatten)]
+    revision: Revision,
+    /// Highest volume this client may use while capped (0–100).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
+    max_volume: Option<u8>,
+    /// Remove the client ceiling and use the applicable house and room limits.
+    #[arg(long)]
+    inherit_max_volume: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -250,6 +267,7 @@ impl Change {
             },
             Self::Client { change } => match change {
                 ClientChange::Set(fields) => &fields.revision,
+                ClientChange::Volume(fields) => &fields.revision,
                 ClientChange::Rm(fields) => &fields.revision,
             },
         }
@@ -278,6 +296,15 @@ impl Change {
             },
             Self::Client { change } => match change {
                 ClientChange::Set(fields) => fields.configuration(current),
+                ClientChange::Volume(fields) => match fields.max_volume {
+                    Some(max_volume) => PolicyConfigurationChange::SetClientVolume {
+                        client: fields.client.clone(),
+                        max_volume,
+                    },
+                    None => PolicyConfigurationChange::ClearClientVolume {
+                        client: fields.client.clone(),
+                    },
+                },
                 ClientChange::Rm(fields) => PolicyConfigurationChange::RemoveClient {
                     client: fields.client.clone(),
                 },
@@ -501,6 +528,27 @@ mod tests {
             revision: "a".repeat(64),
             policy,
         }
+    }
+
+    #[test]
+    fn client_volume_changes_carry_only_the_reviewed_limit() {
+        let current = current();
+        let set = parse(&["client", "volume", "guest", "--max-volume", "0"]);
+        let clear = parse(&["client", "volume", "guest", "--inherit-max-volume"]);
+        assert_eq!(
+            set.request(&current).unwrap().change,
+            PolicyConfigurationChange::SetClientVolume {
+                client: "guest".into(),
+                max_volume: 0,
+            }
+        );
+        assert_eq!(
+            clear.request(&current).unwrap().change,
+            PolicyConfigurationChange::ClearClientVolume {
+                client: "guest".into(),
+            }
+        );
+        assert!(Parse::try_parse_from(["configure", "client", "volume", "guest"]).is_err());
     }
 
     #[test]

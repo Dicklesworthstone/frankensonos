@@ -60,6 +60,13 @@ pub enum PolicyConfigurationChange {
         manage_others: bool,
         mcp_profile: Option<McpProfile>,
     },
+    SetClientVolume {
+        client: String,
+        max_volume: u8,
+    },
+    ClearClientVolume {
+        client: String,
+    },
     RemoveClient {
         client: String,
     },
@@ -119,6 +126,14 @@ impl PolicyConfigurationChange {
                 manage_others: *manage_others,
                 mcp_profile: *mcp_profile,
             },
+            Self::SetClientVolume { client, max_volume } => PolicyEdit::SetClientVolume {
+                client: client.clone(),
+                max_volume: Some(*max_volume),
+            },
+            Self::ClearClientVolume { client } => PolicyEdit::SetClientVolume {
+                client: client.clone(),
+                max_volume: None,
+            },
             Self::RemoveClient { client } => PolicyEdit::RemoveClient {
                 client: client.clone(),
             },
@@ -140,6 +155,12 @@ impl PolicyConfigurationChange {
             Self::SetRoom { room, .. } => format!("saved limits for room {room:?}"),
             Self::RemoveRoom { room } => format!("removed limits for room {room:?}"),
             Self::SetClient { client, .. } => format!("saved policy rules for client {client:?}"),
+            Self::SetClientVolume { client, max_volume } => {
+                format!("set the volume limit for client {client:?} to {max_volume}")
+            }
+            Self::ClearClientVolume { client } => {
+                format!("removed the individual volume limit for client {client:?}")
+            }
             Self::RemoveClient { client } => format!("removed policy rules for client {client:?}"),
         }
     }
@@ -197,6 +218,16 @@ impl fastapi_openapi::JsonSchema for PolicyConfigurationChange {
                         Schema::string_enum(vec!["essentials".into(), "full".into()]).nullable(),
                     ),
                 ],
+            ),
+            change_schema(
+                "set_client_volume",
+                &["kind", "client", "max_volume"],
+                [("client", String::schema()), ("max_volume", u8::schema())],
+            ),
+            change_schema(
+                "clear_client_volume",
+                &["kind", "client"],
+                [("client", String::schema())],
             ),
             change_schema(
                 "remove_client",

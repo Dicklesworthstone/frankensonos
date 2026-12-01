@@ -48,11 +48,11 @@ fn configuration() -> Value {
         "quiet_hours":{"start":"22:00","end":"07:00","max_volume":25},
         "rooms":[{"room":"Offline Bedroom","max_volume":40}],
         "clients":[{"client":"tag:fixture","allow":[],"deny":["volume"],
-                    "capped":true,"mcp_profile":"essentials"}]
+                    "capped":true,"mcp_profile":"essentials","max_volume":22}]
     })
 }
 
-fn changes() -> [PolicyConfigurationChange; 7] {
+fn changes() -> [PolicyConfigurationChange; 9] {
     [
         PolicyConfigurationChange::SetDefaults {
             max_volume: 60,
@@ -81,6 +81,13 @@ fn changes() -> [PolicyConfigurationChange; 7] {
             capped: Some(true),
             manage_others: false,
             mcp_profile: Some(fsonos_core::policy::McpProfile::Essentials),
+        },
+        PolicyConfigurationChange::SetClientVolume {
+            client: "tag:fixture".into(),
+            max_volume: 22,
+        },
+        PolicyConfigurationChange::ClearClientVolume {
+            client: "tag:fixture".into(),
         },
         PolicyConfigurationChange::RemoveClient {
             client: "tag:fixture".into(),
@@ -111,7 +118,7 @@ fn read_preserves_the_complete_remote_configuration_without_local_inventory() {
 }
 
 #[test]
-fn all_seven_mutations_forward_one_exact_revision_and_complete_rule() {
+fn all_mutations_forward_one_exact_revision_and_complete_rule() {
     for change in changes() {
         let expected = request(change);
         let response = json!({"done":"Saved policy configuration", "changed":true, "configuration":configuration()});
@@ -230,7 +237,7 @@ fn configuration_tools_advertise_the_exact_tagged_change_and_write_semantics() {
     let variants = write["inputSchema"]["properties"]["change"]["oneOf"]
         .as_array()
         .unwrap();
-    assert_eq!(variants.len(), 7);
+    assert_eq!(variants.len(), 9);
     for variant in variants {
         assert!(
             variant["required"]

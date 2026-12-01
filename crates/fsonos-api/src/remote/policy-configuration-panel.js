@@ -55,7 +55,7 @@ const PolicyConfigurationPanel = (() => {
       const draft = state.draft, removing = ['clear_quiet_hours', 'remove_room', 'remove_client'].includes(draft.kind);
       const titles = { set_defaults: 'Default limits', set_quiet_hours: 'Quiet hours', clear_quiet_hours: 'Remove quiet hours',
         set_room: draft.existing === null ? 'Add room limits' : 'Edit room limits', remove_room: 'Remove room limits',
-        set_client: draft.existing === null ? 'Add client rules' : 'Edit client rules', remove_client: 'Remove client rules' };
+        client_volume: 'Client volume limit', set_client: draft.existing === null ? 'Add client rules' : 'Edit client rules', remove_client: 'Remove client rules' };
       const section = el('section', { class: 'policy-config-draft', 'aria-label': 'House policy draft' }, el('h3', { text: titles[draft.kind] }));
       if (state.stale) section.append(note('This draft belongs to the policy you originally read. Discard it or open an edit from the current saved rules below.'));
       if (draft.kind === 'set_defaults') section.append(
@@ -73,10 +73,13 @@ const PolicyConfigurationPanel = (() => {
         if (!removing) section.append(numeric('Maximum volume (0–100)', 'max_volume', draft.max_volume, 'Blank inherits the default'),
           numeric('Largest volume increase (0–100)', 'max_step', draft.max_step, 'Blank inherits the default'),
           note('Use the room’s name, not an alias or household-qualified command target. Matching ignores case and normalizes apostrophes.'));
-      } else if (['set_client', 'remove_client'].includes(draft.kind)) {
+      } else if (['client_volume', 'set_client', 'remove_client'].includes(draft.kind)) {
         section.append(field('Client key', 'client', draft.client, { readOnly: draft.existing !== null,
           placeholder: 'cli, mcp-stdio, loopback-http, or a tailnet principal' }));
-        if (!removing) section.append(clientFields(draft));
+        if (draft.kind === 'client_volume') section.append(
+          numeric('Maximum volume (0–100)', 'max_volume', draft.max_volume, 'Blank uses the house and room limits'),
+          note('For a capped client, the lowest applicable limit wins. This also applies to scenes saved by that client.'));
+        else if (!removing) section.append(clientFields(draft));
       }
       if (removing) section.append(note(draft.kind === 'clear_quiet_hours'
         ? 'Default and room caps will continue to apply; the time-of-day cap will be removed.'
@@ -112,6 +115,7 @@ const PolicyConfigurationPanel = (() => {
       const clients = el('section', { 'aria-label': 'Saved client permissions' }, el('h3', { text: 'Client permissions' }));
       if (!config.clients.length) clients.append(note('No individual client rules are saved. Base policy applies.'));
       config.clients.forEach((row, index) => clients.append(card(row.client, M.observation(config, { kind: 'set_client', client: row.client }), [
+        edit('Volume limit', `limit-client-${index}`, 'client_volume', row.client),
         edit('Edit client rules', `edit-client-${index}`, 'set_client', row.client), edit('Remove client rules', `remove-client-${index}`, 'remove_client', row.client)])));
       return el('section', { 'aria-label': 'Last observed house policy' }, el('div', { class: 'policy-config-columns' }, defaults, rooms), clients);
     }
@@ -122,6 +126,7 @@ const PolicyConfigurationPanel = (() => {
       body.replaceChildren(); body.setAttribute('aria-busy', String(state.loading || state.writing));
       body.append(el('div', { class: 'policy-config-actions' }, button('Refresh house policy', 'refresh', () => void control.load({ explicit: true }), !control.readable()),
         button('Add room limits', 'new-room', () => control.begin('set_room'), !control.editable()),
+        button('Set client volume limit', 'new-client-volume', () => control.begin('client_volume'), !control.editable()),
         button('Add client rules', 'new-client', () => control.begin('set_client'), !control.editable())));
       if (state.message) body.append(el('p', { role: 'status', class: 'policy-config-status', text: state.message }));
       if (state.result) body.append(el('p', { role: 'status', class: 'policy-config-result', text: state.result.detail }));
