@@ -94,6 +94,38 @@ fn a_liked_section_completes_every_section_of_the_same_recording() {
 }
 
 #[test]
+fn dashed_movements_form_the_same_recording_in_the_library_and_album_cache() {
+    let mut album = sections();
+    album.truncate(3);
+    for (track, movement) in album.iter_mut().zip([
+        " - 1. Allegro",
+        " – II. Tema: Andante",
+        " — No. 3 Finale",
+    ]) {
+        track.title = format!("Piano Sonata in C{movement}");
+    }
+    let expected: Vec<_> = album.iter().map(|t| t.source_uri.as_str()).collect();
+    let mut saved: Vec<_> = album
+        .iter()
+        .map(|track| LibraryItem {
+            origin: Origin::SavedAlbum,
+            ..item(track)
+        })
+        .collect();
+    saved.reverse();
+    let grouped = works_of(&saved);
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(uris(&grouped[0]), expected);
+    assert_eq!(grouped[0].completeness, Completeness::Complete);
+
+    let mut store = MemStore::default();
+    store.save_album_tracks(ALBUM, &album, NOW).unwrap();
+    let restored = complete_from_cache(&store, vec![one(&album[1])]).unwrap();
+    assert_eq!(uris(&restored[0]), expected);
+    assert_eq!(restored[0].completeness, Completeness::Complete);
+}
+
+#[test]
 fn multipart_alternate_takes_expand_independently_even_with_scrambled_input() {
     let album = two_takes();
     let mut reversed = album.clone();

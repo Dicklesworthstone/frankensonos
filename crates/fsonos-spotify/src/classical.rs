@@ -347,17 +347,25 @@ pub fn split_title(title: &str) -> TitleParts<'_> {
 /// may start over at each act within a single recording.
 pub(crate) fn recording_title(title: &str) -> (TitleParts<'_>, &str) {
     let rest = bare_title(title);
-    let (work, movement) = match split_colon(rest) {
-        Some((work, movement)) if !work.is_empty() && !movement.is_empty() => {
-            (work, Some(movement))
-        }
-        _ => match rest.split_once(" - ") {
-            Some((work, movement)) if starts_with_movement_marker(movement) => {
-                (work.trim(), Some(movement.trim()))
+    let (work, movement) = rest
+        .match_indices([':', '-', '–', '—'])
+        .find_map(|(index, delimiter)| {
+            let head = &rest[..index];
+            let tail = &rest[index + delimiter.len()..];
+            if !tail.starts_with(char::is_whitespace) || head.trim().is_empty() {
+                return None;
             }
-            _ => (rest, None),
-        },
-    };
+            let part = tail.trim();
+            if part.is_empty() {
+                return None;
+            }
+            // A movement can itself have a subtitle after a colon. Take the
+            // first real boundary, preserving dashes inside the work's name.
+            (delimiter == ":"
+                || (head.ends_with(char::is_whitespace) && starts_with_movement_marker(part)))
+            .then(|| (head.trim_end(), Some(part)))
+        })
+        .unwrap_or((rest, None));
     let name = trim_act(work);
     (
         TitleParts {
@@ -430,11 +438,12 @@ fn is_version_note(text: &str) -> bool {
 
 fn starts_with_movement_marker(s: &str) -> bool {
     let first = s.split_whitespace().next().unwrap_or("");
-    let numeral = first.trim_end_matches(['.', ':']);
-    let roman = !numeral.is_empty()
-        && numeral.len() <= 5
-        && numeral.chars().all(|c| matches!(c, 'I' | 'V' | 'X'));
-    roman || TEMPO_WORDS.contains(&normalize(first).as_str())
+    // A bare year after a dash is usually release metadata. Arabic track
+    // numbers carry punctuation; Roman numerals and "No. 2" need none.
+    let numbered = crate::works::movement_number(s).is_some()
+        && (!first.starts_with(|c: char| c.is_ascii_digit())
+            || first.ends_with(['.', ':', ')', ',']));
+    numbered || TEMPO_WORDS.contains(&normalize(first).as_str())
 }
 
 fn trim_act(work: &str) -> &str {
@@ -1437,6 +1446,14 @@ mod tests {
         );
         assert_eq!(s("Spiegel im Spiegel"), ("Spiegel im Spiegel", None));
         assert_eq!(s("4:33"), ("4:33", None));
+        assert_eq!(
+            s("String Suite – 1999 sessions"),
+            ("String Suite – 1999 sessions", None)
+        );
+        assert_eq!(
+            s("Sonata - Spring – II. Tema: Andante"),
+            ("Sonata - Spring", Some("II. Tema: Andante"))
+        );
         // A dash that isn't a movement or version note stays in the work.
         assert_eq!(s("Ma mère l'Oye - Suite"), ("Ma mère l'Oye - Suite", None));
     }
