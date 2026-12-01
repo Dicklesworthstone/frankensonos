@@ -687,7 +687,12 @@ mod simulator_tests {
             let report = copy_playback(&lan, &households, &from, &to).unwrap();
             assert_eq!(report.method, MoveMethod::Nothing);
             assert_eq!(report.new_coordinator, coordinator);
-            assert_eq!(sim.soap_log().len(), calls, "same group needs no I/O");
+            assert!(
+                sim.soap_log()[calls..]
+                    .iter()
+                    .all(|entry| entry.action == "GetZoneGroupState"),
+                "two named rooms must still share the group; no playback or queue I/O"
+            );
             assert_eq!(
                 control::playback(&lan, &households, &coordinator).unwrap(),
                 before

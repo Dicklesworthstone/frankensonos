@@ -8,6 +8,9 @@ use fsonos_sim::{SimError, SimHandle, SimHousehold, SimLan, SimModel, SimPlayerS
 use fsonos_types::{PlayerId, TransportState};
 use std::time::{Duration, Instant};
 
+#[path = "moving_sim/copy_rooms.rs"]
+mod copy_rooms;
+
 fn sim() -> SimHandle {
     SimHousehold::builder()
         .s1([

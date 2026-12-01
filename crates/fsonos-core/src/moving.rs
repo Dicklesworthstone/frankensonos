@@ -31,6 +31,7 @@ use fsonos_types::{PlayerId, TransportState};
 use std::net::IpAddr;
 use std::time::Duration;
 
+mod copy_rooms;
 mod delegation;
 mod replay;
 mod session;
@@ -294,25 +295,29 @@ pub fn copy_playback<T: Transport + ?Sized>(
         old_coordinator: from.coordinator.id.clone(),
         new_coordinator: from.coordinator.id.clone(),
     };
-    // Aliases and two rooms in one group can resolve to the very same queue.
-    if from.coordinator.id == to.coordinator.id {
+    if std::ptr::eq(from.household, to.household) && from.room.primary == to.room.primary {
         return Ok(report);
     }
-    let snap = snapshot::capture(t, households, &from.coordinator.id, 0)?;
-    let prepared = replay::Prepared::new(t, households, &snap, &to.coordinator.id)?;
-    if prepared.is_empty() {
-        return Ok(report);
-    }
-    let host = to.coordinator.ip;
-    let target = &to.coordinator.id;
-    let destination = Destination::read(t, host, target)?;
-    let revision = prepared.apply(t, households, &snap, host, target)?;
-    prepared.release_origin(t, households, &snap, || {
-        prepared.confirm_destination(t, host, target, revision, Some(&destination))
-    })?;
-    report.method = MoveMethod::Copied;
-    report.new_coordinator.clone_from(&to.coordinator.id);
-    Ok(report)
+    copy_rooms::checked(t, from, to, |t| {
+        if from.coordinator.id == to.coordinator.id {
+            return Ok(report);
+        }
+        let snap = snapshot::capture(t, households, &from.coordinator.id, 0)?;
+        let prepared = replay::Prepared::new(t, households, &snap, &to.coordinator.id)?;
+        if prepared.is_empty() {
+            return Ok(report);
+        }
+        let host = to.coordinator.ip;
+        let target = &to.coordinator.id;
+        let destination = Destination::read(t, host, target)?;
+        let revision = prepared.apply(t, households, &snap, host, target)?;
+        prepared.release_origin(t, households, &snap, || {
+            prepared.confirm_destination(t, host, target, revision, Some(&destination))
+        })?;
+        report.method = MoveMethod::Copied;
+        report.new_coordinator.clone_from(&to.coordinator.id);
+        Ok(report)
+    })
 }
 
 /// Whole-house mode: group every room of `household` under `lead`, or (when
