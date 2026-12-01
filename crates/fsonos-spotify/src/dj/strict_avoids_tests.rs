@@ -342,3 +342,69 @@ fn exhausted_preferences_count_bans_explicit_tracks_and_strict_avoids_once() {
         )
     );
 }
+
+#[test]
+fn completing_a_recording_obeys_strict_filters_and_unexpired_named_overrides() {
+    let base = works_of(&song_items());
+    let work = &base.works()[0];
+    let tracks: Vec<_> = work
+        .movements
+        .iter()
+        .map(|m| m.track.source_uri.as_str())
+        .collect();
+    let artist = work.composer.clone();
+    let permits = |pool: &WorkPool, steer: Option<&Steer>, now| {
+        pool.permits_completion(tracks.iter().copied(), steer, now)
+    };
+    let pool = base.clone().with_preferences(
+        Preferences {
+            ban: Items {
+                tracks: vec![tracks[0].into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        &Moods::builtin(),
+    );
+    let named = Steer {
+        mood: None,
+        constraints: DjConstraints {
+            include_composers: vec![artist.clone()],
+            expires_at: Some(MIDNIGHT + 1),
+            ..Default::default()
+        },
+    };
+    assert!(!permits(&pool, None, MIDNIGHT));
+    assert!(permits(&pool, Some(&named), MIDNIGHT));
+    assert!(!permits(&pool, Some(&named), MIDNIGHT + 2));
+    let strict = Steer {
+        mood: None,
+        constraints: DjConstraints {
+            strict: true,
+            exclude_composers: vec![artist.clone()],
+            ..Default::default()
+        },
+    };
+    assert!(!permits(&base, Some(&strict), MIDNIGHT));
+    let prefs = Preferences {
+        strict_avoids: true,
+        avoid: Taste {
+            artists: vec![artist],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let avoided = base.clone().with_preferences(prefs.clone(), &Moods::builtin());
+    assert!(!permits(&avoided, None, MIDNIGHT));
+    let pinned = base.clone().with_preferences(
+        Preferences {
+            pin: Items {
+                tracks: vec![tracks[0].into()],
+                ..Default::default()
+            },
+            ..prefs
+        },
+        &Moods::builtin(),
+    );
+    assert!(permits(&pinned, None, MIDNIGHT));
+}

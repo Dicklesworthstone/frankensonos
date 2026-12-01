@@ -490,6 +490,53 @@ fn partially_enqueued(s2: bool, partial: PartialWork) -> Running {
     run
 }
 
+#[test]
+fn a_track_banned_after_a_partial_add_stays_off_the_restored_queue() {
+    for s2 in [false, true] {
+        for partial in [PartialWork::Current, PartialWork::Waiting] {
+            let mut run = partially_enqueued(s2, partial);
+            let original = run.feed.queued().last().unwrap().clone();
+            let before = run.rig.queue();
+            let position = run.rig.position();
+            let banned = original.movements.last().unwrap().uri.clone();
+            assert!(!before.contains(&banned));
+            let prefs = crate::prefs::Preferences {
+                ban: crate::prefs::Items {
+                    tracks: vec![banned.clone()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            run.pool = run.pool.with_preferences(prefs, &crate::steer::Moods::builtin());
+            run.feed = reread(&run.feed, 19);
+            run.feed
+                .start_ready(
+                    &run.rig.speakers(&run.rig.lan),
+                    plan(&run.pool, MIDNIGHT + 900),
+                    &run.store,
+                )
+                .unwrap();
+            assert_eq!(run.rig.queue(), before);
+            match partial {
+                PartialWork::Current => {
+                    run.observe(MIDNIGHT + 900);
+                    assert!(run.rig.queue().len() > before.len());
+                }
+                PartialWork::Waiting => {
+                    assert!(matches!(run.skip(), Err(FeedError::CatalogChanged)));
+                    assert_eq!(run.rig.queue(), before);
+                }
+            }
+            let retained = run.feed.queued().iter()
+                .find(|work| work.first() == original.first())
+                .unwrap();
+            assert_eq!(retained.tracks(), [original.movements[0].uri.as_str()]);
+            assert_eq!(run.rig.position(), position);
+            assert!(!run.rig.queue().contains(&banned));
+        }
+    }
+}
+
 /// A catalog refresh can retain a URI while learning that the audio is explicit.
 /// Exercise both the restored start path and the selected-successor skip path.
 #[test]

@@ -1424,10 +1424,15 @@ impl QueueFeed {
     }
 
     /// Already queued occurrences stay in place. Before sending any missing
-    /// part, recheck the whole recording against current explicit-content
-    /// settings and every unadded URI against a versioned catalog.
+    /// part, recheck the recording against current content settings, bans and
+    /// strict direction, and every unadded URI against a versioned catalog.
     fn partial_permitted(&self, index: usize, plan: Planning<'_>) -> bool {
-        self.queued[index].movements.iter().all(|movement| {
+        let movements = &self.queued[index].movements;
+        plan.pool.permits_completion(
+            movements.iter().map(|m| m.uri.as_str()),
+            plan.steer,
+            plan.now,
+        ) && movements.iter().all(|movement| {
             match plan.pool.track_explicit(&movement.uri) {
                 Some(explicit) => !explicit || plan.pool.preferences().explicit,
                 None => movement.added || plan.catalog.is_none(),

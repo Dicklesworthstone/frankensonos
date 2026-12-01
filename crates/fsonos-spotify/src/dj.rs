@@ -569,16 +569,59 @@ impl WorkPool {
             .map(|&(work, movement)| self.works[work].movements[movement].explicit)
     }
 
+    /// Movements still waiting after an interrupted add must meet current hard
+    /// constraints. Soft preferences only affect the next pick. Match the whole
+    /// ordered recording: a stream can also appear on an unrelated album.
+    pub(crate) fn permits_completion<'a>(
+        &self,
+        tracks: impl Iterator<Item = &'a str> + Clone,
+        steer: Option<&Steer>,
+        now: i64,
+    ) -> bool {
+        let steer = steer.filter(|s| s.constraints.is_active(Some(now)));
+        let strict = steer.filter(|s| s.constraints.strict);
+        if self.preferences.ban == Default::default()
+            && (!self.preferences.strict_avoids || self.preferences.avoid == Default::default())
+            && strict.is_none()
+        {
+            return true;
+        }
+        let Some(first) = tracks.clone().next() else {
+            return false;
+        };
+        let mut matches = self
+            .recording_indices(first)
+            .filter(|&i| {
+                self.works[i]
+                    .movements
+                    .iter()
+                    .map(|m| m.track.source_uri.as_str())
+                    .eq(tracks.clone())
+            })
+            .peekable();
+        // Incomplete or conflicting evidence cannot authorize another add.
+        matches.peek().is_some()
+            && matches.all(|i| {
+                let work = &self.works[i];
+                let verdict = self.verdicts[i];
+                let restricted = verdict.banned || (self.preferences.strict_avoids && verdict.avoids());
+                (!restricted || steer.is_some_and(|s| names(work, &s.constraints)))
+                    && strict.is_none_or(|s| admits(work, &self.haystacks[i], &s.constraints, &[]))
+            })
+    }
+
+    fn recording_indices(&self, uri: &str) -> impl Iterator<Item = usize> {
+        self.by_track
+            .get(uri)
+            .map(|&(i, _)| i)
+            .into_iter()
+            .chain(self.other_recordings.get(uri).into_iter().flatten().copied())
+    }
+
     /// An observed stream cools every work that contains it. It may appear in
     /// several album expansions, including recordings with different work keys.
     fn recordings_with(&self, uri: &str) -> impl Iterator<Item = &Work> {
-        self.work_of(uri).into_iter().chain(
-            self.other_recordings
-                .get(uri)
-                .into_iter()
-                .flatten()
-                .map(|&index| &self.works[index]),
-        )
+        self.recording_indices(uri).map(|index| &self.works[index])
     }
 
     /// The work a track belongs to.
