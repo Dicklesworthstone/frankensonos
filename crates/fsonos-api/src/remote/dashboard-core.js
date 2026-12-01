@@ -9,6 +9,19 @@ const DashboardCore = (() => {
   const key = (z) => `${z.coordinator_room}@${z.household}`;
   const shape = (z) => JSON.stringify([z.household, z.coordinator_room, [...z.members].sort()]);
   const problem = (e) => [e?.message || 'The request failed.', e?.hint].filter(Boolean).join(' ');
+  function discoveryReport(value) {
+    const diagnostic = entry => typeof entry === 'string' && entry.trim() !== '';
+    if (!Array.isArray(value?.players) || !Array.isArray(value.unreachable)
+        || (value.ssdp_error !== null && !diagnostic(value.ssdp_error))
+        || !value.players.every(p => p && text(p.household) && text(p.room || p.model || p.ip))
+        || !value.unreachable.every(pair => Array.isArray(pair) && pair.length === 2 && text(pair[0]) && diagnostic(pair[1]))) {
+      throw new Error('The discovery results could not be read. Find speakers again.');
+    }
+    const players = value.players.map(p => `${p.room || p.model || p.ip} · ${p.household}`);
+    const issues = value.unreachable.map(([address, reason]) => `${address}: ${reason}`);
+    if (value.ssdp_error) issues.push(`LAN discovery: ${value.ssdp_error}`);
+    return { players, issues };
+  }
   function zones(value) {
     if (!Array.isArray(value) || value.length > 256) throw new Error('Unreadable household inventory.');
     const seen = new Set(), targets = new Set();
@@ -111,7 +124,8 @@ const DashboardCore = (() => {
         if (signal?.aborted) cancelRead();
       }
       timer = schedule(() => stop(new Error(write
-        ? 'No command confirmation arrived. It may still complete; refresh before another action.'
+        ? (url === '/discovery/refresh' ? 'The speaker scan timed out. You can run Find speakers again.'
+          : 'No command confirmation arrived. It may still complete; refresh before another action.')
         : 'The daemon did not answer in time.')), budget);
       try {
         return await Promise.race([timeout, (async () => {
@@ -151,9 +165,9 @@ const DashboardCore = (() => {
   function model({ call, changed = () => {}, now = () => performance.now(), demo = false }) {
     const state = { items: [], selected: '', loading: false, busy: false, error: '', message: '',
       uncertain: false, connected: false, active: true, initialized: false, retryAfter: 0,
-      topologyFresh: false, failedTargets: [] };
+      topologyFresh: false, failedTargets: [], discovery: { pending: false, report: null, error: '', retryAt: 0 } };
     let epoch = 0, lifetime = 0, doubt = 0, uncertainStore = null, disposed = false, reading = null;
-    let uncertainRooms = null;
+    let uncertainRooms = null, choseFirstGroup = false;
     const roomIdentity = (zone, room) => JSON.stringify([zone.household, room]);
     function originalRooms(targets) {
       if (!targets?.length) return null;
@@ -219,6 +233,32 @@ const DashboardCore = (() => {
       const found = state.items.filter((item) => item.zone.members.includes(room)).map((item) => key(item.zone));
       return found.length ? found : null;
     }
+    function canDiscover() {
+      return !demo && !disposed && state.active && !state.busy && !state.discovery.pending
+        && now() >= state.discovery.retryAt;
+    }
+    async function findSpeakers() {
+      if (!canDiscover()) return false;
+      const token = lifetime, scan = state.discovery;
+      scan.pending = true; scan.report = null; scan.error = ''; emit();
+      try {
+        const report = discoveryReport(await call('/discovery/refresh', {}));
+        if (disposed || !state.active || token !== lifetime) return false;
+        scan.report = report;
+        return true;
+      } catch (e) {
+        if (!disposed && state.active && token === lifetime) {
+          scan.error = [e?.code, problem(e)].filter(Boolean).join(' · ');
+          if (Number.isFinite(e?.retryAfter) && e.retryAfter > 0) {
+            scan.retryAt = now() + e.retryAfter;
+            scan.error += ` Try again in ${Math.ceil(e.retryAfter / 1000)} seconds.`;
+          }
+        }
+        return false;
+      } finally {
+        scan.pending = false; emit();
+      }
+    }
     async function refresh(explicit = false, scope = null) {
       if (disposed || !state.active || reading || state.busy) return false;
       if (scope !== null && (typeof scope !== 'object' || Array.isArray(scope)
@@ -279,10 +319,11 @@ const DashboardCore = (() => {
         }
         state.failedTargets = items.filter((i) => i.error).map((i) => key(i.zone));
         state.error = state.failedTargets.length ? 'Some rooms could not be read. Last observations are marked stale.' : '';
-        if (!state.initialized) {
+        if (!choseFirstGroup && items.length) {
+          choseFirstGroup = true;
           const first = items.find(clockRunning)
             || items.find((i) => i.fresh) || items[0];
-          state.selected = first ? key(first.zone) : '';
+          state.selected = key(first.zone);
         }
         if (!items.some((i) => key(i.zone) === state.selected)) state.selected = '';
         state.initialized = true;
@@ -417,7 +458,7 @@ const DashboardCore = (() => {
       state.active = false; state.connected = false;
       invalidate();
     }
-    return { state, refresh, refreshStored, uncertainStoredTarget, eventTargets, select, selected, canControl, canManage, command, mutate, suspend, invalidate,
+    return { state, refresh, findSpeakers, canDiscover, refreshStored, uncertainStoredTarget, eventTargets, select, selected, canControl, canManage, command, mutate, suspend, invalidate,
       connection(value) {
         const lost = state.connected && !value;
         state.connected = value;

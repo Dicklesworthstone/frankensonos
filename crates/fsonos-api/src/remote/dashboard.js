@@ -118,6 +118,7 @@
   let active = !document.hidden, disposed = false, immersive = false, lastFocus = null, motionPaused = reduced.matches;
   let artKey = '', visualKey = '', roomKey = '', mapKey = '', sessionKey = '', sceneKey = '', reviewed = null, selectedKey = '';
   let workspace, controller, session, live, seek, playMode, roomGroups, sleepTimer, roomVolume, speakerSound, sceneCapture, routines, announcements, direction, djTargets, preferences, configuration, roomConfiguration, policyConfiguration, rehearsal, music, sourcePlayer, queueCopy, playlistSave, favorites, clockTimer = null;
+  let discoveryShown = null;
   let reviewReading = false, searchTimer = null, historyVersion = 0, historyRunning = false, catalogsDirty = true;
   const renderer = DashboardVisualizer.create($('visualizer'), { reduced: reduced.matches });
   const audio = DashboardAudio.create({ changed(s) {
@@ -287,6 +288,7 @@
   });
   function controls() {
     const item = controller.selected(), can = controller.canControl(), playing = item?.state?.transport_state === 'playing';
+    $('find-speakers').disabled = !controller.canDiscover();
     const toggle = playing ? 'pause' : 'resume';
     for (const id of ['play', 'previous', 'next']) $(id).disabled = !can || !C.transportAvailable(item?.state, id === 'play' ? toggle : id);
     $('play-icon').firstElementChild.setAttribute('href', playing ? '#i-pause' : '#i-play');
@@ -359,7 +361,24 @@
     }
   }
   function renderRooms(state) {
-    const key = JSON.stringify([state.selected, state.busy, state.items.map((i) => [i.zone, i.fresh, i.state?.transport_state, i.state?.transport_status, i.state?.track_error, i.state?.track?.title])]);
+    const scan = state.discovery, report = scan.report;
+    let status = scan.error;
+    if (scan.pending) status = 'Looking for speakers on the daemon’s network…';
+    else if (report) {
+      status = report.players.length ? `Found ${report.players.length} Sonos device${report.players.length === 1 ? '' : 's'}.`
+        : 'No speakers answered. Check that the speakers and daemon are on the same network.';
+      if (report.issues.length) status += ' See discovery details for the devices or discovery methods that failed.';
+    }
+    if ($('discovery-status').textContent !== status) $('discovery-status').textContent = status;
+    const details = $('discovery-details');
+    if (report !== discoveryShown) {
+      discoveryShown = report;
+      const lines = report ? [...report.players, ...report.issues] : [];
+      const list = $('discovery-devices'); list.replaceChildren();
+      for (const line of lines) list.append(el('li', '', line));
+      details.hidden = !lines.length; details.open = !!report?.issues.length;
+    }
+    const key = JSON.stringify([state.initialized, state.error, state.selected, state.busy, state.items.map((i) => [i.zone, i.fresh, i.state?.transport_state, i.state?.transport_status, i.state?.track_error, i.state?.track?.title])]);
     if (key === roomKey) return; roomKey = key;
     const focus = document.activeElement?.dataset?.room;
     $('rooms').replaceChildren();
@@ -372,7 +391,7 @@
         el('p', 'room-meta', `${z.household} · ${z.members.length === 1 ? 'Independent room' : `${z.members.length} linked rooms`}${z.degraded.length ? ' · Bonded player missing' : ''}`));
       b.addEventListener('click', () => { session.cancel(); controller.select(C.key(z)); }); $('rooms').append(b);
     }
-    if (!state.items.length) $('rooms').append(el('p', 'empty', state.initialized ? 'No speakers discovered. Check the speaker LAN or open the full remote for diagnosis.' : 'Discovering the house…'));
+    if (!state.items.length) $('rooms').append(el('p', 'empty', state.initialized ? 'No rooms yet. Use Find speakers to search the network.' : state.error ? 'The room list is unavailable.' : 'Reading your rooms…'));
     if (focus) [...$('rooms').querySelectorAll('[data-room]')].find((b) => b.dataset.room === focus)?.focus({ preventScroll: true });
   }
   function renderMap(state) {
@@ -623,6 +642,9 @@
   document.addEventListener('visibilitychange', () => document.hidden ? suspend() : resume());
   window.addEventListener('pagehide', suspend); window.addEventListener('pageshow', () => { if (!active) resume(); });
   window.addEventListener('online', () => { if (active) kick(); });
+  $('find-speakers').addEventListener('click', async () => {
+    if (await controller.findSpeakers()) kick();
+  });
   $('refresh').addEventListener('click', () => kick(true));
   $('history-refresh').addEventListener('click', () => void history());
   const native = async (verb, args) => { await controller.command(verb, args); if (active) void session.load(); };

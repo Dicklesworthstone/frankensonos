@@ -259,3 +259,89 @@ test('the shipped dashboard renders failure and recovery in its stage, notice an
   assert.equal($('stage-status').textContent, 'WAITING FOR FRESH STATE');
   assert.equal($('playback-notice').hidden, true, 'an old error is not presented as fresh speaker state');
 });
+
+
+test('Find speakers scans once from an empty house, keeps partial diagnostics, and opens the first discovered group', async () => {
+  const f = fixture(), m = f.model, gate = deferred();
+  f.setZones([]); await m.refresh();
+  assert.equal(m.selected(), undefined);
+  f.hook((url, body) => {
+    assert.deepEqual([url, body], ['/discovery/refresh', {}]);
+    return gate.promise;
+  });
+  const scan = m.findSpeakers();
+  assert.equal(m.state.discovery.pending, true);
+  assert.equal(await m.findSpeakers(), false);
+  gate.resolve({ players: [{ household: 'S1', room: 'Studio', model: 'One' }],
+    unreachable: [['192.0.2.4', 'Device description timed out']], ssdp_error: 'Multicast unavailable' });
+  assert.equal(await scan, true);
+  assert.deepEqual(m.state.discovery.report, { players: ['Studio · S1'],
+    issues: ['192.0.2.4: Device description timed out', 'LAN discovery: Multicast unavailable'] });
+  f.hook(null); f.setZones([z()]); await m.refresh();
+  assert.equal(m.state.selected, 'Studio@S2', 'the first playable target comes from live topology');
+  assert.deepEqual(f.writes(), [{ url: '/discovery/refresh', body: {} }]);
+});
+
+test('Find speakers preserves policy errors and Retry-After; an explicit later scan recovers', async () => {
+  const f = fixture(), m = f.model;
+  f.hook(() => { throw Object.assign(new Error('Discovery denied'), { code: 'POLICY_DENIED', hint: 'Ask the owner.', retryAfter: 4000 }); });
+  assert.equal(await m.findSpeakers(), false);
+  assert.match(m.state.discovery.error, /POLICY_DENIED.*Discovery denied.*Ask the owner.*4 seconds/);
+  assert.equal(m.canDiscover(), false); assert.equal(await m.findSpeakers(), false);
+  f.time(5000); assert.equal(m.canDiscover(), true);
+  f.hook(() => ({ players: [], unreachable: [], ssdp_error: null }));
+  assert.equal(await m.findSpeakers(), true);
+  assert.deepEqual(m.state.discovery.report, { players: [], issues: [] });
+  assert.equal(f.writes().length, 2); assert.equal(m.state.uncertain, false);
+});
+
+test('malformed or obsolete scans do not replace device diagnostics or trigger automatic discovery', async () => {
+  const f = fixture(), m = f.model, gate = deferred();
+  f.hook(() => ({ players: [], unreachable: [['192.0.2.5']], ssdp_error: null }));
+  assert.equal(await m.findSpeakers(), false); assert.match(m.state.discovery.error, /could not be read/);
+  f.hook(() => gate.promise);
+  const run = m.findSpeakers(); m.suspend(); m.resume();
+  assert.equal(await m.findSpeakers(), false, 'the old scan must drain first');
+  gate.resolve({ players: [], unreachable: [], ssdp_error: null });
+  assert.equal(await run, false); assert.equal(m.state.discovery.report, null);
+  assert.equal(f.writes().length, 2); assert.equal(await fixture({ demo: true }).model.findSpeakers(), false);
+});
+
+test('the delivered Find speakers button follows discovery with only a passive household refresh', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const assets = path.join(__dirname, '../crates/fsonos-api/src/remote');
+  const html = fs.readFileSync(path.join(assets, 'dashboard.html'), 'utf8');
+  assert.equal(html.match(/id="find-speakers"/g)?.length, 1);
+  const js = fs.readFileSync(path.join(assets, 'dashboard.js'), 'utf8');
+  const start = js.indexOf("  $('find-speakers').addEventListener"), end = js.indexOf("  $('refresh').addEventListener", start);
+  assert.ok(start >= 0 && end > start);
+  let callback, accepted = false;
+  const refreshes = [];
+  vm.runInNewContext(js.slice(start, end), { controller: { findSpeakers: async () => accepted },
+    $: () => ({ addEventListener: (_, fn) => { callback = fn; } }), kick: (...args) => refreshes.push(args) });
+  await callback(); assert.deepEqual(refreshes, []);
+  accepted = true; await callback(); assert.deepEqual(refreshes, [[]]);
+});
+
+test('discovery diagnostics render as text in the empty House view and remain visible in Map view', () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const script = fs.readFileSync(path.join(__dirname, '../crates/fsonos-api/src/remote/dashboard.js'), 'utf8');
+  const begin = script.indexOf('  function renderRooms(state)'), end = script.indexOf('  function renderMap(state)', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const nodes = new Map(), el = (_tag, _class, copy = '') => ({ textContent: copy, children: [],
+    append(item) { this.children.push(item); }, replaceChildren() { this.children = []; } });
+  const $ = id => { if (!nodes.has(id)) nodes.set(id, el()); return nodes.get(id); };
+  const render = vm.runInNewContext(script.slice(begin, end) + '\nrenderRooms;', {
+    C, $, el, discoveryShown: null, roomKey: '', document: { activeElement: null },
+  });
+  const state = { items: [], initialized: true, discovery: { pending: true, report: null, error: '' } };
+  render(state);
+  assert.match($('discovery-status').textContent, /Looking for speakers/);
+  assert.match($('rooms').children[0].textContent, /Find speakers/);
+  $('rooms').hidden = true;
+  state.discovery = { pending: false, report: { players: ['Office · S1'], issues: ['192.0.2.9: <timed out>'] }, error: '' };
+  render(state);
+  assert.match($('discovery-status').textContent, /Found 1 Sonos device/);
+  assert.equal($('discovery-details').open, true);
+  assert.deepEqual($('discovery-devices').children.map(row => row.textContent), ['Office · S1', '192.0.2.9: <timed out>']);
+});

@@ -106,7 +106,7 @@ const DashboardWorkspace = (() => {
           if (controller.select(target)) $('rooms-dialog').close();
         }); $('room-choices').append(b);
       }
-      if (!rows.length) $('room-choices').append(el('p', 'empty', controller.state.items.length ? 'No matching rooms. Try another room or household.' : 'No rooms discovered yet. Refresh the dashboard or check the full remote.'));
+      if (!rows.length) $('room-choices').append(el('p', 'empty', controller.state.items.length ? 'No matching rooms. Try another room or household.' : 'No rooms discovered yet. Use Find speakers in the house view.'));
       if (focused) [...$('room-choices').querySelectorAll('button')].find((b) => b.dataset.choice === focused)?.focus({ preventScroll: true });
     }
     function rooms() {
