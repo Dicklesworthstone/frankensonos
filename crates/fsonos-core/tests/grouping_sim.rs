@@ -138,7 +138,7 @@ fn group_and_ungroup_rooms_through_the_simulator() {
         "the pair's hidden half followed"
     );
 
-    // Grouping again changes nothing and sends nothing.
+    // Grouping again confirms both rooms and sends no join.
     let sent = sim.soap_log().len();
     let target = resolve_room(&houses, "Kitchen").unwrap();
     let rooms: Vec<_> = ["Den", "Office"]
@@ -153,7 +153,11 @@ fn group_and_ungroup_rooms_through_the_simulator() {
             .iter()
             .all(|(_, why)| *why == Skipped::AlreadyGrouped)
     );
-    assert_eq!(sim.soap_log().len(), sent);
+    assert!(
+        sim.soap_log()[sent..]
+            .iter()
+            .all(|entry| entry.action == "GetZoneGroupState")
+    );
 
     // Kitchen leaves the group it leads; the others keep a group of their
     // own. A coordinator's self-join changes nothing on real players, so it
@@ -355,4 +359,78 @@ fn an_unreadable_current_layout_never_uses_a_stale_heir() {
             .state,
         TransportState::Playing,
     );
+}
+
+#[test]
+fn party_never_uses_a_named_leads_former_group() {
+    for generation in [1, 2] {
+        let (sim, original) = playing_group(generation);
+        let lan = sim.lan();
+        let remaining = resolve_room(&original, "Remaining")
+            .unwrap()
+            .player
+            .id
+            .clone();
+        control::leave(&lan, &original, &remaining).unwrap();
+        let mut house = HouseholdState::default();
+        house
+            .apply_topology(&get_zone_group_state(&lan, sim.player("Leader").unwrap().ip).unwrap());
+        let planned = [house];
+        let lead = resolve_room(&planned, "First").unwrap();
+        control::leave(&lan, &planned, &lead.player.id).unwrap();
+
+        let since = sim.soap_log().len();
+        let out = fsonos_core::moving::party(&lan, &planned, &planned[0], Some(&lead)).unwrap();
+        assert!(out.moved.is_empty());
+        assert_eq!(out.failed.len(), 2, "S{generation}: {out:?}");
+        assert_eq!(out.skipped, [("First".to_string(), Skipped::Target)]);
+        assert!(
+            out.failed
+                .iter()
+                .all(|(_, e)| matches!(e, fsonos_core::CoreError::TargetChanged(_)))
+        );
+        assert!(
+            sim.soap_log()[since..]
+                .iter()
+                .all(|entry| entry.action == "GetZoneGroupState")
+        );
+        assert_eq!(
+            soap::get_transport_info(&lan, sim.player("Leader").unwrap().ip)
+                .unwrap()
+                .state,
+            TransportState::Playing
+        );
+    }
+}
+
+#[test]
+fn grouping_rechecks_a_cached_noop_and_avoids_replaying_a_join() {
+    for generation in [1, 2] {
+        let (sim, planned) = playing_group(generation);
+        let lan = sim.lan();
+        let lead = resolve_room(&planned, "First").unwrap();
+        let member = resolve_room(&planned, "Remaining").unwrap();
+        control::leave(&lan, &planned, &member.player.id).unwrap();
+        let mut separate = HouseholdState::default();
+        separate.apply_topology(&get_zone_group_state(&lan, member.player.ip).unwrap());
+        let separate = [separate];
+
+        // The rooms were together at planning time; the requested join is now needed.
+        let out = grouping::group(&lan, &planned, &lead, &[member]);
+        assert_eq!(out.moved, ["Remaining"], "S{generation}: {out:?}");
+        // The opposite cached decision must not send a duplicate join either.
+        let since = sim.soap_log().len();
+        let lead = resolve_room(&separate, "First").unwrap();
+        let member = resolve_room(&separate, "Remaining").unwrap();
+        let out = grouping::group(&lan, &separate, &lead, &[member]);
+        assert_eq!(
+            out.skipped,
+            [("Remaining".to_string(), Skipped::AlreadyGrouped)]
+        );
+        assert!(
+            sim.soap_log()[since..]
+                .iter()
+                .all(|entry| entry.action == "GetZoneGroupState")
+        );
+    }
 }

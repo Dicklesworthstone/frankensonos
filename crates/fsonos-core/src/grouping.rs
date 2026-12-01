@@ -5,9 +5,9 @@
 //! as one: the command goes to the room's primary and its bonded players
 //! follow (the speakers enforce this; a group verb sent to a pair's hidden
 //! half fails). A group never spans households, so rooms of the other
-//! household are reported rather than sent. Both verbs work from one
-//! topology snapshot and carry on past a room that fails, reporting each
-//! room's outcome; refresh the topology afterwards.
+//! household are reported rather than sent. Grouping confirms the named lead
+//! and each moving room at both endpoints. Both verbs report each room's
+//! outcome and carry on past a room that fails.
 
 use crate::rooms::ControlTarget;
 use crate::{CoreError, HouseholdState, control};
@@ -64,16 +64,15 @@ pub fn group<T: Transport + ?Sized>(
             Some(Skipped::OtherHousehold)
         } else if r.room.primary == target.room.primary {
             Some(Skipped::Target)
-        } else if r.room.coordinator == target.room.coordinator {
-            Some(Skipped::AlreadyGrouped)
         } else {
             None
         };
         seen.push(&r.room.primary);
         match skip {
             Some(why) => out.skipped.push((name, why)),
-            None => match control::join(t, households, &r.room.primary, &target.room.coordinator) {
-                Ok(()) => out.moved.push(name),
+            None => match control::join_room(t, households, r, target) {
+                Ok(true) => out.moved.push(name),
+                Ok(false) => out.skipped.push((name, Skipped::AlreadyGrouped)),
                 Err(e) => out.failed.push((name, e)),
             },
         }

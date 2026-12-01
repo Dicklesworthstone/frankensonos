@@ -6,6 +6,7 @@
 //! from every surface comes through here, so this is where house policy and
 //! the action log hook in.
 
+use crate::rooms::ControlTarget;
 use crate::{CoreError, HouseholdState};
 use fsonos_proto::ProtoError;
 use fsonos_proto::Transport;
@@ -993,7 +994,55 @@ pub(crate) fn join_checked<T: Transport + ?Sized>(
     guard: impl Fn(&ZoneGroupState) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
     let current = grouping_state::prepare_join(t, households, member, coordinator, guard)?;
-    let households = std::slice::from_ref(&current);
+    join_prepared(t, &current, member, coordinator, wait)
+}
+
+/// Join the group the named lead room plays in. Both speakers must agree on
+/// the moving room, including when it is already grouped. A later room in a
+/// party can have a different coordinator after an earlier room moved.
+pub(crate) fn join_room<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    room: &ControlTarget<'_>,
+    lead: &ControlTarget<'_>,
+) -> Result<bool, CoreError> {
+    let member = &room.room.primary;
+    let coordinator = &lead.coordinator.id;
+    let mut original = None;
+    let current = grouping_state::prepare_join(t, households, member, coordinator, |state| {
+        let mut house = HouseholdState::default();
+        house.apply_topology(state);
+        lead.require_group(&house, coordinator)?;
+        let owner = house.coordinator_of(member).ok_or_else(|| {
+            CoreError::TargetChanged(format!("{} disappeared while grouping", room.room.name))
+        })?;
+        room.require_group(&house, owner)?;
+        if original
+            .replace(owner.clone())
+            .is_some_and(|prior| prior != *owner)
+        {
+            return Err(CoreError::TargetChanged(format!(
+                "the speakers disagree about {}'s current group",
+                room.room.name
+            )));
+        }
+        Ok(())
+    })?;
+    if original.as_ref() == Some(coordinator) {
+        return Ok(false);
+    }
+    join_prepared(t, &current, member, coordinator, LEAVE_WAIT)?;
+    Ok(true)
+}
+
+fn join_prepared<T: Transport + ?Sized>(
+    t: &T,
+    current: &HouseholdState,
+    member: &PlayerId,
+    coordinator: &PlayerId,
+    wait: Duration,
+) -> Result<(), CoreError> {
+    let households = std::slice::from_ref(current);
     let result = soap::join_group(t, addr(households, member)?, coordinator);
     match result {
         Ok(()) => {

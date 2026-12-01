@@ -98,7 +98,7 @@ pub(super) fn prepare_join<T: Transport + ?Sized>(
     households: &[HouseholdState],
     member: &PlayerId,
     coordinator: &PlayerId,
-    guard: impl Fn(&ZoneGroupState) -> Result<(), CoreError>,
+    mut guard: impl FnMut(&ZoneGroupState) -> Result<(), CoreError>,
 ) -> Result<HouseholdState, CoreError> {
     let (index, known) = household(households, member)?;
     let (destination_index, _) = household(households, coordinator)?;
