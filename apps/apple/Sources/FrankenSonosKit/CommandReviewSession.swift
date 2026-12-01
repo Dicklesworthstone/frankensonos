@@ -340,6 +340,8 @@ fileprivate struct CommandObservation: Sendable {
                   found.position == item.position, found.uri == item.uri, found.playable else {
                 throw ContractError.invalid("The reviewed queue entry changed. Refresh the queue.")
             }
+        case .queueRemoveBlock(let removal):
+            try await removal.validate { try await client.queue(zone, offset: $0) }
         case .queueMove(let move):
             try await move.validate { try await client.queue(zone, offset: $0) }
         case .queueSelection(let selection):

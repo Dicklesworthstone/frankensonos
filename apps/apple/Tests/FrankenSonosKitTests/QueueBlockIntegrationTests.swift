@@ -5,19 +5,21 @@ import FoundationNetworking
 import Testing
 @testable import FrankenSonosKit
 
-private func integratedBlockPage(_ offset: UInt32, size: UInt32 = 25, replaced: Bool = false) -> QueuePage {
+private func integratedBlockPage(_ offset: UInt32, size: UInt32 = 25, replaced: Bool = false, playing: UInt32? = 2) -> QueuePage {
     let items = (0..<min(size, 120 - offset)).map { index in
         let position = offset + index + 1
         return QueueItem(position: position, title: "Movement \(position)",
                          uri: replaced && position == 64 ? "renderer:replaced" : "renderer:movement\(position % 9)",
                          creator: "Fixture composer", album: "Fixture work")
     }
-    return QueuePage(total: 120, items: items, playing: 2, revision: "block:original")
+    return QueuePage(total: 120, items: items, playing: playing, revision: "block:original")
 }
 
 private actor BlockCommandTransport: DaemonTransport {
     var requests: [URLRequest] = []
     var queueOffsets: [UInt32] = []
+    var playing: UInt32? = 2
+    func setPlaying(_ value: UInt32?) { playing = value }
     var replaced = false, loseReply = false, shortReceipt = false, blocked = false
     private var heldOffset: UInt32?
     private var gate: CheckedContinuation<Void, Never>?
@@ -30,6 +32,13 @@ private actor BlockCommandTransport: DaemonTransport {
         requests.append(request)
         let path = request.url!.path.removingPercentEncoding ?? request.url!.path
         if request.httpMethod == "POST" {
+            if path == "/queue/remove" {
+                if loseReply { throw URLError(.networkConnectionLost) }
+                return HTTPReply(data: Data("""
+                    {"done":"Removed block","zone":"Studio","position":26,"count":\(shortReceipt ? 1 : 60),
+                     "remaining":60,"recovered":true,"undoable":true}
+                    """.utf8), status: 200)
+            }
             #expect(path == "/queue/move")
             if loseReply { throw URLError(.networkConnectionLost) }
             return HTTPReply(data: Data("""
@@ -53,7 +62,7 @@ private actor BlockCommandTransport: DaemonTransport {
                 await withCheckedContinuation { gate = $0 }
             }
             let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
-            return HTTPReply(data: try encoder.encode(integratedBlockPage(offset, replaced: replaced)), status: 200)
+            return HTTPReply(data: try encoder.encode(integratedBlockPage(offset, replaced: replaced, playing: playing)), status: 200)
         }
         throw ContractError.invalid("Unexpected block test route")
     }
@@ -127,6 +136,73 @@ private func integratedMove() throws -> QueueMove {
         do {
             _ = try await session.execute(review)
             Issue.record("An incomplete block move must not be acknowledged")
+        } catch ClientError.uncertain { }
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        #expect(await transport.writes().count == 1)
+    }
+}
+
+private func removalDraft(in zone: Zone, playing: UInt32? = 2) throws -> QueueBlockRemoval {
+    var draft = QueueSelection()
+    for (offset, count): (UInt32, UInt32) in [(25, 25), (50, 25), (75, 10)] {
+        try draft.selectPage(integratedBlockPage(offset, size: count, playing: playing), in: zone, offset: offset)
+    }
+    return try QueueBlockRemoval(draft)
+}
+
+@Suite("Reviewed queue block removal") struct QueueBlockRemovalTests {
+    @Test(arguments: ["S1", "S2"])
+    func removesOneExactCrossPageBlockWithoutStartingPlayback(home: String) async throws {
+        let transport = BlockCommandTransport(), session = try blockSession(transport)
+        let zone = try fixture(Zone.self, zoneJSON.replacingOccurrences(of: "S2", with: home))
+        let removal = try removalDraft(in: zone)
+        let review = try await session.prepare(.queueRemoveBlock(removal), in: zone)
+        #expect(await transport.writes().isEmpty)
+        for item in removal.items { #expect(removal.explanation.contains("\(item.position). \(item.title)")) }
+        let receipt = try await session.execute(review)
+        #expect(await transport.queueOffsets == [25, 50, 75, 25, 50, 75])
+        #expect(receipt.detail.contains("60 queue entries remain") && receipt.detail.contains("Undo is available"))
+        #expect(receipt.detail.contains("readback"))
+        let writes = await transport.writes()
+        #expect(writes.count == 1 && writes.first?.url?.path == "/queue/remove")
+        let data = try #require(writes.first?.httpBody)
+        let body = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        #expect(body == ["zone": .string("Studio@" + home), "position": .integer(26),
+                         "expected_revision": .string("block:original"), "expected_uris": .array(removal.items.map { .string($0.uri!) })])
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+    }
+
+    @Test(arguments: [true, false])
+    func newPlaybackInsideBlockOrChangedOffPageOccurrencePreventsEveryWrite(entering: Bool) async throws {
+        let transport = BlockCommandTransport(), session = try blockSession(transport)
+        let zone = try testZone(), removal = try removalDraft(in: zone)
+        let review = try await session.prepare(.queueRemoveBlock(removal), in: zone)
+        if entering { await transport.setPlaying(63) } else { await transport.replaceLaterEntry() }
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        #expect(await transport.writes().isEmpty)
+    }
+
+    @Test func sparseSelectionsAndSameNamedGroupsCannotBeRemoved() throws {
+        let zone = try testZone(), other = try fixture(Zone.self, zoneJSON.replacingOccurrences(of: "S2", with: "S1"))
+        let page = integratedBlockPage(0)
+        var draft = QueueSelection()
+        try draft.toggle(page.items[0], in: page, zone: zone, offset: 0)
+        try draft.toggle(page.items[2], in: page, zone: zone, offset: 0)
+        #expect(throws: ContractError.self) { try QueueBlockRemoval(draft) }
+        let selected = try removalDraft(in: zone, playing: 37)
+        #expect(selected.explanation.contains("position 37 is included"))
+        #expect(throws: ContractError.self) { try selected.fields(in: other) }
+    }
+
+    @Test(arguments: [true, false])
+    func aMissingOrInconsistentRemovalReceiptIsNeverReplayed(short: Bool) async throws {
+        let transport = BlockCommandTransport(), session = try blockSession(transport)
+        let zone = try testZone()
+        let review = try await session.prepare(.queueRemoveBlock(removalDraft(in: zone)), in: zone)
+        await transport.loseNextReply(short: short)
+        do {
+            _ = try await session.execute(review)
+            Issue.record("An incomplete removal must not be acknowledged")
         } catch ClientError.uncertain { }
         await #expect(throws: ContractError.self) { try await session.execute(review) }
         #expect(await transport.writes().count == 1)

@@ -138,24 +138,7 @@ public struct QueueMove: Equatable, Sendable {
     /// Sequential 25-entry reads share a revision; at most four reads are made.
     /// The daemon still checks the revision atomically at the single move write.
     func validate(read: @Sendable (UInt32) async throws -> QueuePage) async throws {
-        var found: [QueueItem] = []
-        for _ in 0..<4 {
-            try Task.checkCancellation()
-            let offset = item.position - 1 + UInt32(found.count)
-            let page = try await read(offset)
-            try Task.checkCancellation()
-            try validateHeader(page)
-            _ = try page.validated(offset: offset)
-            let needed = items.count - found.count
-            let portion = Array(page.items.prefix(needed))
-            guard !portion.isEmpty,
-                  zip(items.dropFirst(found.count), portion).allSatisfy(Self.sameOccurrence) else {
-                throw ContractError.invalid("A reviewed queue occurrence changed. Refresh the queue and select the block again.")
-            }
-            found.append(contentsOf: portion)
-            if found.count == items.count { return }
-        }
-        throw ContractError.invalid("The speaker did not return the complete selected block within four page reads. Nothing was sent.")
+        try await QueuePage.confirmOccurrences(items, read: read, validateHeader: validateHeader)
     }
 
     func receipt(_ data: Data, in zone: Zone?) throws -> CommandReceipt {
@@ -183,5 +166,31 @@ public struct QueueMove: Equatable, Sendable {
             ? " Undo is available while the queue and playback still match this edit."
             : " This move cannot be undone."
         return CommandReceipt(title: result.done, detail: moved + recovery + undo)
+    }
+}
+
+extension QueuePage {
+    /// Recheck each selected occurrence at its original position in at most four 25-entry reads.
+    static func confirmOccurrences(_ items: [QueueItem], read: @Sendable (UInt32) async throws -> QueuePage,
+                                   validateHeader: (QueuePage) throws -> Void) async throws {
+        guard let first = items.first else { throw ContractError.invalid("Choose queue entries first.") }
+        var found = 0
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            let offset = first.position - 1 + UInt32(found)
+            let page = try await read(offset)
+            try Task.checkCancellation()
+            try validateHeader(page)
+            _ = try page.validated(offset: offset)
+            let needed = items.count - found
+            let portion = Array(page.items.prefix(needed))
+            guard !portion.isEmpty,
+                  zip(items.dropFirst(found), portion).allSatisfy(QueueMove.sameOccurrence) else {
+                throw ContractError.invalid("A reviewed queue occurrence changed. Refresh the queue and select the block again.")
+            }
+            found += portion.count
+            if found == items.count { return }
+        }
+        throw ContractError.invalid("The speaker did not return the complete selected block within four page reads. Nothing was sent.")
     }
 }

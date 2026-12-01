@@ -59,7 +59,7 @@ public struct QueueSelection: Equatable, Sendable {
         if let index = items.firstIndex(where: { $0.position == item.position }) { items.remove(at: index) }
         else {
             guard items.count < QueueMove.maximumCount else {
-                throw ContractError.invalid("Select at most 100 entries for one move.")
+                throw ContractError.invalid("Select at most 100 entries for one queue edit.")
             }
             items.append(item); items.sort { $0.position < $1.position }
         }
@@ -75,7 +75,7 @@ public struct QueueSelection: Equatable, Sendable {
         var chosen = items
         for item in page.items where !chosen.contains(where: { $0.position == item.position }) { chosen.append(item) }
         guard chosen.count <= QueueMove.maximumCount else {
-            throw ContractError.invalid("Select at most 100 entries for one move.")
+            throw ContractError.invalid("Select at most 100 entries for one queue edit.")
         }
         items = chosen.sorted { $0.position < $1.position }; id = UUID()
     }

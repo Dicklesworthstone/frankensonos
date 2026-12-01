@@ -876,7 +876,7 @@ private enum MusicLibraryMode: String, CaseIterable {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button(selecting ? "Done selecting" : "Select entries to move together",
+            Button(selecting ? "Done selecting" : "Select queue entries",
                    systemImage: selecting ? "checkmark.circle" : "checklist") {
                 if selecting { selection.clear(); selecting = false; problem = nil }
                 else if ready, let page = remote.queue, !page.items.isEmpty {
@@ -902,7 +902,7 @@ private enum MusicLibraryMode: String, CaseIterable {
                     }
                     if page.items.isEmpty { Text("This page has no entries. Return to the previous page or refresh.").font(.callout) }
                 }
-                Text("A move preserves the block’s internal order and does not start or restart playback. Review the full range before confirming; queue moves cannot be undone.")
+                Text("A move preserves the block’s internal order and does not start or restart playback. Removing the current entry can advance or stop playback. The receipt reports whether Undo is available.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.remoteCard()
@@ -915,6 +915,15 @@ private enum MusicLibraryMode: String, CaseIterable {
                 VStack(alignment: .leading) { selectionButtons(page, zone: zone, offset: offset) }
             }
             blockMoveMenu(page, zone: zone)
+            let token = selection.id
+            Button("Review removing selected entries", systemImage: "trash", role: .destructive) {
+                guard isVisible(page, zone: zone, offset: offset), selection.isCurrent(token, page: page, zone: zone) else { return }
+                do {
+                    let removal = try QueueBlockRemoval(selection)
+                    remote.prepare(.queueRemoveBlock(removal), in: zone)
+                    selection.clear(); selecting = false; problem = nil
+                } catch { problem = error.localizedDescription }
+            }.buttonStyle(.bordered).disabled(!ready || !selection.isContiguous || !selection.isCurrent(token, page: page, zone: zone))
         }
     }
 

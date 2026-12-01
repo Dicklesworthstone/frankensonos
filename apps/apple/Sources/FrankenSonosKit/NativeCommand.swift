@@ -27,6 +27,7 @@ public enum NativeCommand: Equatable, Sendable {
     case cachedTracks(CachedTrackSelection)
     case queuePlay(QueueItem, revision: String)
     case queueRemove(QueueItem, revision: String)
+    case queueRemoveBlock(QueueBlockRemoval)
     case queueMove(QueueMove)
     case queueSelection(QueueCopySelection)
     case djStart(mood: String?), djStop, djSkip, djFeedback(like: Bool)
@@ -64,6 +65,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .playlistTrack(let selection): selection.title
         case .queuePlay(let item, _): "Play \(item.title)"
         case .queueRemove: "Remove queue entry"
+        case .queueRemoveBlock(let removal): removal.title
         case .queueMove(let move): move.destination.title
         case .queueSelection(let selection): selection.title
         case .djStart: "Start your DJ"
@@ -102,6 +104,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .cachedTracks(let selection): selection.explanation
         case .playlistTrack(let selection): selection.explanation
         case .queueRemove: "Removes this exact revision-bound entry. Removing the current entry can advance or stop playback. Undo requires a complete backup saved by the daemon; check the result."
+        case .queueRemoveBlock(let removal): removal.explanation
         case .queueMove(let move): move.explanation
         case .queueSelection(let selection): selection.explanation
         case .listeningSettings(let change): change.explanation
@@ -264,6 +267,8 @@ public enum NativeCommand: Equatable, Sendable {
             body["position"] = .integer(Int64(item.position)); body["expected_revision"] = .string(revision)
             if case .queuePlay = self { path = ["queue", "play"]; body["expected_uri"] = .string(item.uri!) }
             else { path = ["queue", "remove"]; body["expected_uris"] = .array([.string(item.uri!)]) }
+        case .queueRemoveBlock(let removal):
+            path = ["queue", "remove"]; body = try removal.fields(in: zone)
         case .queueMove(let move):
             path = ["queue", "move"]; body = move.fields(in: zone)
         case .queueSelection(let selection):
@@ -331,7 +336,7 @@ public enum NativeCommand: Equatable, Sendable {
                 && before.samePlayback(as: current)
         case .groupVolume, .adjustGroupVolume: matches = before.groupVolume != nil && before.groupVolume == current.groupVolume
         case .mute: matches = before.mute != nil && before.mute == current.mute
-        case .pauseEverywhere, .queuePlay, .queueRemove, .queueMove, .join, .leave, .party, .move, .scene, .sleep:
+        case .pauseEverywhere, .queuePlay, .queueRemove, .queueRemoveBlock, .queueMove, .join, .leave, .party, .move, .scene, .sleep:
             matches = true // Native queue checks and fresh topology validation remain mandatory.
         case .djFilters:
             // Stored steering, not the current track, is compared separately.
@@ -465,6 +470,7 @@ public enum NativeCommand: Equatable, Sendable {
                 ? "Undo is available while the queue and playback still match this edit."
                 : "This removal cannot be undone."
             return CommandReceipt(title: r.done, detail: "\(r.remaining) queue entries remain. " + undo)
+        case .queueRemoveBlock(let removal): return try removal.receipt(data, in: zone)
         case .queueMove(let move): return try move.receipt(data, in: zone)
         case .queueSelection(let selection): return try selection.receipt(data, in: zone)
         default:
