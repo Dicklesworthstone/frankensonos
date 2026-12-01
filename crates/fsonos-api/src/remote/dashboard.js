@@ -312,7 +312,7 @@
     $('refresh').disabled = state.busy || state.loading;
     $('error').hidden = !state.error; $('error').textContent = state.error;
     $('outcome').textContent = state.message; $('outcome').hidden = !state.message; $('stage-outcome').textContent = state.message;
-    const count = state.items.reduce((n, i) => n + i.zone.members.length, 0), playing = state.items.filter((i) => i.fresh && i.state?.transport_state === 'playing').length;
+    const count = state.items.reduce((n, i) => n + i.zone.members.length, 0), playing = state.items.filter(C.clockRunning).length;
     $('nav-count').textContent = state.initialized ? count : '—';
     const facts = [[count, 'rooms discovered', 'house'], [playing, 'groups playing', 'wave'], [new Set(state.items.map((i) => i.zone.household)).size, 'households', 'speaker']];
     $('summary').replaceChildren(...facts.map(([n, label, symbol]) => { const row = el('span'); row.append(icon(symbol), el('strong', '', state.initialized ? n : '—'), label); return row; }));
@@ -329,8 +329,8 @@
     $('dock-title').title = $('dock-title').textContent; $('dock-target').title = $('dock-target').textContent;
     const art = !demo && track ? `/art?${new URLSearchParams({ zone: selected, v: C.hash(`${track.uri}|${track.title}`).toString(36) })}` : '';
     if (art !== artKey) { artKey = art; for (const id of ['art', 'dock-art']) { $(id).hidden = true; if (art) $(id).src = art; else $(id).removeAttribute('src'); } }
-    const visual = `${selected}|${track?.uri}|${item?.fresh && item?.state?.transport_state}`;
-    if (visual !== visualKey) { visualKey = visual; renderer.track(C.hash(track?.uri || selected), item?.fresh && item?.state?.transport_state === 'playing'); }
+    const visual = `${selected}|${track?.uri}|${C.clockRunning(item)}`;
+    if (visual !== visualKey) { visualKey = visual; renderer.track(C.hash(track?.uri || selected), C.clockRunning(item)); }
     renderRooms(state); renderMap(state); renderHero(); timing(); controls(); workspace?.observe(state);
     if (selected !== selectedKey) { selectedKey = selected; sessionKey = ''; queueMicrotask(() => { if (!disposed && active) void session.load(); }); }
   }
@@ -563,7 +563,7 @@
   }
   function timing() {
     const item = controller.selected(), at = C.elapsed(item, performance.now()), duration = item?.state?.track?.duration_secs;
-    $('elapsed').textContent = `${item?.fresh && item?.state?.transport_state === 'playing' && at !== null ? '≈' : ''}${C.clock(at)}`;
+    $('elapsed').textContent = `${C.clockRunning(item) && at !== null ? '≈' : ''}${C.clock(at)}`;
     $('duration').textContent = C.clock(duration);
   }
   let selectedBeforeRead = null;

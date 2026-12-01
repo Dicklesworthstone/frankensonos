@@ -70,6 +70,17 @@ test('unknown positions, unbounded streams and non-seekable transports cannot cr
   }
 });
 
+test('the dashboard clock keeps the reported position during a renderer error', async () => {
+  const f = fixture();
+  f.rows[0].transport_status = 'ERROR_OCCURRED';
+  await f.ready();
+  assert.equal(C.elapsed(f.ctl.selected(), 7500), 30);
+  assert.equal(C.clockRunning(f.ctl.selected()), false);
+  f.rows[0].transport_status = 'OK';
+  await f.ctl.refresh();
+  assert.equal(C.elapsed(f.ctl.selected(), 7500), 36);
+});
+
 test('a one-second track can seek only to zero', async () => {
   const f = await fixture({ track: { duration_secs: 1, position_secs: 0 } }).ready();
   assert.equal(f.seek.begin().to_secs, 0); assert.equal(f.seek.step(15).to_secs, 0);
@@ -99,7 +110,7 @@ test('normal elapsed progress does not retarget the reviewed absolute position',
 test('fresh preflight rejects a different URI, duplicate occurrence, duration or transport', async () => {
   for (const change of [row => { row.track.uri = 'fixture:next'; }, row => { row.track.queue_position = 3; },
     row => { row.track.duration_secs = 240; }, row => { row.transport_state = 'paused'; },
-    row => { row.track.duration_secs = null; }]) {
+    row => { row.track.duration_secs = null; }, row => { row.transport_status = 'ERROR_OCCURRED'; }]) {
     const f = await fixture().ready(), choice = f.seek.begin(80);
     change(f.rows[0]);
     assert.equal(await f.seek.confirm(choice), false);

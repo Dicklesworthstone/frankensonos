@@ -22,8 +22,10 @@ const PlaybackRemote = (() => {
         || !['playing', 'paused', 'stopped', 'transitioning', 'unknown'].includes(value.transport_state)) {
       throw new Error('The playback group or state changed. Refresh the rooms.');
     }
+    const status = value.transport_status ?? null;
+    if (status !== null && !text(status)) throw new Error('The renderer status is unreadable.');
     const track = value.track;
-    if (track == null) return Object.freeze({ transport: value.transport_state, track: null, identity: null,
+    if (track == null) return Object.freeze({ transport: value.transport_state, status, track: null, identity: null,
       trackError: typeof value.track_error === 'string' ? value.track_error : null });
     if (!text(track.uri) || track.uri === 'NOT_IMPLEMENTED'
         || !optional(track.position_secs) || !optional(track.duration_secs)
@@ -36,8 +38,8 @@ const PlaybackRemote = (() => {
       duration: track.duration_secs > 0 ? track.duration_secs : null,
       slot: track.queue_position ?? null,
     });
-    return Object.freeze({ transport: value.transport_state, track: timing,
-      identity: JSON.stringify([group, timing.uri, timing.slot, timing.duration, value.transport_state]) });
+    return Object.freeze({ transport: value.transport_state, status, track: timing,
+      identity: JSON.stringify([group, timing.uri, timing.slot, timing.duration, value.transport_state, status]) });
   }
 
   function time(value) {
@@ -56,10 +58,14 @@ const PlaybackRemote = (() => {
     return seconds(total) ? total : null;
   }
 
+  function clockRunning(sample) {
+    return sample?.transport === 'playing' && sample.status !== 'ERROR_OCCURRED';
+  }
+
   function position(sample, elapsed) {
     const track = sample?.track;
     if (track?.position == null) return null;
-    const advance = sample.transport === 'playing' && Number.isFinite(elapsed) ? Math.max(0, elapsed) / 1000 : 0;
+    const advance = clockRunning(sample) && Number.isFinite(elapsed) ? Math.max(0, elapsed) / 1000 : 0;
     return Math.min(track.duration ?? MAX_SECONDS, Math.floor(track.position + advance));
   }
 
@@ -125,7 +131,7 @@ const PlaybackRemote = (() => {
         transport: sample?.transport ?? 'unknown', fresh: fresh && live(), reading,
         seekable: writable(), review, pending: pending || busy(), uncertain, result,
         trackIdentity: sample?.identity ?? null,
-        estimated: fresh && live() && elapsed !== null && sample?.transport === 'playing', message });
+        estimated: fresh && live() && elapsed !== null && clockRunning(sample), message });
     }
     function emit() {
       if (disposed || !active || !current()) return;
@@ -133,7 +139,7 @@ const PlaybackRemote = (() => {
     }
     function tick() {
       stop();
-      if (!live() || !fresh || sample?.transport !== 'playing' || at() === null) return;
+      if (!live() || !fresh || !clockRunning(sample) || at() === null) return;
       // Reaching a predicted end is not a track transition or proof of stopping.
       if (sample.track.duration !== null && at() >= sample.track.duration) return;
       timer = schedule(() => { timer = null; emit(); tick(); }, 1000);
@@ -149,6 +155,9 @@ const PlaybackRemote = (() => {
       sample = next; anchor = now(); frozen = position(sample, 0); fresh = true;
       message = !sample.track ? sample.trackError ? `Track details unavailable: ${sample.trackError}` : 'Nothing playing.' : sample.track.position === null ? 'Position unavailable.'
         : sample.track.duration === null ? 'Duration unavailable; elapsed time only.' : '';
+      if (sample.status === 'ERROR_OCCURRED') {
+        message = ['The speaker reported a playback error.', sample.track || sample.trackError ? message : ''].filter(Boolean).join(' ');
+      }
       emit(); tick();
     }
     function observe(value) {

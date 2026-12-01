@@ -14,7 +14,7 @@ const DashboardSeek = (() => {
       const target = C.key(item.zone), group = C.shape(item.zone);
       return Object.freeze({ target, group, duration: track.duration_secs,
         identity: JSON.stringify([group, track.uri, track.queue_position ?? null,
-          track.duration_secs, state.transport_state]),
+          track.duration_secs, state.transport_state, state.transport_status ?? null]),
         title: typeof track.title === 'string' && track.title.trim() ? track.title : 'Current track',
         rooms: item.zone.members.join(' + ') + ' · ' + item.zone.household,
         transport: state.transport_state });

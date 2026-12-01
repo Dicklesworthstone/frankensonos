@@ -109,6 +109,25 @@ test('a failed track read keeps its explanation without inventing a clock or an 
   assert.equal(h.api.view().message, '');
 });
 
+test('renderer failure freezes the clock and retires seek consent until the position is reviewed again', async () => {
+  const h = model();
+  h.api.observe(state());
+  const choice = h.api.preview(45);
+  h.value.transport_status = 'ERROR_OCCURRED';
+  assert.equal(await h.api.confirm(choice), false);
+  assert.deepEqual(h.calls.map(([name]) => name), ['state']);
+  h.api.observe(h.value);
+  h.c.advance(6500);
+  assert.equal(h.api.view().elapsed, 20);
+  assert.equal(h.api.view().estimated, false);
+  assert.equal(h.c.timers.size, 0);
+  assert.match(h.api.view().message, /playback error/);
+  h.api.observe(state(zone(), { transport_status: 'OK' }));
+  h.c.advance(3000);
+  assert.equal(h.api.view().elapsed, 23);
+  assert.equal(h.api.view().message, '');
+});
+
 test('playing clocks interpolate locally without any network calls', () => {
   const h = model(); h.api.observe(state()); h.c.advance(6500);
   assert.equal(h.api.view().elapsed, 26); assert.equal(h.api.view().remaining, 214);

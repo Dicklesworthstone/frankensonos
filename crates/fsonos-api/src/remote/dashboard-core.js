@@ -60,10 +60,13 @@ const DashboardCore = (() => {
     if (verb === 'resume') return state.transport_state === 'paused' || !!state.track;
     return ['next', 'previous'].includes(verb) && !!state.track;
   }
+  function clockRunning(item) {
+    return !!item?.fresh && item.state?.transport_state === 'playing' && item.state.transport_status !== 'ERROR_OCCURRED';
+  }
   function elapsed(item, now) {
     const t = item?.state?.track;
     if (!t || !seconds(t.position_secs)) return null;
-    const extra = item.fresh && item.state.transport_state === 'playing' ? Math.max(0, now - item.at) / 1000 : 0;
+    const extra = clockRunning(item) ? Math.max(0, now - item.at) / 1000 : 0;
     return Math.min(t.duration_secs > 0 ? t.duration_secs : 0xffffffff, Math.floor(t.position_secs + extra));
   }
   function clock(value) {
@@ -277,7 +280,7 @@ const DashboardCore = (() => {
         state.failedTargets = items.filter((i) => i.error).map((i) => key(i.zone));
         state.error = state.failedTargets.length ? 'Some rooms could not be read. Last observations are marked stale.' : '';
         if (!state.initialized) {
-          const first = items.find((i) => i.fresh && i.state.transport_state === 'playing')
+          const first = items.find(clockRunning)
             || items.find((i) => i.fresh) || items[0];
           state.selected = first ? key(first.zone) : '';
         }
@@ -423,6 +426,6 @@ const DashboardCore = (() => {
       resume() { if (!disposed) { state.active = true; emit(); } },
       dispose() { disposed = true; suspend(); } };
   }
-  return { STATES, EVENTS, zones, playback, playbackLabel, playbackNotice, transportAvailable, key, shape, elapsed, clock, hash, each, request, model, problem };
+  return { STATES, EVENTS, zones, playback, playbackLabel, playbackNotice, transportAvailable, key, shape, clockRunning, elapsed, clock, hash, each, request, model, problem };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DashboardCore;
