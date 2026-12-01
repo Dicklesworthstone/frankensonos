@@ -14,8 +14,12 @@ Choose **New routine**, then choose an action and an explicit destination:
   includes the scene's group, source, volume and mute definition, a native
   playlist's pinned household, `SQ:` id and title, and every authored selection
   occurrence with its complete URI and playback intent.
-- **Set room volume:** one physical room, including a member of a larger group,
-  and a level from 0 to 100, still subject to house safety limits.
+- **Set room volume:** a physical room, alias, house, or household, and a level
+  from 0 to 100. The phone and dashboard review each selected room, including
+  individual members of playback groups. Confirmation reads the destination
+  again and asks for a new review if its physical identity or membership
+  changed. When the routine runs, each selected room gets its own volume
+  setting under the creator’s current permissions and house limits.
 - **Pause rooms:** a room, saved alias, `all` / `everywhere`, or `all@S1` /
   `all@S2`; optionally fade first, over 0 to 600 seconds. Zero pauses immediately
   when the routine runs, not when it is saved. Each distinct existing group

@@ -426,7 +426,7 @@ test('real loopback HTTP uses POST /schedules/update with the exact nested revis
       assert.equal(req.method, body === undefined ? 'GET' : 'POST');
       const result = await handler(req.url, body);
       res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(result));
-    } catch (error) { res.statusCode = 500; res.end(JSON.stringify({ message: error.message })); }
+    } catch (error) { res.statusCode = error.code === 'UNKNOWN_ROOM' ? 404 : 500; res.end(JSON.stringify({ message: error.message, code: error.code })); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -437,7 +437,7 @@ test('real loopback HTTP uses POST /schedules/update with the exact nested revis
         return async (url, body, options) => {
           const response = await fetch(base + url, { method: body === undefined ? 'GET' : 'POST',
             headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: options?.signal });
-          const value = await response.json(); if (!response.ok) throw new Error(value.message); return value;
+          const value = await response.json(); if (!response.ok) throw Object.assign(new Error(value.message), { code: value.code }); return value;
         };
       } }).ready();
       const reviewed = await edit(f); assert.equal(await f.apply(reviewed), true, f.control.state.message);

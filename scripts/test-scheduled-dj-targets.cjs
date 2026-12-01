@@ -360,3 +360,36 @@ for (const surface of ['phone', 'dashboard']) {
     assert.equal(f.rows()[0].zone, 'here'); assert.equal(f.rows()[0].creator, 'original creator');
   });
 }
+
+for (const surface of ['phone', 'dashboard']) {
+  test(surface + ': a volume routine reviews only the selected physical rooms and saves their dynamic target', async () => {
+    for (const [target, members] of [['Member@S1', ['Member@S1']], ['together', ['Lead@S1', 'Member@S1', 'Lead@S2']],
+      ['all@S2', ['Lead@S2', 'Kitchen@S2']]]) {
+      const f = await fixture(surface, [], 'volume').draft(target);
+      f.control.edit('volume', '0');
+      assert.equal(await f.control.reviewCreate(), true, f.control.state.message);
+      const pending = f.control.state.pending, view = S.routineTargets(pending, element);
+      assert.equal(view.attrs['aria-label'], 'Currently selected volume rooms');
+      assert.match(view.textContent, /requested volume 0 subject to its own house limits/);
+      assert.doesNotMatch(view.textContent, /Guest@S1/);
+      const names = view.children.find(node => node.tag === 'ul').children.map(item => item.textContent.trim());
+      assert.deepEqual(names.sort(), members.sort());
+      assert.equal(await f.apply(pending), true, f.control.state.message);
+      assert.deepEqual(f.writes().map(call => call.body), [{ when: 'weekdays 07:30', action: 'volume', zone: target, volume: 0 }]);
+      assert.equal(f.calls.filter(call => call.url.startsWith('/rooms/resolve?')).length, 2);
+    }
+  });
+
+  test(surface + ': a changed alias or changed physical identity invalidates a reviewed volume edit', async () => {
+    for (const change of [f => f.aliases.together.push('Kitchen@S2'), f => f.physical('replacement player')]) {
+      const saved = row({ action: 'volume', mood: null, direction: null, volume: 32 });
+      const f = fixture(surface, [saved], 'volume');
+      const pending = await f.review('together', true);
+      assert.equal(pending.request.expected_revision, saved.revision);
+      change(f);
+      assert.equal(await f.apply(pending), false);
+      assert.equal(f.writes().length, 0);
+      assert.equal(f.control.state.draft.zone, 'together');
+    }
+  });
+}

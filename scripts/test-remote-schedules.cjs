@@ -632,7 +632,12 @@ test('four actions emit only their fields through the native creation route', as
 test('volume targets physical member rooms while a pause resolves their complete playback group', async () => {
   const f = builderFixture();
   await draft(f, 'volume');
-  assert.deepEqual(f.control.state.options.rooms.map((r) => r.target), ['Studio@S2', 'Den@S2', 'Studio@S1']);
+  for (const target of ['Studio@S2', 'Den@S2', 'Studio@S1', 'all', 'all@S1']) {
+    assert.ok(f.control.state.options.rooms.some(room => room.target === target));
+  }
+  f.control.edit('zone', 'Den@S2');
+  assert.equal(await f.control.reviewCreate(), true);
+  assert.deepEqual(f.control.state.pending.destination.resolution.rooms.map(room => room.room), ['Den']);
   await f.control.beginCreate('pause');
   f.control.edit('zone', 'Den@S2');
   assert.equal(await f.control.reviewCreate(), true);
