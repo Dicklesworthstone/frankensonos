@@ -94,16 +94,19 @@ actor ReviewTransport: DaemonTransport {
         if path == "/rooms/resolve" {
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             #expect(query?.first(where: { $0.name == "target" })?.value == "everywhere")
+            var rooms: [[String: String]] = []
             let groups: [[String: Any]] = zones().map { group in
                 let members = group.members.map { name in
                     ["household": group.household, "room": name,
                      "player": RoomID(household: group.household, room: name).address,
                      "coordinator": group.id.address]
                 }
+                // A grouped member without an address is absent from the
+                // individually addressable rooms but remains in the group.
+                rooms.append(contentsOf: members.filter { $0["room"] != "Hall" || group.household != "TEST-A" })
                 return ["household": group.household, "coordinator": group.id.address,
                         "coordinator_room": group.coordinatorRoom, "members": members]
             }
-            let rooms = groups.flatMap { $0["members"] as! [[String: String]] }
             return try json(["target": "everywhere", "matched": "everywhere", "revision": houseRevision,
                              "groups": groups, "rooms": rooms])
         }
@@ -189,7 +192,7 @@ func reviewItem() -> QueueItem { QueueItem(position: 1, title: "Test entry", uri
     let request = try #require(await transport.writes().first)
     #expect(request.url?.path == "/pause")
     let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(request.httpBody))
-    #expect(body == ["zone": .string("everywhere")])
+    #expect(body == ["zone": .string("everywhere"), "expected_revision": .string(String(repeating: "a", count: 64))])
     await #expect(throws: ContractError.self) { try await session.execute(review) }
     #expect(await transport.writes().count == 1)
 }

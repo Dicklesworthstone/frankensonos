@@ -218,8 +218,9 @@ public enum NativeCommand: Equatable, Sendable {
         }
         switch self {
         case .pause: path = ["pause"]
-        case .pauseEverywhere:
+        case .pauseEverywhere(let pause):
             path = ["pause"]; body["zone"] = .string("everywhere"); timeout = 600
+            if let revision = pause.audience?.revision { body["expected_revision"] = .string(revision) }
         case .resume: path = ["resume"]
         case .next: path = ["next"]
         case .previous: path = ["previous"]
