@@ -980,8 +980,10 @@ impl Surface {
         }
         let before = replacement_undo::attach(
             actions::before_state_with(&snaps, &sessions),
+            &households,
             std::slice::from_ref(&command),
             queue_undo.as_slice(),
+            &snaps,
         );
         let before = level_undo::scope(
             before,
@@ -1133,8 +1135,10 @@ impl Surface {
             .collect();
         let before = replacement_undo::attach(
             actions::before_state_with(&snaps, &sessions),
+            households,
             &commands[..run.outcomes.len()],
             &run.queue_undo,
+            &snaps,
         );
         let result = set_runs::merged(households, &commands, run.outcomes);
         if regroups {

@@ -2,10 +2,13 @@
 //! backup and the native operation's exact receipt. Unproved attempts remain
 //! action-history barriers rather than reference-only playback snapshots.
 
+use std::collections::HashSet;
+
 use fsonos_core::HouseholdState;
 use fsonos_core::actions::{self, PendingQueueUndo, QueueUndo};
 use fsonos_core::control::QueueReplacement;
 use fsonos_core::favorites::FavoriteKind;
+use fsonos_core::snapshot::ZoneSnapshot;
 use fsonos_proto::didl::SpotifyContainer;
 use fsonos_types::PlayerId;
 
@@ -72,8 +75,10 @@ pub(super) fn finish(
 
 pub(super) fn attach(
     before: Option<String>,
+    households: &[HouseholdState],
     commands: &[Command],
     queues: &[QueueUndo],
+    snapshots: &[ZoneSnapshot],
 ) -> Option<String> {
     let replacements: Vec<_> = commands
         .iter()
@@ -82,23 +87,26 @@ pub(super) fn attach(
     if replacements.is_empty() {
         return before;
     }
-    // A mixed or partially failed set is not partially undoable. Two writes
-    // to the same queue also cannot share one coherent original/result proof.
+    // Each replacement proof owns exactly one whole group between its
+    // capture and its readback. A sibling command touching that group
+    // can change the baseline before capture or the result after readback.
+    let backed: HashSet<_> = queues.iter().map(QueueUndo::coordinator).collect();
+    let mut covered = HashSet::new();
     let complete = replacements.len() == queues.len()
-        && replacements.iter().all(|command| {
-            command.addressed().is_some_and(|coordinator| {
-                queues
-                    .iter()
-                    .filter(|queue| queue.coordinator() == coordinator)
-                    .count()
-                    == 1
-                    && replacements
-                        .iter()
-                        .filter(|command| command.addressed() == Some(coordinator))
-                        .count()
-                        == 1
-            })
-        });
+        && backed.len() == queues.len()
+        && replacements
+            .iter()
+            .all(|command| command.addressed().is_some_and(|id| backed.contains(id)))
+        && commands
+            .iter()
+            .flat_map(|command| super::affected(households, command))
+            .all(|id| {
+                if backed.contains(&id) {
+                    covered.insert(id)
+                } else {
+                    snapshots.iter().any(|snapshot| snapshot.coordinator == id)
+                }
+            });
     if !complete {
         let label = match commands {
             [Command::PlayTracks { selection, .. }] => selection.kind.source_label(),

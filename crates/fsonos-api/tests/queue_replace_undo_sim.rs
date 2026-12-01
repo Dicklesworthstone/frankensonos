@@ -2,9 +2,9 @@
 //! surface. Unsupported or uncertain attempts remain explicit barriers.
 
 use fsonos_api::log::ActionDto;
-use fsonos_api::plan::plan_play;
+use fsonos_api::plan::{TransportAction, plan_play, plan_transport};
 use fsonos_api::surface::sonos_playlists::PlaySonosPlaylistRequest;
-use fsonos_api::{ErrorCode, OutcomeDto, PlayFavoriteRequest, PlayRequest, Surface};
+use fsonos_api::{ErrorCode, OutcomeDto, PlayFavoriteRequest, PlayRequest, Surface, ZoneRequest};
 use fsonos_core::HouseholdState;
 use fsonos_core::actions::BeforeState;
 use fsonos_core::clock::SystemClock;
@@ -38,6 +38,7 @@ enum Fault {
     LostPlayReply,
     ReadAfterStart,
     EditDuringCap,
+    MissSnapshot(IpAddr),
 }
 
 struct Wire {
@@ -62,7 +63,16 @@ impl Transport for Wire {
         action: &str,
         body: &str,
     ) -> Result<String, ProtoError> {
-        let fault = *self.fault.lock().unwrap();
+        let fault = {
+            let mut fault = self.fault.lock().unwrap();
+            if matches!(*fault, Fault::MissSnapshot(target) if target == host)
+                && action.ends_with("#GetMediaInfo\"")
+            {
+                *fault = Fault::None;
+                return Err(lost());
+            }
+            *fault
+        };
         if matches!(fault, Fault::LostPlayReply)
             && self.started.load(Ordering::Acquire)
             && action.ends_with("#GetMediaInfo\"")
@@ -428,6 +438,12 @@ fn an_unselected_or_oversized_old_queue_does_not_block_play_or_claim_restore() {
 #[test]
 fn a_set_with_an_unbacked_replacement_cannot_offer_a_partial_undo() {
     let f = Fixture::new(2);
+    let guest = f.sim.player("Guest").unwrap();
+    // A retained queue behind another source has no active queue bookmark.
+    // A newly unloaded room with a proven empty queue is recoverable.
+    soap::add_uri_to_queue(&f.sim.lan(), guest.ip, EXTERNAL, "", false).unwrap();
+    let radio = "https://example.invalid/radio";
+    soap::set_av_transport_uri(&f.sim.lan(), guest.ip, radio, "").unwrap();
     let outcome = f
         .surface
         .control_set(&Client::Cli, "play", |rooms| {
@@ -440,6 +456,71 @@ fn a_set_with_an_unbacked_replacement_cannot_offer_a_partial_undo() {
     assert!(outcome.changed);
     assert_ne!(f.queue(), [DUPLICATE, DUPLICATE, LAST]);
     f.barrier();
+}
+
+#[test]
+fn a_mixed_play_set_needs_the_original_state_of_its_non_queue_destination() {
+    let f = Fixture::new(2);
+    let guest = f.sim.player("Guest").unwrap();
+    *f.wire.fault.lock().unwrap() = Fault::MissSnapshot(guest.ip);
+    let stream = "https://example.invalid/guest.mp3";
+    let outcome = f
+        .surface
+        .control_set(&Client::Cli, "play", |rooms| {
+            Ok(vec![
+                plan_play(rooms, &Fixture::request("Beta", true))?,
+                plan_play(
+                    rooms,
+                    &PlayRequest {
+                        zone: "Guest".into(),
+                        source_uri: stream.into(),
+                        title: None,
+                    },
+                )?,
+            ])
+        })
+        .unwrap();
+    assert!(outcome.changed && outcome.complete());
+    assert_ne!(f.queue(), [DUPLICATE, DUPLICATE, LAST]);
+    assert_eq!(
+        soap::get_media_info(&f.sim.lan(), guest.ip).unwrap().uri,
+        stream
+    );
+    f.barrier();
+}
+
+#[test]
+fn one_undo_restores_a_populated_queue_and_an_originally_unloaded_group() {
+    let f = Fixture::new(2);
+    let guest = f.sim.player("Guest").unwrap();
+    let client = Client::LoopbackHttp;
+    f.surface
+        .control_set(&client, "play", |rooms| {
+            ["Beta", "Guest"]
+                .iter()
+                .map(|zone| plan_play(rooms, &Fixture::request(zone, true)))
+                .collect()
+        })
+        .unwrap();
+    let preview = f.surface.preview_undo(&client).unwrap().unwrap();
+    assert!(preview.undoable);
+    let marker = f.sim.soap_log().len();
+    let report = f.surface.undo_checked(&client, preview.id).unwrap();
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(f.queue(), [DUPLICATE, DUPLICATE, LAST]);
+    let restored = soap::get_position_info(&f.sim.lan(), f.host).unwrap();
+    assert_eq!((restored.track, restored.position_secs), (2, Some(17)));
+    assert!(
+        browse_snapshot(&f.sim.lan(), guest.ip, QUEUE)
+            .unwrap()
+            .objects
+            .is_empty()
+    );
+    assert_eq!(
+        soap::get_transport_info(&f.sim.lan(), guest.ip).unwrap().state,
+        TransportState::Stopped
+    );
+    assert!(!f.writes_since(marker).iter().any(|action| action == "Play"));
 }
 
 #[test]
@@ -493,6 +574,27 @@ fn disjoint_replacements_restore_both_captured_queues_from_one_reviewed_action()
         assert_eq!(soap::get_volume(&f.sim.lan(), host).unwrap(), 25);
     }
     assert!(!f.writes_since(start).iter().any(|write| write == "Play"));
+}
+
+#[test]
+fn playback_before_a_replacement_cannot_become_the_original_undo_state() {
+    let f = Fixture::new(2);
+    // Alpha was paused. Resuming it first makes the later queue backup's
+    // playing bookmark unsuitable for undoing this entire action.
+    let outcome = f
+        .surface
+        .control_set(&Client::Cli, "play", |rooms| {
+            let resume = ZoneRequest {
+                zone: "Alpha".into(),
+            };
+            Ok(vec![
+                plan_transport(rooms, &resume, TransportAction::Resume)?,
+                plan_play(rooms, &Fixture::request("Beta", true))?,
+            ])
+        })
+        .unwrap();
+    assert!(outcome.changed && outcome.complete());
+    f.barrier();
 }
 
 #[test]
