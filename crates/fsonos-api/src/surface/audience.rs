@@ -19,6 +19,15 @@ impl Surface {
         households: &[HouseholdState],
         coordinator: &PlayerId,
     ) -> Result<(), Failure> {
+        self.confirm_reviewed_group_at(households, coordinator, None)
+    }
+
+    fn confirm_reviewed_group_at(
+        &self,
+        households: &[HouseholdState],
+        coordinator: &PlayerId,
+        write_host: Option<IpAddr>,
+    ) -> Result<(), Failure> {
         let changed = || {
             Failure::new(
                 ErrorCode::NotCoordinator,
@@ -29,16 +38,30 @@ impl Surface {
             )
             .with_hint("Read the affected groups again; do not replay the whole request.")
         };
-        let house = households
+        let mut houses = households
             .iter()
-            .find(|house| house.player(coordinator).is_some())
-            .ok_or_else(changed)?;
+            .filter(|house| house.player(coordinator).is_some());
+        let house = houses.next().ok_or_else(changed)?;
+        if houses.next().is_some() {
+            return Err(changed());
+        }
         let player = house.player(coordinator).ok_or_else(changed)?;
         let before = house
             .groups
             .iter()
             .find(|group| group.coordinator == *coordinator)
             .ok_or_else(changed)?;
+        if let Some(host) = write_host
+            && !before
+                .members
+                .iter()
+                .any(|id| house.player(id).is_some_and(|player| player.ip == host))
+        {
+            return Err(Failure::new(
+                ErrorCode::NotCoordinator,
+                "the speaker write addresses a player outside the reviewed group",
+            ));
+        }
         let topology =
             get_zone_group_state(&*self.transport, player.ip).map_err(CoreError::from)?;
         fsonos_core::topology::validate_response(&topology, coordinator)?;
@@ -97,7 +120,7 @@ pub(super) struct AudienceTransport<'a> {
     households: &'a [HouseholdState],
     coordinator: &'a PlayerId,
     refused: RefCell<Option<Failure>>,
-    writes: Cell<usize>,
+    may_have_written: Cell<bool>,
 }
 
 impl<'a> AudienceTransport<'a> {
@@ -111,17 +134,21 @@ impl<'a> AudienceTransport<'a> {
             households,
             coordinator,
             refused: RefCell::new(None),
-            writes: Cell::new(0),
+            may_have_written: Cell::new(false),
         }
     }
 
     pub(super) fn check(&self) -> Result<(), Failure> {
+        self.check_at(None)
+    }
+
+    fn check_at(&self, write_host: Option<IpAddr>) -> Result<(), Failure> {
         if let Some(failure) = self.refused.borrow().clone() {
             return Err(failure);
         }
         let result = self
             .surface
-            .confirm_reviewed_group(self.households, self.coordinator);
+            .confirm_reviewed_group_at(self.households, self.coordinator, write_host);
         if let Err(failure) = &result {
             *self.refused.borrow_mut() = Some(failure.clone());
         }
@@ -133,7 +160,7 @@ impl<'a> AudienceTransport<'a> {
     /// leave an apparently safe whole-request retry or aggregate undo.
     pub(super) fn finish<T>(&self, result: Result<T, Failure>) -> Result<T, Failure> {
         self.refused.borrow().clone().map_or(result, Err).map_err(|failure| {
-            if self.writes.get() == 0 {
+            if !self.may_have_written.get() {
                 return failure;
             }
             Failure::new(
@@ -156,7 +183,7 @@ impl Transport for AudienceTransport<'_> {
         let verb = action.trim_matches('"').rsplit('#').next().unwrap_or("");
         let writing = !verb.starts_with("Get") && !matches!(verb, "Browse" | "Search");
         if writing {
-            self.check().map_err(|failure| ProtoError::SoapFault {
+            self.check_at(Some(host)).map_err(|failure| ProtoError::SoapFault {
                 // A definite local refusal, never the Sonos 800 fault that
                 // could trigger address/coordinator recovery.
                 code: 403,
@@ -165,16 +192,18 @@ impl Transport for AudienceTransport<'_> {
         }
         let reply = self.surface.transport.soap_post(host, path, action, body);
         if writing {
+            // An explicit UPnP refusal applies to this write only. A missing
+            // or malformed reply cannot establish whether the player acted.
             let refused = match &reply {
-                Err(ProtoError::SoapFault { code: 800, .. }) => true,
+                Err(ProtoError::SoapFault { code, .. }) => *code != 0,
                 Ok(xml) => matches!(
                     soap::parse_response(xml, verb),
-                    Err(ProtoError::SoapFault { code: 800, .. })
+                    Err(ProtoError::SoapFault { code, .. }) if code != 0
                 ),
                 _ => false,
             };
             if !refused {
-                self.writes.set(self.writes.get().saturating_add(1));
+                self.may_have_written.set(true);
             }
         }
         reply
@@ -200,3 +229,6 @@ impl Transport for AudienceTransport<'_> {
         self.surface.transport.discover(mx_secs, wait)
     }
 }
+
+#[cfg(test)]
+mod tests;
