@@ -111,7 +111,7 @@ pub fn surface(global: &GlobalArgs, policy: Policy) -> Result<Surface, Failure> 
         let seeds = discover_config.seed_addrs()?;
         let data_dir = discover_config.data_dir();
         let known = crate::known_players::remembered_households(data_dir.as_deref());
-        let found = fsonos_core::inventory::survey_known(
+        let found = fsonos_core::inventory::discover_with_diagnostics(
             transport,
             &seeds,
             &known,

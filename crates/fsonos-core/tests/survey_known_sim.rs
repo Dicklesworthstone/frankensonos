@@ -3,7 +3,7 @@
 
 use fsonos_core::events::{Service, Subscriber, Want};
 use fsonos_core::heal::{self, Recovery};
-use fsonos_core::inventory::{survey, survey_known};
+use fsonos_core::inventory::{discover_with_diagnostics, survey, survey_known};
 use fsonos_core::reconcile::{Health, Reconciler};
 use fsonos_core::{HouseholdState, control, playlists, resolve_room};
 use fsonos_proto::gena::Subscription;
@@ -281,6 +281,28 @@ fn failed_discovery_and_failed_fallback_preserve_the_original_error() {
 
     assert!(error.to_string().contains("multicast unavailable"));
     assert_eq!(lan.searches.get(), 1);
+    assert_eq!(lan.gets.borrow().len(), 3);
+
+    lan.gets.borrow_mut().clear();
+    let report = discover_with_diagnostics(&lan, &[], &known, Duration::ZERO).unwrap();
+    assert!(report.households.is_empty());
+    assert_eq!(
+        report.ssdp_error.as_deref(),
+        Some(error.to_string().as_str())
+    );
+    let mut addresses: Vec<_> = report
+        .unreachable
+        .iter()
+        .map(|(ip, why)| {
+            assert!(!why.is_empty());
+            ip.clone()
+        })
+        .collect();
+    addresses.sort();
+    let mut expected: Vec<_> = sim.players().iter().map(|p| p.ip.to_string()).collect();
+    expected.sort();
+    assert_eq!(addresses, expected);
+    assert_eq!(lan.searches.get(), 2);
     assert_eq!(lan.gets.borrow().len(), 3);
 }
 

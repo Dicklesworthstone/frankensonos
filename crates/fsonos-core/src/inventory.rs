@@ -136,7 +136,7 @@ fn survey_observations<T: Transport + ?Sized>(
 
     // SSDP's failure only surfaces now that both channels ran: with nothing
     // from either (and no seeds to fall back on) it is the survey's error;
-    // with seeds it is recorded for the caller to see.
+    // with mDNS sightings or seeds it is recorded for the caller to see.
     if let Some(e) = ssdp_error {
         if found.is_empty() && seeds.is_empty() {
             return Err(e.into());
@@ -419,6 +419,33 @@ pub fn survey_known<T: Transport + ?Sized>(
     known: &[HouseholdState],
     wait: Duration,
 ) -> Result<Survey, CoreError> {
+    survey_with_fallback(t, seeds, known, wait, FailedFallback::Propagate)
+}
+
+/// Run an explicit discovery pass. When multicast fails and every remembered
+/// address also fails, report each attempted address alongside the multicast
+/// diagnostic. With no address to try, the original discovery error is returned.
+pub fn discover_with_diagnostics<T: Transport + ?Sized>(
+    t: &T,
+    seeds: &[IpAddr],
+    known: &[HouseholdState],
+    wait: Duration,
+) -> Result<Survey, CoreError> {
+    survey_with_fallback(t, seeds, known, wait, FailedFallback::Report)
+}
+
+enum FailedFallback {
+    Propagate,
+    Report,
+}
+
+fn survey_with_fallback<T: Transport + ?Sized>(
+    t: &T,
+    seeds: &[IpAddr],
+    known: &[HouseholdState],
+    wait: Duration,
+    failure: FailedFallback,
+) -> Result<Survey, CoreError> {
     let first = survey_observations(t, seeds, known, wait);
     let mut attempted: HashSet<IpAddr> = seeds.iter().copied().collect();
     if let Ok(found) = &first {
@@ -461,7 +488,7 @@ pub fn survey_known<T: Transport + ?Sized>(
     };
     let mut out = read_players(t, fallback, known, out);
     if let Some(error) = error {
-        if out.entries.is_empty() {
+        if out.entries.is_empty() && matches!(failure, FailedFallback::Propagate) {
             return Err(error);
         }
         out.report.ssdp_error = Some(error.to_string());

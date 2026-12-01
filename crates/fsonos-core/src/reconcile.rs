@@ -349,7 +349,10 @@ impl Reconciler {
             tracing::warn!(retry_in_s = retry.as_secs(), "survey found no players");
             return Err(CoreError::Proto(ProtoError::Network {
                 target: "survey".into(),
-                detail: "no players answered".into(),
+                detail: match survey.ssdp_error {
+                    Some(why) => format!("no players answered; SSDP: {why}"),
+                    None => "no players answered".into(),
+                },
             }));
         }
         self.invalidate_inventory();

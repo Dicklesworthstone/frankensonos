@@ -30,7 +30,7 @@ pub(crate) struct InventoryPlan {
 
 impl InventoryPlan {
     pub(crate) fn read<T: Transport + ?Sized>(&self, transport: &T) -> Result<Survey, CoreError> {
-        inventory::survey_known(transport, &self.seeds, &self.known, DISCOVERY_WAIT)
+        inventory::discover_with_diagnostics(transport, &self.seeds, &self.known, DISCOVERY_WAIT)
     }
 
     pub(crate) fn current(&self, rec: &Reconciler) -> bool {
