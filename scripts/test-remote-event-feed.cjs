@@ -477,3 +477,86 @@ test('JSON poll resumes above 2^53 and commits no prefix of a contradictory batc
   assert.deepEqual(h.events.filter(e => e.type === 'zone.state').map(e => e.lastEventId), ['9007199254740993']);
   assert.equal(h.requests.at(-1).url, '/events?wait=15&since=9007199254740993');
 });
+
+test('a gap inside a JSON journal batch preserves the last complete cursor', async t => {
+  const polls = [], h = harness(url => {
+    if (url === '/events') return new Promise(() => {});
+    const reply = pollBody(); polls.push(reply); return reply.response;
+  });
+  t.after(() => h.feed.close());
+  await untilRequest(h, () => polls.length === 1); polls[0].json({ last_id: 20, events: [] });
+  await untilRequest(h, () => polls.length === 2);
+  polls[1].json({ last_id: 23, events: [
+    { id: 21, event: 'zone.state', data: { room: 'First' } },
+    { id: 23, event: 'zone.state', data: { room: 'Missing intermediate event' } },
+  ] });
+  await untilRequest(h, () => polls.length === 3);
+  assert.equal(h.requests.at(-1).url, '/events?wait=15&since=20');
+  assert.equal(h.events.filter(e => e.type === 'zone.state').length, 0);
+});
+
+test('real HTTP switches from two silent streams to journal deltas on the same daemon', { timeout: 8000 }, async t => {
+  const paths = [], opened = [deferred(), deferred(), deferred()], errors = [deferred(), deferred()];
+  const received = deferred();
+  const base = await server(t, (req, res) => {
+    paths.push([req.method, req.url, req.headers.accept]);
+    if (req.url === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' }); res.flushHeaders();
+    } else if (req.url === '/events?wait=0') {
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"events":[],"last_id":9}');
+    } else if (req.url === '/events?wait=15&since=9') {
+      const bytes = Buffer.from('{"events":[{"id":10,"event":"zone.state","data":{"room":"Étude"}}],"last_id":10}');
+      const split = bytes.indexOf(0xc3) + 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write(bytes.subarray(0, split));
+      setImmediate(() => res.end(bytes.subarray(split)));
+    } else {
+      res.writeHead(404); res.end();
+    }
+  });
+  const time = clock();
+  const feed = F.open('/events', { fetcher: (url, init) => fetch(base + url, init), now: time.now,
+    schedule: time.schedule, cancel: time.cancel, random: () => 0, gate: { until: 0 } });
+  t.after(() => feed.close());
+  let opens = 0, failures = 0;
+  feed.addEventListener('open', () => opened[opens++]?.resolve());
+  feed.addEventListener('error', () => errors[failures++]?.resolve());
+  feed.addEventListener('zone.state', event => { received.resolve(event); feed.close(); });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await opened[attempt].promise; await time.tick(F.IDLE_TIMEOUT);
+    await errors[attempt].promise; await time.tick(F.FIRST_RETRY * (attempt + 1));
+  }
+  const event = await received.promise;
+  assert.equal(opens, 3); assert.equal(failures, 2);
+  assert.deepEqual([event.lastEventId, JSON.parse(event.data)], ['10', { room: 'Étude' }]);
+  assert.deepEqual(paths, [
+    ['GET', '/events', 'text/event-stream'], ['GET', '/events', 'text/event-stream'],
+    ['GET', '/events?wait=0', 'application/json'], ['GET', '/events?wait=15&since=9', 'application/json'],
+  ]);
+  assert.equal(feed.readyState, 2); assert.equal(time.pending, 0);
+});
+
+test('repeated unreadable batches restore streaming from the last complete cursor', async t => {
+  const polls = [], streams = [];
+  const h = harness(url => {
+    const reply = url === '/events' ? body() : pollBody();
+    (url === '/events' ? streams : polls).push(reply);
+    return reply.response;
+  });
+  t.after(() => h.feed.close());
+  await untilRequest(h, () => polls.length === 1);
+  polls[0].json({ last_id: 7, events: [] });
+  await untilRequest(h, () => polls.length === 2);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    polls[attempt].send('{"events":[{"id":8,"event":"zone.state","data":"');
+    polls[attempt].bytes(Uint8Array.of(0xff));
+    polls[attempt].send('"}],"last_id":8}'); polls[attempt].end();
+    await untilRequest(h, () => attempt === 1 ? polls.length === 3 : streams.length === 3);
+  }
+  assert.equal(h.events.filter(e => e.type === 'zone.state').length, 0);
+  assert.equal(h.requests.at(-1).url, '/events');
+  assert.equal(h.requests.at(-1).init.headers['Last-Event-ID'], '7');
+  streams[2].send('id: 8\nevent: zone.state\ndata: {}\n\n');
+  await settle();
+  assert.equal(h.events.find(e => e.type === 'zone.state').lastEventId, '8');
+});

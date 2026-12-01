@@ -34,8 +34,8 @@ buffers streaming responses. A quiet stream delivering heartbeats stays on SSE.
 A fresh batch reader first obtains the current journal cursor. A reader with a
 cursor resumes from that exact event. Subsequent reads wait up to 15 seconds on
 the server. Empty batches keep the connection live, and a journal reset asks
-the view to refresh its snapshot. A complete batch is validated before any
-events are delivered. Missed or malformed replies retain the last accepted
+the view to refresh its snapshot. A complete batch must contain valid UTF-8 and consecutive journal IDs before
+any events are delivered. Missed or malformed replies retain the last accepted
 cursor. All requests are same-origin GETs and share the stream's cancellation and
 retry rules. Redirects are refused. Two unreadable batches return the reader to
 SSE at its last good cursor. A resumed page also tries streaming again.
@@ -66,8 +66,8 @@ node --test scripts/test-remote-event-feed.cjs \
 python3 scripts/test-remote-event-browser.py --chromium /path/to/chromium
 ```
 
-The Node suites exercise the transport, integration and live-state reconciliation. Three transport tests use real loopback HTTP sockets
-for reconnect/cursor delivery, stalled-body cancellation and redirect refusal.
+The Node suites exercise the transport, integration and live-state reconciliation. Four transport tests use real loopback HTTP sockets for reconnect and cursor
+delivery, stalled-body cancellation, redirect refusal and recovery through JSON batches.
 Deadlines are advanced deterministically rather than spending forty-five real
 seconds per failure. Integration tests execute the actual request broker,
 request adapter, live reconciler and page lifecycle with controlled transport.

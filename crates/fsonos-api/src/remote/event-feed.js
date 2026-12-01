@@ -88,13 +88,14 @@ const RemoteEventFeed = (() => {
     const last = id(batch, 'last_id');
     const oldest = batch.reset == null ? null : id(batch, 'reset');
     if (oldest === '0') throw bad();
-    let previous = oldest ? BigInt(oldest) - 1n : BigInt(since || '0');
+    let previous = oldest ? BigInt(oldest) - 1n : since ? BigInt(since) : null;
     const events = batch.events.map(item => {
       const cursor = id(item, 'id');
-      if (BigInt(cursor) <= previous || typeof item.event !== 'string'
+      const number = BigInt(cursor);
+      if (!number || (previous !== null && number !== previous + 1n) || typeof item.event !== 'string'
           || !item.event || ['open', 'error', 'events.reset'].includes(item.event)
           || !Object.hasOwn(item, 'data')) throw bad();
-      previous = BigInt(cursor);
+      previous = number;
       return { type: item.event, data: JSON.stringify(item.data), lastEventId: cursor };
     });
     if ((since || oldest || events.length) && previous !== BigInt(last)) throw bad();
@@ -180,8 +181,12 @@ const RemoteEventFeed = (() => {
           throw failure(polling ? 'The event batch is not JSON.' : 'The live response is not an event stream.', true);
         }
         reader = response.body.getReader();
-        const decoder = new TextDecoder();
+        const decoder = new TextDecoder('utf-8', { fatal: polling });
         if (polling) {
+          const decode = (bytes, stream) => {
+            try { return decoder.decode(bytes, { stream }); }
+            catch (_) { throw failure('The event batch contains invalid UTF-8.', true); }
+          };
           let json = '';
           let bytes = 0;
           for (;;) {
@@ -190,10 +195,10 @@ const RemoteEventFeed = (() => {
             if (chunk.done) break;
             bytes += chunk.value.byteLength;
             if (bytes > 8 * MAX_FRAME) throw failure('The event batch exceeds the receive limit.', true);
-            json += decoder.decode(chunk.value, { stream: true });
+            json += decode(chunk.value, true);
           }
           let batch;
-          try { batch = pollBatch(json + decoder.decode(), since); }
+          try { batch = pollBatch(json + decode(undefined, false), since); }
           catch (error) { throw failure(error.message, true); }
           unreadableBatches = 0;
           if (readyState !== 1) { readyState = 1; emit('open'); }
