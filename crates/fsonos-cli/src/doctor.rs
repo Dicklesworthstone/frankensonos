@@ -451,6 +451,33 @@ pub fn checks(global: &GlobalArgs, serve: ServeArgs) -> Result<DoctorChecks, Fai
     }))
 }
 
+/// Stdio can serve another machine's daemon without local discovery hints.
+/// Only prepare its local doctor probes when the caller asks for a diagnosis.
+pub fn stdio_checks(global: GlobalArgs, serve: ServeArgs) -> DoctorChecks {
+    Box::new(move |runner| match checks(&global, serve.clone()) {
+        Ok(register) => register(runner),
+        Err(failure) => {
+            runner.register(LocalConfigurationFailure(failure));
+        }
+    })
+}
+
+struct LocalConfigurationFailure(Failure);
+
+impl Check for LocalConfigurationFailure {
+    fn id(&self) -> CheckId {
+        CheckId("local.configuration")
+    }
+
+    fn title(&self) -> &'static str {
+        "Local doctor configuration"
+    }
+
+    fn run(&self, _: &CheckContext) -> CheckResult {
+        CheckResult::fail(&self.0.detail, &self.0.hint)
+    }
+}
+
 /// The settings to check: while a daemon serving `data_dir` answers, the
 /// ones it recorded in daemon.json (this command's environment need not be
 /// serve's: a daemon started by launchd or a script sets its own), else

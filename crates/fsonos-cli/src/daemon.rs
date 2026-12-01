@@ -104,25 +104,32 @@ pub fn policy(data_dir: &Path) -> Result<Policy, Failure> {
 /// The surface the control servers share: the LAN (with any `--routes`),
 /// surveyed with the global seeds and SSDP wait.
 pub fn surface(global: &GlobalArgs, policy: Policy) -> Result<Surface, Failure> {
-    let seeds = global.seed_addrs()?;
-    let data_dir = global.data_dir();
-    let wait = global.wait();
-    let discover_seeds = seeds.clone();
-    let discover_dir = data_dir.clone();
+    // Stdio may forward every call. Read this host's seed file only when
+    // a survey actually runs here, and use its current contents.
+    let discover_config = global.clone();
     let discovery: fsonos_api::surface::DiscoverySurvey = Box::new(move |transport| {
-        let known = crate::known_players::remembered_households(discover_dir.as_deref());
-        let found = fsonos_core::inventory::survey_known(transport, &discover_seeds, &known, wait)?;
-        crate::known_players::remember_survey(discover_dir.as_deref(), &found);
+        let seeds = discover_config.seed_addrs()?;
+        let data_dir = discover_config.data_dir();
+        let known = crate::known_players::remembered_households(data_dir.as_deref());
+        let found = fsonos_core::inventory::survey_known(
+            transport,
+            &seeds,
+            &known,
+            discover_config.wait(),
+        )?;
+        crate::known_players::remember_survey(data_dir.as_deref(), &found);
         Ok(found)
     });
-    let remembered = move || crate::known_players::remembered(data_dir.as_deref());
+    let survey_config = global.clone();
     let survey: fsonos_api::surface::Survey = Box::new(move |transport| {
-        // Known players first, with no discovery window: a serve that already
-        // knows the house must answer at once instead of blocking on the SSDP
-        // wait while multicast is dead. With nothing remembered it falls back
-        // to the waited survey inside.
-        let found =
-            fsonos_core::inventory::survey_known_first(transport, &seeds, &remembered, wait)?;
+        let seeds = survey_config.seed_addrs()?;
+        let data_dir = survey_config.data_dir();
+        let found = fsonos_core::inventory::survey_known_first(
+            transport,
+            &seeds,
+            || crate::known_players::remembered(data_dir.as_deref()),
+            survey_config.wait(),
+        )?;
         Ok(found.households)
     });
     let mut surface = Surface::new(global.lan()?, survey, policy, Box::new(SystemClock))

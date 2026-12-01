@@ -114,7 +114,12 @@ fn discovery_reports_unreachable_seeds_from_the_selected_house() {
         "{remote:?}"
     );
 
-    let mut bridged = s.mcp_with(&["--daemon"]);
+    let missing = s
+        .dir()
+        .join("missing-local-seeds.toml")
+        .display()
+        .to_string();
+    let mut bridged = s.mcp_with(&["--daemon", "--seeds", &missing]);
     bridged.initialize();
     let answer = bridged.request("tools/call", &call);
     let message = answer["result"]["content"][0]["text"]
@@ -126,6 +131,27 @@ fn discovery_reports_unreachable_seeds_from_the_selected_house() {
     );
     drop(bridged);
     drop(daemon);
+
+    let mut standalone = s.mcp_with(&["--direct", "--seeds", &missing]);
+    standalone.use_modern_protocol();
+    let diagnosis = standalone.request(
+        "tools/call",
+        &serde_json::json!({"name": "doctor", "arguments": {}}),
+    );
+    let checks = &diagnosis["result"]["structuredContent"]["checks"];
+    assert!(
+        checks
+            .as_array()
+            .is_some_and(|checks| checks.iter().any(|check| {
+                check["id"] == "local.configuration"
+                    && check["status"] == "fail"
+                    && check["summary"]
+                        .as_str()
+                        .is_some_and(|why| why.contains(&missing))
+            })),
+        "{diagnosis}"
+    );
+    drop(standalone);
     s.finish();
 }
 

@@ -1544,7 +1544,7 @@ fn run_mcp_stdio(global: &config::GlobalArgs, profile: fsonos_mcp::Profile) -> a
         config::ServeArgs::from_env().context("read serve's settings from the environment")?;
     let surface = daemon::surface(global, daemon::policy(&data_dir)?)?;
     let surface = daemon::with_action_log(surface, &data_dir, "mcp")
-        .with_doctor_checks(doctor::checks(global, serve)?);
+        .with_doctor_checks(doctor::stdio_checks(global.clone(), serve));
     let surface = std::sync::Arc::new(surface);
     let backend =
         fsonos_mcp::tools::Backend::shared(surface, fsonos_core::policy::Client::McpStdio)
