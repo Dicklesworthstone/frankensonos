@@ -41,6 +41,7 @@
 //! | `GET /library/playlist?playlist_uri=<uri>` | | a synced playlist's tracks in order, and how much of it is cached, with no Spotify or speaker request |
 //! | `GET /history?zone=<room>&limit=<n>` | | `[PlayDto]`: what played, newest first |
 //! | `GET /history/page?limit=<n>&before=<cursor>` | | a page of recorded plays with its next cursor |
+//! | `POST /setup/test-play` | `{ "room", "track"? }` | Five-second setup probe, with verified playback and restoration |
 //! | `GET /doctor` | | the doctor report (`schema`, `exit_code`, `counts`, `checks`) |
 //! | `GET /diagnostics/warnings` | | the daemon's own warnings: storming kinds and every kind this day with per-hour counts ([`crate::WarningsHealth`]) |
 //! | `GET /actions?client=&since=&limit=` | | `[ActionDto]`, newest first |
@@ -444,6 +445,14 @@ fn reads(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             })
         })
         .response_schema::<HealthDto>(200, "The daemon answers"),
+        cx.route(
+            &Op::post("/setup/test-play", "setup_test_play", DAEMON, "Play a five-second sample in a room and restore the group"),
+            |s, c, req| {
+                answer(body::<crate::surface::setup_play::TestPlayRequest>(req)
+                    .and_then(|request| s.setup_test_play(c, &request)))
+            },
+        )
+        .request_schema::<crate::surface::setup_play::TestPlayRequest>(true),
         cx.route(
             &Op::get(
                 "/doctor",

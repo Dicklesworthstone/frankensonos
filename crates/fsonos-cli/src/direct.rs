@@ -134,6 +134,14 @@ impl Direct {
         self.surface.log_done(&Client::Cli, intent, result);
     }
 
+    pub fn setup_test_play(
+        &self,
+        request: &fsonos_api::surface::setup_play::TestPlayRequest,
+    ) -> Result<fsonos_api::surface::setup_play::TestPlayReport, Failure> {
+        self.households()?;
+        self.surface.setup_test_play(&Client::Cli, request)
+    }
+
     /// Plan a command as `tool` and carry it out under the house policy.
     pub fn run(
         &self,

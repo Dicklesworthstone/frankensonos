@@ -27,12 +27,16 @@ pub(super) fn run(
                 setup_spotify::sign_in_on_daemon(daemon, &args.serve, prompt),
                 &args.serve.spotify_redirect_uri,
             ),
-            Step::TestPlay if args.test_play.is_none() => {
-                StepOutcome::new(step, Status::Skip, "no test playback requested")
-            }
-            Step::TestPlay => StepOutcome::new(
-                step, Status::Fail, "Run setup --test-play on the daemon host to test its speakers.",
-            ),
+            Step::TestPlay => match &args.test_play {
+                Some(room) => {
+                    let request = fsonos_api::surface::setup_play::TestPlayRequest {
+                        room: room.clone(),
+                        track: args.test_track.clone(),
+                    };
+                    super::play::outcome(daemon.post("/setup/test-play", &request))
+                }
+                None => StepOutcome::new(step, Status::Skip, "no test playback requested"),
+            },
             Step::NextSteps => StepOutcome::new(
                 step,
                 Status::Pass,

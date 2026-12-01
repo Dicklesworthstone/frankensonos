@@ -292,7 +292,7 @@ fn spotify_login(global: &GlobalArgs, args: &SetupArgs, prompt: Option<&Prompt>)
 }
 
 /// The `--test-play` step, or a skip when it was not asked for.
-fn test_play(global: &GlobalArgs, direct: &Direct, args: &SetupArgs) -> StepOutcome {
+fn test_play(direct: &Direct, args: &SetupArgs) -> StepOutcome {
     let Some(room) = &args.test_play else {
         return StepOutcome::new(
             Step::TestPlay,
@@ -300,33 +300,10 @@ fn test_play(global: &GlobalArgs, direct: &Direct, args: &SetupArgs) -> StepOutc
             "not asked for (--test-play <room> plays a favorite softly for 5 s, then puts it back)",
         );
     };
-    let failed = |why: String| StepOutcome::new(Step::TestPlay, Status::Fail, why);
-    let households = match direct.households() {
-        Ok(households) => households,
-        Err(f) => return failed(f.detail),
-    };
-    let lan = match global.lan() {
-        Ok(lan) => lan,
-        Err(f) => return failed(f.detail),
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let outcome = play::test_play(
-        &*lan,
-        households,
-        room,
-        args.test_track.as_deref(),
-        play::LISTEN,
-        now,
-    );
-    let result = if outcome.status == Status::Pass {
-        outcome.summary.clone()
-    } else {
-        format!("failed: {}", outcome.summary)
-    };
-    direct.log_done(format!("setup --test-play: {room}"), result);
-    outcome
+    play::outcome(direct.setup_test_play(&fsonos_api::surface::setup_play::TestPlayRequest {
+        room: room.clone(),
+        track: args.test_track.clone(),
+    }))
 }
 
 /// Survey and run every doctor check once.
@@ -430,7 +407,7 @@ pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<ExitCode> {
         }
         let mut outcome = match step {
             Step::SpotifyLogin => spotify_login(global, args, prompt),
-            Step::TestPlay => test_play(global, &direct, args),
+            Step::TestPlay => test_play(&direct, args),
             Step::NextSteps => next_steps(&args.serve),
             _ => judge(step, &report),
         };

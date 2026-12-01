@@ -67,6 +67,7 @@ pub mod scenes;
 pub mod schedules;
 pub mod sonos_playlists;
 pub mod spotify_auth;
+pub mod setup_play;
 pub mod spotify_search;
 mod track_search;
 mod transport;
@@ -130,6 +131,7 @@ pub struct Surface {
     log: Option<ActionLog>,
     /// Bounded, revision-fenced projections of the local music catalog.
     library_cache: dj_sync::library::Cache,
+    setup_playing: Mutex<()>,
     doctor_checks: Option<DoctorChecks>,
     /// The last doctor report and when it was made.
     doctor_last: Mutex<Option<(Instant, Report)>>,
@@ -247,6 +249,7 @@ impl Surface {
             clock,
             log: None,
             library_cache: dj_sync::library::Cache::default(),
+            setup_playing: Mutex::new(()),
             doctor_checks: None,
             doctor_last: Mutex::new(None),
             dj: None,

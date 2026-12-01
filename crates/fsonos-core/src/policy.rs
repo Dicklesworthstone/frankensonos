@@ -91,6 +91,7 @@ pub const CLASSES: [(&str, &[&str]); 10] = [
             "previous",
             "seek",
             "play_favorite",
+            "setup_test_play",
             "play_queue",
             "set_play_mode",
             "set_sleep_timer",
