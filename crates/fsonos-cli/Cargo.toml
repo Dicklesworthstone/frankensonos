@@ -40,6 +40,11 @@ socket2 = { workspace = true }
 # `fsonos sim` (feature `sim`, on by default).
 fsonos-sim = { workspace = true, optional = true }
 
+# musl's malloc spreads a few MB of live store data over hundreds of MB of
+# process memory, so a static Linux build brings its own allocator.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "=0.1.49", default-features = false }
+
 [features]
 default = ["sim"]
 # `fsonos sim`: virtual players on loopback. `--no-default-features` drops it.
