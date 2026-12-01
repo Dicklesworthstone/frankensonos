@@ -185,6 +185,41 @@ fn every_selected_group_must_be_ready_before_the_occurrence_is_claimed() {
 }
 
 #[test]
+fn whole_house_dj_admission_waits_for_every_known_room_in_the_requested_households() {
+    for (target_name, expected, waits) in [
+        ("everywhere", 4, true),
+        ("all@S2", 2, true),
+        ("all@S1", 2, false),
+    ] {
+        let probe = probe();
+        let house = House::mixed(&target(target_name)).with_dj(&probe);
+        let scheduler = Scheduler::new(&house.surface);
+        let missing = id(&house, "Room1@S2");
+        let mut partial = house.houses.clone();
+        for household in &mut partial {
+            // Inventory knows the room and its group but has no address for
+            // the player. Interactive sets can still act on reachable rooms.
+            household.players.retain(|player| player.id != missing);
+        }
+        let rooms = room_view(&partial, None, &Client::Cli);
+        assert!(plan::resolve_set(&rooms, target_name).is_ok());
+        house.inventory(Ok(partial));
+        let since = house.sim.soap_log().len();
+        house.tick(&scheduler, house.at);
+        if waits {
+            assert_eq!(house.recorded(), None, "{target_name}");
+            assert_eq!(probe.starts.load(Ordering::SeqCst), 0);
+            assert_reads_only(&house, since);
+            house.inventory(Ok(house.houses.clone()));
+            house.tick(&scheduler, house.at + chrono::TimeDelta::minutes(1));
+        }
+        assert_eq!(house.recorded(), Some(house.at), "{target_name}");
+        assert_eq!(probe.starts.load(Ordering::SeqCst), expected);
+        assert_eq!(started(&probe).len(), expected);
+    }
+}
+
+#[test]
 fn a_single_group_that_expands_during_readiness_is_not_admitted() {
     for s2 in [false, true] {
         let probe = probe();

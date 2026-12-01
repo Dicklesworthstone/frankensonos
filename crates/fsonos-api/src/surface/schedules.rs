@@ -1625,7 +1625,7 @@ impl Surface {
                 let households = self.households()?;
                 let aliases = self.aliases();
                 let rooms = room_view(&households, aliases.as_ref(), client);
-                dispatch::targets_ready(&rooms, room, false)?;
+                dispatch::targets_ready(&rooms, room)?;
                 if let Some(mood) = mood {
                     self.check_mood(client, room, mood)?;
                 }

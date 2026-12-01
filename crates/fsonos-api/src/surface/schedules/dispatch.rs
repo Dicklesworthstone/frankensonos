@@ -14,7 +14,7 @@ use crate::failure::{ErrorCode, Failure};
 use crate::plan;
 use crate::surface::scenes::scene_failure;
 use chrono::{DateTime, TimeZone, Utc};
-use fsonos_core::rooms::{Matched, ResolveContext, named_room, resolve_targets};
+use fsonos_core::rooms::{ResolveContext, named_room, resolve_complete_targets};
 use fsonos_core::{HouseholdState, scenes};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -242,12 +242,12 @@ fn ready(surface: &Surface, schedule: &Schedule) -> Result<Option<PreparedRun>, 
             Ok(Some(PreparedRun::Scene(row)))
         }
         ScheduleAction::Pause { room, fade_secs: 0 } | ScheduleAction::Volume { room, .. } => {
-            targets_ready(&rooms, room, false)?;
+            targets_ready(&rooms, room)?;
             controls::prepare(&rooms, &schedule.action)
                 .map(|prepared| Some(PreparedRun::Control(prepared)))
         }
         ScheduleAction::Pause { room, .. } => {
-            targets_ready(&rooms, room, false)?;
+            targets_ready(&rooms, room)?;
             let prepared = bedtime::prepare(&rooms, room, None)?;
             surface.bedtime_ready(&prepared)?;
             Ok(Some(PreparedRun::Fade(prepared)))
@@ -262,7 +262,7 @@ fn ready(surface: &Surface, schedule: &Schedule) -> Result<Option<PreparedRun>, 
             }
             surface
                 .prepare_dj_controls(&client, "dj_start", |rooms| {
-                    targets_ready(rooms, room, false)?;
+                    targets_ready(rooms, room)?;
                     dj_start_commands(
                         rooms,
                         room,
@@ -287,31 +287,11 @@ fn named_ready(households: &[HouseholdState], name: &str) -> Result<(), Failure>
     Ok(())
 }
 
-fn alias_member_ready(households: &[HouseholdState], name: &str) -> Result<(), Failure> {
-    // Set aliases deliberately include all exact matches across households.
-    // Preserve that fan-out while requiring every named member to be ready.
-    match named_room(households, name) {
-        Err(fsonos_core::CoreError::AmbiguousRoom { candidates, .. }) => {
-            for candidate in candidates {
-                named_ready(households, &candidate)?;
-            }
-            Ok(())
-        }
-        _ => named_ready(households, name),
+pub(super) fn targets_ready(rooms: &plan::Rooms<'_>, name: &str) -> Result<(), Failure> {
+    if rooms.households.iter().all(|house| house.rooms.is_empty()) {
+        return Err(Failure::new(ErrorCode::NotReady, "no Sonos rooms answered"));
     }
-}
-
-pub(super) fn targets_ready(
-    rooms: &plan::Rooms<'_>,
-    name: &str,
-    single: bool,
-) -> Result<(), Failure> {
-    if single {
-        plan::resolve(rooms, name)?;
-    } else {
-        plan::resolve_set(rooms, name)?;
-    }
-    let resolution = resolve_targets(
+    resolve_complete_targets(
         rooms.households,
         name,
         ResolveContext {
@@ -319,23 +299,6 @@ pub(super) fn targets_ready(
             client: rooms.client,
         },
     )?;
-    if let Some(aliases) = rooms.aliases {
-        match resolution.matched {
-            Matched::Here => {
-                if let Some(default) = aliases.default_room(rooms.client) {
-                    return targets_ready(rooms, default, single);
-                }
-            }
-            Matched::Alias => {
-                if let Some(alias) = aliases.get(name) {
-                    for member in &alias.rooms {
-                        alias_member_ready(rooms.households, member)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
     Ok(())
 }
 

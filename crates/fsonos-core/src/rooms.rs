@@ -234,6 +234,27 @@ pub fn resolve_targets<'a>(
     query: &str,
     ctx: ResolveContext<'_>,
 ) -> Result<Resolution<'a>, CoreError> {
+    resolve_with_availability(households, query, ctx, false)
+}
+
+/// Resolve the full known audience for an operation that must wait for all
+/// selected rooms. Missing explicit alias entries and known rooms whose primary
+/// or coordinator has no address fail the whole observation. Household
+/// qualifiers and client defaults use the same matching rules as interactive control.
+pub fn resolve_complete_targets<'a>(
+    households: &'a [HouseholdState],
+    query: &str,
+    ctx: ResolveContext<'_>,
+) -> Result<Resolution<'a>, CoreError> {
+    resolve_with_availability(households, query, ctx, true)
+}
+
+fn resolve_with_availability<'a>(
+    households: &'a [HouseholdState],
+    query: &str,
+    ctx: ResolveContext<'_>,
+    require_all: bool,
+) -> Result<Resolution<'a>, CoreError> {
     let labels = household_labels(households);
     let q = query.trim();
     let unknown = || CoreError::UnknownRoom {
@@ -259,7 +280,7 @@ pub fn resolve_targets<'a>(
             if hits.is_empty() {
                 return Err(unknown());
             }
-            return set(households, &hits, Matched::Everywhere);
+            return set(households, &hits, Matched::Everywhere, require_all);
         }
         "here" if qualifier.is_none() => {
             let default = ctx
@@ -269,7 +290,8 @@ pub fn resolve_targets<'a>(
             if RESERVED.contains(&normalize_room(default).as_str()) {
                 return Err(unknown());
             }
-            let mut resolution = resolve_targets(households, default, ctx)?;
+            let mut resolution =
+                resolve_with_availability(households, default, ctx, require_all)?;
             resolution.matched = Matched::Here;
             return Ok(resolution);
         }
@@ -282,18 +304,27 @@ pub fn resolve_targets<'a>(
     if let Some(alias) = ctx.aliases.and_then(|a| a.get(q)) {
         let mut hits: Vec<(usize, &Room)> = Vec::new();
         for room in &alias.rooms {
-            if let Some(hit) = named_room(households, room)?
-                && !hits
-                    .iter()
-                    .any(|(i, r)| *i == hit.0 && r.primary == hit.1.primary)
-            {
-                hits.push(hit);
+            match named_room(households, room)? {
+                Some(hit)
+                    if !hits
+                        .iter()
+                        .any(|(i, r)| *i == hit.0 && r.primary == hit.1.primary) =>
+                {
+                    hits.push(hit);
+                }
+                None if require_all => {
+                    return Err(CoreError::UnknownRoom {
+                        name: room.clone(),
+                        known: known_rooms(households),
+                    });
+                }
+                _ => {}
             }
         }
         if hits.is_empty() {
             return Err(unknown());
         }
-        return set(households, &hits, Matched::Alias);
+        return set(households, &hits, Matched::Alias, require_all);
     }
 
     // 6: a unique prefix.
@@ -414,12 +445,14 @@ fn set<'a>(
     households: &'a [HouseholdState],
     hits: &[(usize, &'a Room)],
     matched: Matched,
+    require_all: bool,
 ) -> Result<Resolution<'a>, CoreError> {
     let mut targets = Vec::new();
     let mut first_error = None;
     for (i, room) in hits {
         match target(&households[*i], room) {
             Ok(t) => targets.push(t),
+            Err(error) if require_all => return Err(error),
             Err(e) => {
                 first_error.get_or_insert(e);
             }

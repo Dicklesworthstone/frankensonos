@@ -61,10 +61,10 @@ pub(super) fn request(
 /// Empty rooms, like an immediate announcement, means every discovered room.
 pub(super) fn targets_ready(rooms: &plan::Rooms<'_>, names: &[String]) -> Result<(), Failure> {
     if names.is_empty() {
-        return dispatch::targets_ready(rooms, "all", false);
+        return dispatch::targets_ready(rooms, "all");
     }
     for name in names {
-        dispatch::targets_ready(rooms, name, false)?;
+        dispatch::targets_ready(rooms, name)?;
     }
     Ok(())
 }
