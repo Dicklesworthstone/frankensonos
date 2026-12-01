@@ -27,16 +27,17 @@ a feed in the same loaded page; extremely large hints do not overflow into a
 rapid retry loop. A full document reload is not persistent rate-limit storage.
 The remotes prefer the streamed feed.
 If two consecutive connection attempts time out before receiving a complete
-frame, the remote switches to the daemon's JSON event batches for the lifetime
-of that feed. This lets the remote keep showing changes through a proxy that
+frame, the remote switches to the daemon's JSON event batches. This lets the remote keep showing changes through a proxy that
 buffers streaming responses. A quiet stream delivering heartbeats stays on SSE.
 
 A fresh batch reader first obtains the current journal cursor. A reader with a
 cursor resumes from that exact event. Subsequent reads wait up to 15 seconds on
 the server. Empty batches keep the connection live, and a journal reset asks
-the view to refresh its snapshot. A complete batch must contain valid UTF-8 and consecutive journal IDs before
-any events are delivered. Missed or malformed replies retain the last accepted
-cursor. All requests are same-origin GETs and share the stream's cancellation and
+the view to refresh its snapshot. A complete batch must contain valid UTF-8 and
+consecutive journal IDs before any events are delivered. Missed or malformed
+replies retain the last accepted cursor. Browsers with an older JSON parser
+can resume from any safe-integer batch cursor. When a larger cursor arrives,
+these browsers recover through the text event stream, which preserves all 64 bits. All requests are same-origin GETs and share the stream's cancellation and
 retry rules. Redirects are refused. Two unreadable batches return the reader to
 SSE at its last good cursor. A resumed page also tries streaming again.
 

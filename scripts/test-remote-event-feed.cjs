@@ -463,6 +463,19 @@ test('JSON poll resumes above 2^53 and commits no prefix of a contradictory batc
   });
   t.after(() => h.feed.close());
   await untilRequest(h, () => polls.length === 1);
+  const exactJson = JSON.parse('1', (_, value, context) => context?.source === '1');
+  if (!exactJson) {
+    // Older engines can resume a safe numeric cursor, but cannot distinguish
+    // different u64 lexemes that round to the same JavaScript number.
+    polls[0].json({ events: [], last_id: Number.MAX_SAFE_INTEGER });
+    await untilRequest(h, () => polls.length === 2);
+    polls[1].send('{"events":[{"id":9007199254740992,"event":"zone.state","data":{}}],"last_id":9007199254740992}');
+    polls[1].end();
+    await untilRequest(h, () => polls.length === 3);
+    assert.equal(h.requests.at(-1).url, '/events?wait=15&since=9007199254740991');
+    assert.equal(h.events.filter(e => e.type === 'zone.state').length, 0);
+    return;
+  }
   polls[0].send('{"events":[],"last_id":9007199254740992}'); polls[0].end();
   await untilRequest(h, () => polls.length === 2);
   assert.equal(h.requests.at(-1).url, '/events?wait=15&since=9007199254740992');
