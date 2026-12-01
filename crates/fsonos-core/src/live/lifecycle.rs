@@ -106,11 +106,15 @@ mod tests {
         assert!(before.callback.is_some());
         assert!(!before.households.is_empty());
 
+        let player = &before.households[0].players[0].id;
+        assert!(live.current_player(player).is_some());
         fail.store(true, Ordering::Release);
         live.refresh_soon();
         wait_until(|| live.is_finished());
         let snapshot = live.snapshot();
         assert_eq!(snapshot.households, before.households);
+        assert!(live.player(player).is_some(), "last observation is retained");
+        assert!(live.current_player(player).is_none());
         assert_eq!(snapshot.subscriptions, 0);
         assert!(snapshot.callback.is_none());
         assert!(snapshot.callbacks.is_empty());

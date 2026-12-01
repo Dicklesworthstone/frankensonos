@@ -219,7 +219,7 @@ fn a_new_survey_replaces_a_cancelled_read_after_the_same_player_returns() {
         wait_for(|| f.transport.gate.entered.load(Ordering::Acquire) == 1);
         let player = f.players[0].0.clone();
         f.model.rec.health.missing(&player, "temporary outage");
-        progress::invalidate(&f.model);
+        progress::invalidate(&mut f.model);
         f.model.rec.health.ok(&player, Instant::now());
         for _ in 0..100 {
             f.begin();

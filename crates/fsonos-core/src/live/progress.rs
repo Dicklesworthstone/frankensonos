@@ -182,14 +182,50 @@ pub(super) fn recover(engine: &Engine, model: &mut Model) {
 
 /// Remember intermediate authority changes before another event can undo
 /// their visible values. Cancellation never becomes valid again.
-pub(super) fn invalidate(model: &Model) {
+pub(super) fn invalidate(model: &mut Model) {
+    // A player may stay in its peers' topology after its own calls fail.
+    // A later volume-only event cannot bring its old track and clock back.
+    for (player, health) in model.rec.health.iter() {
+        if health.health == crate::reconcile::Health::Offline {
+            model.playback.remove(player);
+        }
+    }
     background::invalidate(model);
     sweep::invalidate(model);
 }
 
+/// An empty or failed scan keeps addresses for direct reads. Its old playback
+/// cannot keep advancing. Preserve evidence from a player heard since dispatch.
+pub(super) fn invalidate_failed_scan(model: &mut Model) {
+    let Some(scan) = &model.rec.last_discovery else {
+        return;
+    };
+    if scan
+        .result
+        .as_ref()
+        .is_ok_and(|report| !report.households.is_empty())
+    {
+        return;
+    }
+    for (player, health) in model.rec.health.iter() {
+        if health.last_ok.is_none_or(|at| at < scan.started) {
+            model.progress.reads.cancel(player);
+            model.progress.sweep.cancel(player);
+            model.playback.remove(player);
+        }
+    }
+}
+
 /// A same-address reboot changes authority before replacement NOTIFYs arrive.
 /// Keep the old workers' slots, but never apply or revive their replies.
-pub(super) fn invalidate_rebooted(model: &Model, players: &[PlayerId]) {
+pub(super) fn invalidate_rebooted(model: &mut Model, players: &[PlayerId]) {
+    for player in players {
+        model.playback.remove(player);
+    }
+    cancel_reads(model, players);
+}
+
+pub(super) fn cancel_reads(model: &Model, players: &[PlayerId]) {
     for player in players {
         model.progress.reads.cancel(player);
         model.progress.sweep.cancel(player);

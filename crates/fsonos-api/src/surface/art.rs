@@ -57,7 +57,7 @@ impl Surface {
         let coordinator = target.coordinator;
         let heard = self
             .live()
-            .and_then(|live| live.player(&coordinator.id))
+            .and_then(|live| live.current_player(&coordinator.id))
             .filter(|p| p.track_uri.is_some());
         let reported = match heard {
             Some(group) => group.now_playing.and_then(|n| n.art_uri),

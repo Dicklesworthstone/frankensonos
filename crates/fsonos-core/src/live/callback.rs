@@ -30,7 +30,7 @@ impl Engine {
             .flat_map(|house| &house.players)
             .map(|player| player.id.clone())
             .collect();
-        progress::invalidate_rebooted(model, &players);
+        progress::cancel_reads(model, &players);
         progress::request_survey(model);
         vec![LiveEvent::Resync]
     }

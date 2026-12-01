@@ -291,6 +291,20 @@ impl Live {
             .cloned()
     }
 
+    /// Playback suitable for a current-state read. A caller can ask the
+    /// speaker directly when this worker or the player cannot confirm it.
+    #[must_use]
+    pub fn current_player(&self, player: &PlayerId) -> Option<PlayerPlayback> {
+        let snapshot = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.stop.load(Ordering::Acquire)
+            || self.is_finished()
+            || snapshot.health.of(player)?.health != Health::Healthy
+        {
+            return None;
+        }
+        snapshot.playback.of(player).cloned()
+    }
+
     /// Callback/media base reachable on this player's current local route.
     /// Never substitutes another interface when the required listener is down.
     #[must_use]
@@ -829,6 +843,7 @@ impl Engine {
             .subscriptions
             .sync(&via, &available, |_| String::new(), now);
         m.rec.health.record(&report, now);
+        progress::invalidate(m);
     }
 
     /// Synchronous fixture setup. The live loop uses the inventory and
@@ -866,6 +881,8 @@ impl Engine {
             Ok(report) => {
                 bootstrap::observed(&mut m.remembered, &m.rec.households);
                 let _ = self.reconcile_routes(m, now, true);
+                progress::invalidate_rebooted(m, &report.rebooted);
+                progress::invalidate(m);
                 for gone in &report.missing {
                     m.playback.remove(gone);
                 }
@@ -886,6 +903,7 @@ impl Engine {
                 events
             }
             Err(error) => {
+                progress::invalidate_failed_scan(m);
                 m.last_error = Some(match listener_error {
                     Some(listener) => format!("{listener}; survey failed: {error}"),
                     None => error.to_string(),

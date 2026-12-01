@@ -91,7 +91,7 @@ impl Surface {
                 row.track_error = Some(error);
                 return row;
             };
-            let heard = self.live().and_then(|live| live.player(coordinator));
+            let heard = self.live().and_then(|live| live.current_player(coordinator));
             match self.playback_transport(player, heard.as_ref()) {
                 Ok((state, status)) => {
                     row.zone.transport_state = transport_state_name(state).to_owned();
@@ -175,3 +175,6 @@ mod tests {
         assert_eq!(calls.lock().unwrap().len(), 6);
     }
 }
+
+#[cfg(test)]
+mod outage_tests;

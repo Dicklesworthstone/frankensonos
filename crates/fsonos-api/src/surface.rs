@@ -873,7 +873,7 @@ impl Surface {
             }
             let queue_position = self
                 .live()
-                .and_then(|live| live.player(coordinator)?.queue_position);
+                .and_then(|live| live.current_player(coordinator)?.queue_position);
             self.publish_dj(dj, at, store, queue_position);
             Ok(done)
         })?
@@ -1878,7 +1878,7 @@ impl Surface {
         // Where the group's queue is, which places the movement playing.
         let queue_position = if dj.feeds(coordinator) {
             self.live()
-                .and_then(|live| live.player(coordinator)?.queue_position)
+                .and_then(|live| live.current_player(coordinator)?.queue_position)
                 .or_else(|| {
                     control::playback(&*self.transport, &households, coordinator)
                         .ok()
@@ -1941,24 +1941,31 @@ impl Surface {
         let aliases = self.aliases();
         let target = resolve(room_view(&households, aliases.as_ref(), client), zone)
             .map_err(|f| self.explain(f))?;
-        let heard = |p: &PlayerId| self.live().and_then(|live| live.player(p));
+        let heard = |p: &PlayerId| self.live().and_then(|live| live.current_player(p));
         // Transport and track are independent observations. A speaker can
         // report playback while position/metadata is unavailable, including
         // a partial first event. Preserve the usable controls in that case.
         let group = heard(&target.coordinator.id);
         let (state, transport_status) = self.playback_transport(target.coordinator, group.as_ref())?;
         let (track, track_error) = self.playback_track(target.coordinator, group.as_ref());
-        let volume = heard(&target.player.id)
+        let member;
+        let room = if target.player.id == target.coordinator.id {
+            group.as_ref()
+        } else {
+            member = heard(&target.player.id);
+            member.as_ref()
+        };
+        let volume = room
             .and_then(|room| room.volume)
             .or_else(|| control::volume(&*self.transport, &households, &target.player.id).ok());
-        let mute = heard(&target.player.id)
+        let mute = room
             .and_then(|room| room.mute)
             .or_else(|| fsonos_proto::control::get_mute(&*self.transport, target.player.ip).ok());
         let zone = zone_for_target(&households, &target, |_| state);
         // The group's level, when the room plays with others: from its
         // events when it has reported one, else asked.
         let group_volume = if zone.members.len() > 1 {
-            heard(&target.coordinator.id)
+            group.as_ref()
                 .and_then(|group| group.group_volume)
                 .or_else(|| {
                     fsonos_proto::control::get_group_volume(&*self.transport, target.coordinator.ip)
@@ -1969,9 +1976,9 @@ impl Surface {
         };
         // Shuffle and repeat: from the group's events when it has reported
         // its mode, else asked.
-        let mode = heard(&target.coordinator.id)
-            .and_then(|group| group.play_mode)
-            .and_then(|mode| fsonos_types::PlayMode::from_wire(&mode))
+        let mode = group.as_ref()
+            .and_then(|group| group.play_mode.as_deref())
+            .and_then(fsonos_types::PlayMode::from_wire)
             .or_else(|| {
                 fsonos_proto::play_mode::get_play_mode(&*self.transport, target.coordinator.ip).ok()
             });
@@ -2003,7 +2010,7 @@ impl Surface {
         coordinator: &PlayerId,
     ) -> TransportState {
         self.live()
-            .and_then(|live| live.player(coordinator)?.transport)
+            .and_then(|live| live.current_player(coordinator)?.transport)
             .unwrap_or_else(|| {
                 households
                     .iter()

@@ -284,6 +284,7 @@ fn open_known_listener(engine: &Engine, model: &mut Model) -> Option<String> {
 }
 
 fn failed(model: &mut Model, listener_error: Option<String>, error: &CoreError) {
+    progress::invalidate_failed_scan(model);
     model.last_error = Some(match listener_error {
         Some(listener) => format!("{listener}; survey failed: {error}"),
         None => error.to_string(),

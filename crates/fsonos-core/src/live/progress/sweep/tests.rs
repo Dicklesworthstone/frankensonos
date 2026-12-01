@@ -547,9 +547,9 @@ fn returning_to_the_original_group_never_revives_an_invalidated_read() {
             .push(member);
         // This hook runs after every consumed notification, not only once
         // after the complete burst has returned to its original topology.
-        super::super::invalidate(&f.model);
+        super::super::invalidate(&mut f.model);
         f.model.rec.households[0] = before;
-        super::super::invalidate(&f.model);
+        super::super::invalidate(&mut f.model);
         f.release();
         wait_for(|| {
             super::super::background::complete(&f.engine, &mut f.model);
@@ -572,16 +572,44 @@ fn a_completed_sweep_stays_invalid_after_an_offline_player_returns() {
     assert!(start_next(&f.engine, &mut f.model));
     wait_for(|| f.model.progress.sweep.pending[0].thread.is_finished());
     let player = f.players[0].0.clone();
+    f.model.playback.apply_group_volume(&player, 34);
+    f.model.playback.apply_play_mode(&player, fsonos_types::PlayMode::Normal);
     f.model
         .rec
         .health
         .missing(&player, "test offline transition");
-    super::super::invalidate(&f.model);
+    super::super::invalidate(&mut f.model);
     f.model.rec.health.ok(&player, Instant::now());
-    super::super::invalidate(&f.model);
+    super::super::invalidate(&mut f.model);
     complete(&f.engine, &mut f.model);
     assert!(f.state(0).is_none());
     assert!(f.model.progress.sweep.pending.is_empty());
+    f.model.playback.apply_room_levels(&player, 12, true);
+    let current = f.state(0).unwrap();
+    assert_eq!((current.volume, current.mute), (Some(12), Some(true)));
+    assert_eq!((current.group_volume, current.play_mode), (None, None));
+    f.finish();
+}
+
+#[test]
+fn a_failed_scan_invalidates_only_observations_older_than_its_start() {
+    let mut f = Fixture::new(2, 0, false);
+    let began = Instant::now();
+    let stale = f.players[0].0.clone();
+    let heard = f.players[1].0.clone();
+    for id in [&stale, &heard] {
+        f.model.playback.apply_room_levels(id, 33, false);
+    }
+    f.model.rec.health.ok(&stale, began);
+    let started = began + Duration::from_millis(1);
+    f.model.rec.health.ok(&heard, started + Duration::from_millis(1));
+    f.model.rec.last_discovery = Some(crate::reconcile::DiscoveryObservation {
+        started,
+        result: Err(crate::CoreError::Proto(ProtoError::NotWired("test scan"))),
+    });
+    super::super::invalidate_failed_scan(&mut f.model);
+    assert!(f.state(0).is_none());
+    assert_eq!(f.state(1).unwrap().volume, Some(33));
     f.finish();
 }
 
@@ -653,7 +681,7 @@ fn same_address_reboot_cancels_both_worker_kinds_before_fresh_events() {
         }
         wait_for(|| f.transport.gate.entered.load(Ordering::Acquire) == 1);
         let topology = f.model.rec.households.clone();
-        super::super::invalidate_rebooted(&f.model, std::slice::from_ref(&player));
+        super::super::invalidate_rebooted(&mut f.model, std::slice::from_ref(&player));
         super::super::request_survey(&mut f.model);
         f.model
             .progress
