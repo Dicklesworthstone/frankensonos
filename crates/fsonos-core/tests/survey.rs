@@ -297,8 +297,11 @@ fn mdns_finds_players_when_ssdp_multicast_is_dead() {
     // No seeds: the second channel alone carries the survey.
     let found = survey(&lan, &[], Duration::from_millis(1)).unwrap();
     assert!(
-        found.ssdp_error.is_none(),
-        "mdns saved it: nothing to report"
+        found
+            .ssdp_error
+            .as_deref()
+            .is_some_and(|detail| detail.contains("network unreachable")),
+        "mDNS can find both households while SSDP still reports its failure"
     );
     assert!(found.unreachable.is_empty(), "{:?}", found.unreachable);
     assert_eq!(found.households.len(), 2);

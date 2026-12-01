@@ -5,6 +5,7 @@
 use fastapi::{JsonSchema, fastapi_openapi};
 use fsonos_core::HouseholdState;
 use fsonos_core::inventory::{DiscoveryReport, Survey};
+use fsonos_core::live::DiscoveryError;
 use fsonos_core::policy::Client;
 use fsonos_core::rooms::household_labels;
 use fsonos_types::Generation;
@@ -145,7 +146,10 @@ impl Surface {
             })?;
             let found = live
                 .discover(Duration::from_secs(30))
-                .map_err(|why| Failure::new(ErrorCode::NotReady, why))?;
+                .map_err(|error| match error {
+                    DiscoveryError::Survey(error) => Failure::from(error),
+                    other => Failure::new(ErrorCode::NotReady, other.to_string()),
+                })?;
             return Ok(DiscoverDto::from(found.as_ref()));
         }
 

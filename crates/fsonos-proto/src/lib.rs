@@ -40,7 +40,7 @@ mod xml;
 use std::time::Duration;
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ProtoError {
     /// The transport cannot do this (one built for tests has no discovery,
     /// say), or the request was cancelled or its worker failed before any

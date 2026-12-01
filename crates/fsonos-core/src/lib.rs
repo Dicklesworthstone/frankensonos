@@ -70,7 +70,7 @@ pub use topology::Room;
 use fsonos_types::{Generation, HouseholdId, Player, PlayerId, ZoneGroup};
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum CoreError {
     #[error(transparent)]
     Proto(#[from] fsonos_proto::ProtoError),

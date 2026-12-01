@@ -15,7 +15,7 @@ use std::time::Instant;
 #[derive(Debug, Clone)]
 pub struct DiscoveryObservation {
     pub started: Instant,
-    pub result: Result<Arc<DiscoveryReport>, String>,
+    pub result: Result<Arc<DiscoveryReport>, CoreError>,
 }
 
 /// Owned discovery hints, with no subscriptions or mutable live state.
@@ -176,7 +176,7 @@ impl Reconciler {
             result: surveyed
                 .as_ref()
                 .map(|survey| Arc::new(DiscoveryReport::from(survey)))
-                .map_err(ToString::to_string),
+                .map_err(Clone::clone),
         });
         let result = self.apply_inventory(surveyed, now);
         for (player, health) in newer {

@@ -583,6 +583,35 @@ fn startup_reads_leave_other_rooms_and_callbacks_live_before_readiness() {
 }
 
 #[test]
+fn explicit_discovery_waits_for_a_new_scan_even_with_a_populated_snapshot() {
+    for generation in [1, 2] {
+        let sim = sim(generation);
+        let transport = transport(&sim, Stage::Discovery);
+        let release = Release(Arc::clone(&transport.gate));
+        let config = LiveConfig::new(sim.players().iter().map(|p| p.ip).collect());
+        let live = Live::start_with(transport.clone(), lan(&sim), config);
+        assert!(live.wait_ready(WAIT), "{:?}", live.snapshot());
+        assert_eq!(live.households()[0].players.len(), 2);
+
+        transport.gate.armed.store(true, Ordering::Release);
+        live.refresh_soon();
+        wait_for(|| transport.gate.entered.load(Ordering::Acquire));
+        let before = transport.discoveries.load(Ordering::Relaxed);
+        assert!(matches!(
+            live.discover(Duration::from_millis(10)),
+            Err(crate::live::DiscoveryError::TimedOut)
+        ));
+        drop(release);
+        let report = live.discover(WAIT).unwrap();
+        assert_eq!(report.households[0].players.len(), 2);
+        assert!(transport.discoveries.load(Ordering::Relaxed) > before);
+        live.stop();
+        wait_for(|| Arc::strong_count(&transport) == 1);
+        sim.shutdown();
+    }
+}
+
+#[test]
 fn startup_stops_without_waiting_for_discovery_or_inventory_io() {
     for generation in [1, 2] {
         for stage in [Stage::Discovery, Stage::Description, Stage::Topology] {

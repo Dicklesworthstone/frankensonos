@@ -180,6 +180,17 @@ pub const SUBSCRIBER_BACKLOG: usize = 1024;
 
 type Subscribers = Arc<Mutex<Vec<delivery::Pending>>>;
 
+/// A discovery pass failed or the live worker could not deliver one in time.
+#[derive(Debug, thiserror::Error)]
+pub enum DiscoveryError {
+    #[error(transparent)]
+    Survey(#[from] crate::CoreError),
+    #[error("the live discovery worker has stopped")]
+    Stopped,
+    #[error("timed out waiting for a fresh Sonos discovery pass")]
+    TimedOut,
+}
+
 /// A running live model; see the module docs.
 pub struct Live {
     snapshot: Arc<Mutex<Snapshot>>,
@@ -328,24 +339,24 @@ impl Live {
 
     /// Ask the inventory worker for a new scan. Concurrent requests share
     /// the worker; a read already in progress when asked cannot answer.
-    pub fn discover(&self, timeout: Duration) -> Result<Arc<DiscoveryReport>, String> {
+    pub fn discover(&self, timeout: Duration) -> Result<Arc<DiscoveryReport>, DiscoveryError> {
         let asked = Instant::now();
         self.refresh_soon();
         loop {
             if self.stop.load(Ordering::Acquire) || self.is_finished() {
-                return Err("the live discovery worker has stopped".to_owned());
+                return Err(DiscoveryError::Stopped);
             }
             {
                 let snapshot = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(scan) = &snapshot.discovery
                     && scan.started >= asked
                 {
-                    return scan.result.clone();
+                    return scan.result.clone().map_err(DiscoveryError::Survey);
                 }
             }
             let remaining = timeout.saturating_sub(asked.elapsed());
             if remaining.is_zero() {
-                return Err("timed out waiting for a fresh Sonos discovery pass".to_owned());
+                return Err(DiscoveryError::TimedOut);
             }
             std::thread::sleep(remaining.min(Duration::from_millis(50)));
         }

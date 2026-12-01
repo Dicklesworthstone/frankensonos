@@ -136,7 +136,12 @@ fn fresh_discovery_reports_an_empty_scan_even_when_the_model_keeps_its_rooms() {
     let plan = rec.inventory_plan(&[]);
     let failure = ProtoError::NotWired("discovery unavailable");
     assert!(rec.finish_inventory(&plan, Err(failure.into()), Instant::now()).is_err());
-    assert!(rec.last_discovery.unwrap().result.unwrap_err().contains("discovery unavailable"));
+    assert!(matches!(
+        rec.last_discovery.unwrap().result,
+        Err(CoreError::Proto(ProtoError::NotWired(
+            "discovery unavailable"
+        )))
+    ));
 }
 
 #[test]
