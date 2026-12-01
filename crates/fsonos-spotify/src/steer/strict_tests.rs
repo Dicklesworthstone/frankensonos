@@ -298,3 +298,44 @@ fn expired_unreadable_constraints_return_to_the_program_before_payload_decoding(
     assert_eq!(resumed.mood.as_deref(), Some("bright"));
     assert!(!resumed.constraints.strict);
 }
+
+#[test]
+fn incomplete_timing_cannot_prove_a_maximum_for_a_whole_work() {
+    let mut items = crate::test_shelf::shelf_items(1);
+    items.truncate(4); // four movements of the same cantata
+    for item in &mut items {
+        item.duration_secs = Some(60);
+    }
+    let max = DjConstraints {
+        max_work_minutes: Some(4),
+        ..DjConstraints::default()
+    };
+    let min = strict(DjConstraints {
+        min_work_minutes: Some(3),
+        ..DjConstraints::default()
+    });
+    for duration in [None, Some(0), Some(60), Some(61)] {
+        items[3].duration_secs = duration;
+        let pool = works_of(&items);
+        let works = pool.works();
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].movements.len(), 4);
+        let hays = [haystack(&works[0])];
+        assert_eq!(admit(works, &hays, &min, 1).0, [0]);
+        let fits = duration == Some(60);
+        let steer = Steer {
+            mood: None,
+            constraints: strict(max.clone()),
+        };
+        let context = PickContext {
+            steer: Some(&steer),
+            ..PickContext::default()
+        };
+        let pick = pick_next(&pool, &context, &DjConfig::default(), &mut Rng::new(9));
+        assert_eq!(pick.is_some(), fits);
+        assert_eq!(pool.why_nothing_plays(Some(&steer), None).is_none(), fits);
+        let (allowed, relaxed) = admit(works, &hays, &max, 1);
+        assert_eq!(allowed, [0]);
+        assert_eq!(relaxed.contains(&Relaxation::Length), !fits);
+    }
+}

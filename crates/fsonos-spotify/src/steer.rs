@@ -414,7 +414,15 @@ pub fn admits(
     if on(Relaxation::Length) {
         let secs = u64::from(work.total_secs);
         if c.min_work_minutes.is_some_and(|m| secs < u64::from(m) * 60)
-            || c.max_work_minutes.is_some_and(|m| secs > u64::from(m) * 60)
+            || c.max_work_minutes.is_some_and(|m| {
+                // The known subtotal can prove a minimum. A maximum needs
+                // a duration for every movement that will be queued.
+                secs > u64::from(m) * 60
+                    || work
+                        .movements
+                        .iter()
+                        .any(|movement| movement.track.duration_secs.is_none_or(|secs| secs == 0))
+            })
         {
             return false;
         }
