@@ -144,7 +144,7 @@ impl LibraryItem {
     /// known, else the normalized album name and album artists.
     #[must_use]
     pub fn album_key(&self) -> Option<String> {
-        if let Some(uri) = &self.album_uri {
+        if let Some(uri) = self.album_uri.as_ref().filter(|uri| !uri.trim().is_empty()) {
             return Some(uri.clone());
         }
         let album = normalize(self.album.as_deref()?);

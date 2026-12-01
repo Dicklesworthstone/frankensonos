@@ -183,7 +183,9 @@ pub fn group_works(tracks: &[ClassicalTrack]) -> Vec<Work> {
     let mut groups: Vec<Vec<&ClassicalTrack>> = Vec::new();
     let mut index: HashMap<(&str, &str), usize> = HashMap::new();
     for track in tracks {
-        let within = if track.classical {
+        // Matching composer, title and movement numbers identify a piece,
+        // but cannot establish that tracks from unknown albums are one take.
+        let within = if track.classical && !track.album_key.is_empty() {
             track.work_key.as_str()
         } else {
             track.track.source_uri.as_str()
@@ -736,6 +738,48 @@ mod tests {
             .iter()
             .map(|m| m.movement.as_deref().unwrap_or(""))
             .collect()
+    }
+
+    #[test]
+    fn classical_movements_need_shared_album_evidence_to_form_a_recording() {
+        // Two liked excerpts from different performances. Their positions
+        // and movement numbers would fit together in a single performance.
+        let mut items = crate::test_shelf::shelf_items(1);
+        items.truncate(2);
+        for (i, item) in items.iter_mut().enumerate() {
+            item.album = None;
+            item.album_uri = None;
+            item.album_artists.clear();
+            item.artists[1] = format!("Synthetic ensemble {i}");
+            item.origin = Origin::LikedTrack;
+            item.track_number = Some(u32::try_from(i + 1).unwrap());
+        }
+        let grouped = |items: &[LibraryItem]| group_works(CandidatePool::build(items).tracks());
+        for blank in [None, Some(""), Some("  ")] {
+            for item in &mut items {
+                item.album_uri = blank.map(str::to_owned);
+            }
+            let works = grouped(&items);
+            assert_eq!(works.len(), 2, "{blank:?}");
+            assert_eq!(works[0].work_key, works[1].work_key);
+            for (work, item) in works.iter().zip(&items) {
+                assert_eq!(work.movements.len(), 1);
+                assert_eq!(work.movements[0].track.source_uri, item.source_uri);
+            }
+        }
+
+        // A URI alone identifies an album, even on a compilation with
+        // different performers. Older rows can use album title and credits.
+        for item in &mut items {
+            item.album_uri = Some("spotify:album:SyntheticCompilation".into());
+        }
+        assert_eq!(grouped(&items)[0].movements.len(), 2);
+        for item in &mut items {
+            item.album_uri = Some(String::new());
+            item.album = Some("Synthetic anthology".into());
+            item.album_artists = vec!["Synthetic ensemble".into()];
+        }
+        assert_eq!(grouped(&items)[0].movements.len(), 2);
     }
 
     #[test]
