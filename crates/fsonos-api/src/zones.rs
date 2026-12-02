@@ -92,7 +92,8 @@ pub(crate) fn zone_groups(
                 .collect::<Vec<_>>()
         })
         .collect();
-    zones.sort_by_cached_key(|(z, _, _)| (z.household.clone(), normalize_room(&z.coordinator_room)));
+    zones
+        .sort_by_cached_key(|(z, _, _)| (z.household.clone(), normalize_room(&z.coordinator_room)));
     zones
 }
 

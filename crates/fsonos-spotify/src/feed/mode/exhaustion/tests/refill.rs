@@ -106,13 +106,20 @@ fn a_listener_can_change_the_source_cursor_or_successor_during_refill() {
                     assert!(feed.dry_end.is_none());
                     assert_eq!(writes, ["AddURIToQueue", "Seek"]);
                     assert_eq!(live.state, TransportState::Stopped);
-                    assert_eq!(soap::get_position_info(&rig.lan, rig.host).unwrap().track, 2);
+                    assert_eq!(
+                        soap::get_position_info(&rig.lan, rig.host).unwrap().track,
+                        2
+                    );
                 }
                 Change::ReplaceAfterAppend => {
                     assert!(result.is_err());
                     assert_eq!(
                         writes,
-                        ["AddURIToQueue", "RemoveTrackRangeFromQueue", "AddURIToQueue"]
+                        [
+                            "AddURIToQueue",
+                            "RemoveTrackRangeFromQueue",
+                            "AddURIToQueue"
+                        ]
                     );
                     assert_eq!(live.state, TransportState::Stopped);
                     let queue = browse_snapshot(&rig.lan, rig.host, QUEUE).unwrap();
@@ -145,7 +152,14 @@ fn a_listener_pause_after_the_restart_seek_prevents_the_final_play() {
         assert!(matches!(result, Err(FeedError::RecoveryStopped(_))));
         assert_eq!(
             rig.writes_since(start),
-            ["AddURIToQueue", "SetAVTransportURI", "SetPlayMode", "Seek", "Play", "Pause"]
+            [
+                "AddURIToQueue",
+                "SetAVTransportURI",
+                "SetPlayMode",
+                "Seek",
+                "Play",
+                "Pause"
+            ]
         );
         assert_eq!(
             soap::get_transport_info(&rig.lan, rig.host).unwrap().state,

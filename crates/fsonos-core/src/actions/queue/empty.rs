@@ -17,7 +17,8 @@ fn empty_revision(snapshot: &ZoneSnapshot) -> Option<u32> {
             track: 0,
             position_secs: 0,
             update_id,
-        } if snapshot.transport_state == TransportState::Stopped && snapshot.play_mode.is_some() =>
+        } if snapshot.transport_state == TransportState::Stopped
+            && snapshot.play_mode.is_some() =>
         {
             Some(update_id)
         }

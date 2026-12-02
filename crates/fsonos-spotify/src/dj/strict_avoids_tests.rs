@@ -394,7 +394,9 @@ fn completing_a_recording_obeys_strict_filters_and_unexpired_named_overrides() {
         },
         ..Default::default()
     };
-    let avoided = base.clone().with_preferences(prefs.clone(), &Moods::builtin());
+    let avoided = base
+        .clone()
+        .with_preferences(prefs.clone(), &Moods::builtin());
     assert!(!permits(&avoided, None, MIDNIGHT));
     let pinned = base.clone().with_preferences(
         Preferences {

@@ -285,8 +285,10 @@ fn a_hidden_queue_owner_regroups_and_fades_the_whole_logical_audience() {
             .map(|id| snapshot::capture(&f.lan, &f.houses, id, 2).unwrap())
             .collect();
         let plan = scenes::plan_apply(&scene, &f.houses, &snaps).unwrap();
-        assert!(matches!(plan.ops.first(), Some(SceneOp::Join { player, coordinator, .. })
-            if *player == member && *coordinator == f.coordinator));
+        assert!(
+            matches!(plan.ops.first(), Some(SceneOp::Join { player, coordinator, .. })
+            if *player == member && *coordinator == f.coordinator)
+        );
         let mut faded = scenes::fade_players(&f.houses, &plan);
         faded.sort_by(|a, b| a.0.cmp(&b.0));
         let mut expected = vec![primary.clone(), member.clone()];
@@ -307,7 +309,10 @@ fn a_hidden_queue_owner_regroups_and_fades_the_whole_logical_audience() {
         assert_eq!(report.faded, 2);
         let log = f.sim.soap_log();
         let writes = &log[start..];
-        let played = writes.iter().position(|call| call.action == "Play").unwrap();
+        let played = writes
+            .iter()
+            .position(|call| call.action == "Play")
+            .unwrap();
         for player in [primary, member] {
             let silenced = writes
                 .iter()
@@ -349,7 +354,10 @@ fn a_bonded_bookmark_keeps_its_original_physical_owner_after_reelection() {
         queue.check_room(&f.houses, &primary).unwrap();
         let start = f.sim.soap_log().len();
         let report = f.apply(&f.lan, &scene);
-        assert!(!report.is_complete() && report.done.is_empty(), "{report:?}");
+        assert!(
+            !report.is_complete() && report.done.is_empty(),
+            "{report:?}"
+        );
         assert!(report.failed[0].1.contains("original coordinator differs"));
         assert!(f.writes_since(start).is_empty());
     }
@@ -391,7 +399,10 @@ fn a_bonded_queue_reference_requires_one_present_owner_in_its_original_room_and_
             }
             _ => unreachable!(),
         }
-        assert!(queue.check_room(&houses, &primary).is_err(), "damage {damage}");
+        assert!(
+            queue.check_room(&houses, &primary).is_err(),
+            "damage {damage}"
+        );
     }
 }
 

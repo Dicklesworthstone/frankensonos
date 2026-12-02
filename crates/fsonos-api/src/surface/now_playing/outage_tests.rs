@@ -25,7 +25,8 @@ fn a_whole_house_outage_requires_new_answers_for_zones_tracks_and_levels() {
         let host = player.ip;
         let id = fsonos_types::PlayerId(player.uuid.clone());
         let lan = Arc::new(
-            Lan::start().unwrap()
+            Lan::start()
+                .unwrap()
                 .with_routes(sim.players().iter().map(|p| (p.ip, p.addr)).collect())
                 .with_ssdp_target(sim.ssdp_addr()),
         );
@@ -50,8 +51,14 @@ fn a_whole_house_outage_requires_new_answers_for_zones_tracks_and_levels() {
         let answering = answering.with_live(&live);
         let before = answering.now_playing(&Client::Cli).unwrap();
         assert_eq!(before.groups[0].zone.transport_state, "playing");
-        assert_eq!(before.groups[0].track.as_ref().unwrap().uri, "http://example.invalid/old.mp3");
-        assert!(calls.lock().unwrap().is_empty(), "healthy state stays push-driven");
+        assert_eq!(
+            before.groups[0].track.as_ref().unwrap().uri,
+            "http://example.invalid/old.mp3"
+        );
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "healthy state stays push-driven"
+        );
 
         sim.set_offline(room, true).unwrap();
         match live.discover(Duration::from_secs(20)) {
@@ -64,15 +71,24 @@ fn a_whole_house_outage_requires_new_answers_for_zones_tracks_and_levels() {
         assert_eq!(state.transport_state, "paused");
         assert_eq!(state.track.unwrap().uri, "test:new-selection");
         assert_eq!((state.volume, state.mute), (Some(7), Some(true)));
-        assert_eq!(answering.zones(&Client::Cli).unwrap()[0].transport_state, "paused");
+        assert_eq!(
+            answering.zones(&Client::Cli).unwrap()[0].transport_state,
+            "paused"
+        );
         let report = answering.now_playing(&Client::Cli).unwrap();
         assert_eq!(report.groups[0].zone.transport_state, "paused");
-        assert_eq!(report.groups[0].track.as_ref().unwrap().uri, "test:new-selection");
+        assert_eq!(
+            report.groups[0].track.as_ref().unwrap().uri,
+            "test:new-selection"
+        );
 
         let (unreachable, _) = surface("", Vec::new());
         let unreachable = unreachable.with_live(&live);
         assert!(unreachable.zone_state(&Client::Cli, room).is_err());
-        assert_eq!(unreachable.zones(&Client::Cli).unwrap()[0].transport_state, "unknown");
+        assert_eq!(
+            unreachable.zones(&Client::Cli).unwrap()[0].transport_state,
+            "unknown"
+        );
         let report = unreachable.now_playing(&Client::Cli).unwrap();
         let group = &report.groups[0];
         assert_eq!(group.zone.transport_state, "unknown");

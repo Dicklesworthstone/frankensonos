@@ -124,7 +124,10 @@ fn fresh_discovery_reports_an_empty_scan_even_when_the_model_keeps_its_rooms() {
         ssdp_error: Some("multicast unavailable".to_owned()),
         ..Survey::default()
     };
-    assert!(rec.finish_inventory(&plan, Ok(scan), Instant::now()).is_err());
+    assert!(
+        rec.finish_inventory(&plan, Ok(scan), Instant::now())
+            .is_err()
+    );
     let latest = rec.last_discovery.as_ref().unwrap();
     let report = latest.result.as_ref().unwrap();
     assert_eq!(latest.started, plan.started);
@@ -135,7 +138,10 @@ fn fresh_discovery_reports_an_empty_scan_even_when_the_model_keeps_its_rooms() {
 
     let plan = rec.inventory_plan(&[]);
     let failure = ProtoError::NotWired("discovery unavailable");
-    assert!(rec.finish_inventory(&plan, Err(failure.into()), Instant::now()).is_err());
+    assert!(
+        rec.finish_inventory(&plan, Err(failure.into()), Instant::now())
+            .is_err()
+    );
     assert!(matches!(
         rec.last_discovery.unwrap().result,
         Err(CoreError::Proto(ProtoError::NotWired(

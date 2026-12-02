@@ -67,10 +67,10 @@ pub use request::{
     TransportRequest, VolumeChange, VolumeRequest, ZoneRequest,
 };
 pub use surface::Surface;
-pub use surface::now_playing::NowPlayingDto;
 pub use surface::line_in::{
     LineInSourceDto, LineInSourcesDto, LineInUnavailableDto, PlayLineInRequest,
 };
+pub use surface::now_playing::NowPlayingDto;
 pub use surface::spotify_search::{SpotifySearchDto, SpotifySearchQuery};
 pub use web::WebPolicy;
 pub use zones::ZoneDto;

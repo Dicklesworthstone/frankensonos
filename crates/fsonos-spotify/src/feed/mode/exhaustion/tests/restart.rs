@@ -387,7 +387,10 @@ fn a_stopped_seek_to_an_older_movement_prevents_automatic_restart() {
         let start = rig.sim.soap_log().len();
         assert_eq!(rig.tick(&rig.lan, &mut feed, &rig.event()).unwrap(), 0);
         assert!(rig.writes_since(start).is_empty());
-        assert_eq!(soap::get_position_info(&rig.lan, rig.host).unwrap().track, 2);
+        assert_eq!(
+            soap::get_position_info(&rig.lan, rig.host).unwrap().track,
+            2
+        );
         assert_eq!(
             soap::get_transport_info(&rig.lan, rig.host).unwrap().state,
             TransportState::Stopped

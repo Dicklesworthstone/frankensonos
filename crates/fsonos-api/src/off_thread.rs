@@ -320,7 +320,11 @@ mod tests {
         assert_eq!(writes.load(Ordering::Acquire), 0);
         release.send(()).unwrap();
         wait_idle(&CALLS);
-        assert_eq!(writes.load(Ordering::Acquire), 1, "the call ran exactly once");
+        assert_eq!(
+            writes.load(Ordering::Acquire),
+            1,
+            "the call ran exactly once"
+        );
     }
 
     #[test]

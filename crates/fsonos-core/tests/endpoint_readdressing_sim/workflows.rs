@@ -164,7 +164,7 @@ fn queue_replacement_keeps_a_complete_undo_across_lagging_location_reads() {
         )
         .unwrap();
         let undo = actions::finish_queue_replacement(&t, &houses, pending, &receipt, 101).unwrap();
-        let mut store = MemStore::new();
+        let mut store = MemStore::default();
         actions::record(
             &mut store,
             &Action {

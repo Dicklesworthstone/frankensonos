@@ -184,7 +184,9 @@ pub(super) fn confirm_revision(
             ErrorCode::NotCoordinator,
             "the reviewed target or its physical groups changed; nothing was changed",
         )
-        .with_hint("Read the target again and review every affected group before another command."));
+        .with_hint(
+            "Read the target again and review every affected group before another command.",
+        ));
     }
     Ok(())
 }

@@ -97,11 +97,11 @@ fn a_liked_section_completes_every_section_of_the_same_recording() {
 fn dashed_movements_form_the_same_recording_in_the_library_and_album_cache() {
     let mut album = sections();
     album.truncate(3);
-    for (track, movement) in album.iter_mut().zip([
-        " - 1. Allegro",
-        " – II. Tema: Andante",
-        " — No. 3 Finale",
-    ]) {
+    for (track, movement) in
+        album
+            .iter_mut()
+            .zip([" - 1. Allegro", " – II. Tema: Andante", " — No. 3 Finale"])
+    {
         track.title = format!("Piano Sonata in C{movement}");
     }
     let expected: Vec<_> = album.iter().map(|t| t.source_uri.as_str()).collect();

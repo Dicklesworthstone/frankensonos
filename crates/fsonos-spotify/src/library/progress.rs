@@ -142,10 +142,7 @@ fn fingerprint(
     Ok(sha256(&meaningful))
 }
 
-fn unavailable_fingerprint(
-    endpoints: &Endpoints,
-    fetch: &Fetch,
-) -> Result<[u8; 32], SpotifyError> {
+fn unavailable_fingerprint(endpoints: &Endpoints, fetch: &Fetch) -> Result<[u8; 32], SpotifyError> {
     let meaningful = serde_json::to_vec(&("unavailable album", fetch.canonical(endpoints)?))
         .map_err(|error| invalid(&format!("unavailable album proof: {error}")))?;
     Ok(sha256(&meaningful))

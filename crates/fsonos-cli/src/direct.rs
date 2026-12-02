@@ -312,7 +312,8 @@ impl Direct {
         action: TransportAction,
     ) -> Result<OutcomeDto, Failure> {
         self.households()?;
-        self.surface.control_transport(&Client::Cli, request, action)
+        self.surface
+            .control_transport(&Client::Cli, request, action)
     }
 
     /// Every room with its household, zone and aliases.

@@ -135,8 +135,8 @@ use crate::plan::{
 use crate::reads::{FavoriteDto, HitDto, PlayDto, RoomDto, ZoneStateDto};
 use crate::request::{
     DjStartRequest, DjSteerRequest, GroupRequest, MoveRequest, MuteRequest, PartyRequest,
-    PlayFavoriteRequest, PlayRequest, SearchPlayRequest, SearchRequest, TransportRequest, VolumeRequest,
-    ZoneRequest,
+    PlayFavoriteRequest, PlayRequest, SearchPlayRequest, SearchRequest, TransportRequest,
+    VolumeRequest, ZoneRequest,
 };
 use crate::surface::Surface;
 use crate::surface::dj_rehearse::{DjRehearsalDto, DjRehearseRequest};
@@ -566,7 +566,12 @@ fn house(cx: &Ctx<'_>) -> Vec<RouteEntry> {
         .query_schema::<HistoryQuery>(false)
         .response_schema::<Vec<PlayDto>>(200, "The recorded plays"),
         cx.route(
-            &Op::get("/history/page", "listening_history_page", LOG, "Browse older recorded plays"),
+            &Op::get(
+                "/history/page",
+                "listening_history_page",
+                LOG,
+                "Browse older recorded plays",
+            ),
             |s, c, req| {
                 answer(history_page_query(req).and_then(|q| {
                     s.search_history_page(
@@ -580,7 +585,10 @@ fn house(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             },
         )
         .query_schema::<HistoryPageQuery>(false)
-        .response_schema::<crate::reads::PlayPageDto>(200, "Recorded plays and an exclusive continuation"),
+        .response_schema::<crate::reads::PlayPageDto>(
+            200,
+            "Recorded plays and an exclusive continuation",
+        ),
         cx.route(
             &Op::get(
                 "/favorites",
@@ -1089,8 +1097,13 @@ struct HistoryPageQuery {
 fn history_page_query(req: &Request) -> Result<HistoryPageQuery, Failure> {
     let window = history_query(req)?;
     let before = query_param(req, "before")?
-        .map(|value| value.parse::<i64>().ok().filter(|id| *id > 0)
-            .ok_or_else(|| Failure::invalid("before must be a positive history cursor")))
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| Failure::invalid("before must be a positive history cursor"))
+        })
         .transpose()?;
     let query = query_param(req, "query")?;
     let query = crate::reads::history_search_query(query.as_deref())?.map(str::to_owned);

@@ -290,7 +290,9 @@ fn deadline_respects_manual_pause_and_recovers_a_lost_stop_reply() {
                 event_driven.then_some(&incoming),
                 None,
             );
-            let state = soap::get_transport_info(&transport.lan, host).unwrap().state;
+            let state = soap::get_transport_info(&transport.lan, host)
+                .unwrap()
+                .state;
             if pause_before_stop {
                 assert!(matches!(outcome, Err(Interrupted::LeaveAlone(_))));
                 assert_eq!(state, TransportState::Paused);

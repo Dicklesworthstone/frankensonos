@@ -210,7 +210,9 @@ impl Surface {
             let catalog = playlists::list(&*self.transport, &households, &group.coordinator)?;
             Some(find(&catalog, selected)?.clone())
         };
-        let id = resolved.as_ref().map_or(selected, |entry| entry.id.as_str());
+        let id = resolved
+            .as_ref()
+            .map_or(selected, |entry| entry.id.as_str());
         let observed = playlists::contents(
             &*self.transport,
             &households,

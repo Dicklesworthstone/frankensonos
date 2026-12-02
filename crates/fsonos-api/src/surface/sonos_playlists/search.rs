@@ -213,7 +213,14 @@ mod tests {
                 position,
                 title: "Concerto".into(),
                 creator: Some("Bach".into()),
-                album: Some(if [101, 103].contains(&position) { "Cello" } else { "Violin" }.into()),
+                album: Some(
+                    if [101, 103].contains(&position) {
+                        "Cello"
+                    } else {
+                        "Violin"
+                    }
+                    .into(),
+                ),
                 art_uri: None,
                 duration_secs: None,
                 uri: Some("same-recording".into()),
@@ -277,7 +284,11 @@ mod tests {
         assert!(result.items.is_empty() && !result.complete);
         assert_eq!(result.next_offset, Some(300));
 
-        let any = SonosPlaylistSearchRequest { query: "bach".into(), limit: 100, ..request };
+        let any = SonosPlaylistSearchRequest {
+            query: "bach".into(),
+            limit: 100,
+            ..request
+        };
         let mut attempted_continuation = false;
         let stale = scan(&any, |r| {
             if r.offset > 0 {

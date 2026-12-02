@@ -290,8 +290,7 @@ fn resolve_with_availability<'a>(
             if RESERVED.contains(&normalize_room(default).as_str()) {
                 return Err(unknown());
             }
-            let mut resolution =
-                resolve_with_availability(households, default, ctx, require_all)?;
+            let mut resolution = resolve_with_availability(households, default, ctx, require_all)?;
             resolution.matched = Matched::Here;
             return Ok(resolution);
         }

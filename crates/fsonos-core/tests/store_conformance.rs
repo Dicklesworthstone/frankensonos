@@ -124,7 +124,12 @@ fn history_pages_keep_insert_order_and_duplicate_occurrences_across_new_writes()
             store.play_history_page(Some("Den"), before, 2).unwrap(),
             [older[1].clone()]
         );
-        assert!(store.play_history_page(None, Some(older[1].0), 2).unwrap().is_empty());
+        assert!(
+            store
+                .play_history_page(None, Some(older[1].0), 2)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 

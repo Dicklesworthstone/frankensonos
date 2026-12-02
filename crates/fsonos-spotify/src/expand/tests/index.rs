@@ -54,7 +54,10 @@ fn check(completed: &[Work]) {
         );
         assert_eq!(work.completeness, Completeness::Complete);
         assert_eq!(
-            work.movements.iter().filter(|m| m.origin.is_liked()).count(),
+            work.movements
+                .iter()
+                .filter(|m| m.origin.is_liked())
+                .count(),
             1
         );
         assert_eq!(work.movements.iter().filter(|m| m.expanded).count(), 2);

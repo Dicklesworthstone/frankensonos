@@ -220,7 +220,8 @@ pub struct PlayPageDto {
 /// Validate an optional literal archive search before any store or daemon I/O.
 pub fn history_search_query(query: Option<&str>) -> Result<Option<&str>, crate::Failure> {
     let query = query.map(str::trim).filter(|query| !query.is_empty());
-    if query.is_some_and(|query| query.chars().count() > 200 || query.chars().any(char::is_control)) {
+    if query.is_some_and(|query| query.chars().count() > 200 || query.chars().any(char::is_control))
+    {
         return Err(crate::Failure::invalid(
             "history query must contain at most 200 characters and no control characters",
         ));
@@ -357,7 +358,11 @@ pub(crate) fn search_play_history(
             }
         }
         for heard in store.play_names(&uris)? {
-            let matched = matches(&heard.source_uri, Some(&heard.title), heard.artist.as_deref());
+            let matched = matches(
+                &heard.source_uri,
+                Some(&heard.title),
+                heard.artist.as_deref(),
+            );
             if matched {
                 names.insert(heard.source_uri.clone(), (Some(heard.title), heard.artist));
             }

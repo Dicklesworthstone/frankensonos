@@ -393,7 +393,8 @@ fn publish_album<S: Store + ?Sized>(
             }
         }
         Ok(false) => {
-            report.halted = Some("the Spotify account or album catalog changed during publication".into());
+            report.halted =
+                Some("the Spotify account or album catalog changed during publication".into());
             None
         }
         Err(error) => {
@@ -401,9 +402,13 @@ fn publish_album<S: Store + ?Sized>(
             // A failed cache write may still serve this freshly validated
             // list in memory, provided the accepted catalog has not changed.
             (!publication.tracks.is_empty()
-                && store.spotify_library_owner().is_ok_and(|current| current.as_ref() == owner)
-                && store.library_catalog_revision().is_ok_and(|current| current == Some(revision)))
-                .then_some(publication.tracks)
+                && store
+                    .spotify_library_owner()
+                    .is_ok_and(|current| current.as_ref() == owner)
+                && store
+                    .library_catalog_revision()
+                    .is_ok_and(|current| current == Some(revision)))
+            .then_some(publication.tracks)
         }
     }
 }

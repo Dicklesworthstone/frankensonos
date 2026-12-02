@@ -10,9 +10,10 @@
 use super::{
     Action, ActionFilter, AlbumTrack, ArtistGenresBatch, AuthEntry, CachedAlbum, CachedPlayer,
     CachedPlaylist, DjSession, Feedback, FeedbackKey, LibraryEntry, LibraryOrigin, LoggedAction,
-    PlayName, PlayRecord, SpotifyAlbumPublication, SpotifyArtistDiscoveryFence, SpotifyAvailability,
-    SpotifyLibraryOwner, SpotifyPlaylistPublication, SpotifyPlaylistPublicationFence, SpotifyPlaylistPublicationItem,
-    Store, StoreError, StoredScene, StoredSchedule,
+    PlayName, PlayRecord, SpotifyAlbumPublication, SpotifyArtistDiscoveryFence,
+    SpotifyAvailability, SpotifyLibraryOwner, SpotifyPlaylistPublication,
+    SpotifyPlaylistPublicationFence, SpotifyPlaylistPublicationItem, Store, StoreError,
+    StoredScene, StoredSchedule,
 };
 use fsonos_proto::didl::SpotifyRenderParams;
 use fsonos_types::{Generation, Player, PlayerId, Track, ZoneGroup};
@@ -1530,18 +1531,27 @@ impl Store for SqliteStore {
             args.push(zone.into());
         }
         if let Some(before) = before {
-            sql.push_str(if zone.is_some() { " AND id < ?" } else { " WHERE id < ?" });
+            sql.push_str(if zone.is_some() {
+                " AND id < ?"
+            } else {
+                " WHERE id < ?"
+            });
             args.push(before.into());
         }
         sql.push_str(" ORDER BY id DESC LIMIT ?");
         args.push(limit_value(limit));
         self.query(&sql, &args)?
             .iter()
-            .map(|r| Ok((int(r, 0)?, PlayRecord {
-                zone: text(r, 1)?,
-                source_uri: text(r, 2)?,
-                played_at: int(r, 3)?,
-            })))
+            .map(|r| {
+                Ok((
+                    int(r, 0)?,
+                    PlayRecord {
+                        zone: text(r, 1)?,
+                        source_uri: text(r, 2)?,
+                        played_at: int(r, 3)?,
+                    },
+                ))
+            })
             .collect()
     }
 
@@ -3307,7 +3317,9 @@ mod tests {
         assert_eq!(kept[0].0, legacy_id);
         assert_eq!(kept[0].1.source_uri, "kept");
         for _ in 0..2 {
-            store.record_play("Den", "expired", -LISTENING_RETENTION_SECS).unwrap();
+            store
+                .record_play("Den", "expired", -LISTENING_RETENTION_SECS)
+                .unwrap();
         }
         let cursor = store.play_history_page(None, None, 1).unwrap()[0].0;
         assert!(cursor > legacy_id);
@@ -3320,12 +3332,19 @@ mod tests {
         store.record_play("Den", "new", 10).unwrap();
         let latest = store.play_history_page(None, None, 1).unwrap();
         assert!(latest[0].0 > cursor);
-        assert_eq!(store.play_history_page(Some("Den"), Some(cursor), 2).unwrap(), kept);
+        assert_eq!(
+            store
+                .play_history_page(Some("Den"), Some(cursor), 2)
+                .unwrap(),
+            kept
+        );
 
-        store.execute(
-            "UPDATE play_history_clock SET last_id = ?1 WHERE singleton = 1",
-            &[i64::MAX.into()],
-        ).unwrap();
+        store
+            .execute(
+                "UPDATE play_history_clock SET last_id = ?1 WHERE singleton = 1",
+                &[i64::MAX.into()],
+            )
+            .unwrap();
         assert!(store.record_play("Den", "overflow", 10).is_err());
         assert_eq!(store.play_history_page(None, None, 1).unwrap(), latest);
     }
@@ -3651,8 +3670,11 @@ mod tests {
             .map(|name| name.source_uri.as_str())
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(unique.len(), 805, "repeated sources are named once");
-        assert!(names.iter().all(|name| name.title == "ÉTUDE 100%"
-            && name.artist.as_deref() == Some("Björk")));
+        assert!(
+            names
+                .iter()
+                .all(|name| name.title == "ÉTUDE 100%" && name.artist.as_deref() == Some("Björk"))
+        );
         assert!(store.play_names(&[]).unwrap().is_empty());
         assert!(
             play_names_batch(&[], |_, _| panic!("empty request needs no query"))

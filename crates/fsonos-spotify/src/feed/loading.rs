@@ -6,7 +6,9 @@ use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::TransportState;
 
 use super::stop::{self, Selected, Selection};
-use super::{FeedError, Planning, QueueFeed, QueuedWork, Speakers, Store, host_of, queue_track_uri};
+use super::{
+    FeedError, Planning, QueueFeed, QueuedWork, Speakers, Store, host_of, queue_track_uri,
+};
 
 impl QueueFeed {
     /// Prepare without Play. Existing owned occurrences keep their elapsed
@@ -113,11 +115,7 @@ pub(super) fn observed_resume<T: Transport + ?Sized>(
     let Some(position) = event.queue_position.filter(|&position| position > 0) else {
         return Ok(false);
     };
-    let Some(source) = event
-        .track_uri
-        .as_deref()
-        .and_then(queue_track_uri)
-    else {
+    let Some(source) = event.track_uri.as_deref().and_then(queue_track_uri) else {
         return Ok(false);
     };
     let playing = || -> Result<bool, FeedError> {

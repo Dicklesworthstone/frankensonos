@@ -182,7 +182,7 @@ fn anchor(held: &ClassicalTrack, tracks: &[&AlbumTrack]) -> Option<usize> {
             } else {
                 label(&track.title) == held_part
             })
-            .then_some(index)
+        .then_some(index)
     });
     let first = positioned.next()?;
     positioned.next().is_none().then_some(first)

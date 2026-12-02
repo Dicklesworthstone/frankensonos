@@ -163,8 +163,14 @@ impl Server {
                             let offset_route = parameter(uri, "offset")
                                 .ok()
                                 .map(|offset| format!("{}?offset={offset}", path(uri)));
-                            if let Some(&status) = state.refused.get(uri)
-                                .or_else(|| offset_route.as_ref().and_then(|route| state.refused.get(route)))
+                            if let Some(&status) = state
+                                .refused
+                                .get(uri)
+                                .or_else(|| {
+                                    offset_route
+                                        .as_ref()
+                                        .and_then(|route| state.refused.get(route))
+                                })
                                 .or_else(|| state.refused.get(path(uri)))
                             {
                                 return response(status, "{}").with_header("Retry-After", "3600");

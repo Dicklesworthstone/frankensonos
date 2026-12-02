@@ -249,6 +249,7 @@ fn top_tracks_stay_preferred_when_available_and_fill_three_playable_distinct_slo
             read: &mut read,
             owner: None,
             receipt: None,
+            cache_genres: true,
         };
         let samples = reader.artist_tracks(&[&artist]).await;
         assert_eq!(samples.tracks.len(), 3);

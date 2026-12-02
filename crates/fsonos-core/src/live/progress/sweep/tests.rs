@@ -573,7 +573,9 @@ fn a_completed_sweep_stays_invalid_after_an_offline_player_returns() {
     wait_for(|| f.model.progress.sweep.pending[0].thread.is_finished());
     let player = f.players[0].0.clone();
     f.model.playback.apply_group_volume(&player, 34);
-    f.model.playback.apply_play_mode(&player, fsonos_types::PlayMode::Normal);
+    f.model
+        .playback
+        .apply_play_mode(&player, fsonos_types::PlayMode::Normal);
     f.model
         .rec
         .health
@@ -602,7 +604,10 @@ fn a_failed_scan_invalidates_only_observations_older_than_its_start() {
     }
     f.model.rec.health.ok(&stale, began);
     let started = began + Duration::from_millis(1);
-    f.model.rec.health.ok(&heard, started + Duration::from_millis(1));
+    f.model
+        .rec
+        .health
+        .ok(&heard, started + Duration::from_millis(1));
     f.model.rec.last_discovery = Some(crate::reconcile::DiscoveryObservation {
         started,
         result: Err(crate::CoreError::Proto(ProtoError::NotWired("test scan"))),

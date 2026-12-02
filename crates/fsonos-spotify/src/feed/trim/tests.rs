@@ -289,7 +289,10 @@ fn cleanup_uses_the_observed_revision_and_preserves_the_owners_copy() {
 #[test]
 fn cleanup_leaves_an_external_resource_that_contains_a_played_track_id() {
     for generation in [1, 2] {
-        let foreign = format!("http://example.invalid/audio/{}", spotify_queue_uri(&uri(1)));
+        let foreign = format!(
+            "http://example.invalid/audio/{}",
+            spotify_queue_uri(&uri(1))
+        );
         let uris = vec![uri(999), foreign.clone(), uri(1), uri(2), uri(3)];
         let f = Fixture::queued(generation, uris, 4, 1);
         let mut feed = f.feed();

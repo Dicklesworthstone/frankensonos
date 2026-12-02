@@ -51,7 +51,6 @@ pub fn search_playlist(global: &GlobalArgs, args: &PlaylistSearchArgs) -> anyhow
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{Cli, Command};
     use clap::{CommandFactory, Parser};
 

@@ -38,6 +38,7 @@ fn recent_validation_uses_the_window_time_after_slow_optional_reads() {
             read: &mut read,
             owner: Some("test-owner"),
             receipt: None,
+            cache_genres: true,
         };
         let started = std::time::Instant::now() - Duration::from_secs(600);
         reader.recent_plays(&mut taste, started_at, started).await;

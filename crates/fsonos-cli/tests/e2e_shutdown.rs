@@ -108,7 +108,13 @@ fn shutdown_with_accepted_mutation(mcp_request: bool) {
     let gate = RequestGate::routed(&s, ROOM, "#SetVolume");
     let mut daemon = s.spawn(
         "serve",
-        &["serve", "--http", "127.0.0.1:0", "--mcp-http", "127.0.0.1:0"],
+        &[
+            "serve",
+            "--http",
+            "127.0.0.1:0",
+            "--mcp-http",
+            "127.0.0.1:0",
+        ],
     );
     let ready = daemon
         .wait_line("fsonos serve: ready", Duration::from_secs(20))

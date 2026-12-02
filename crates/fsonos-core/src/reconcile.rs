@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 mod discovery;
 mod initial;
 mod survey;
-pub(crate) use survey::InventoryPlan;
 pub use survey::DiscoveryObservation;
+pub(crate) use survey::InventoryPlan;
 
 /// How a player is doing, from the outcome of the calls made to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

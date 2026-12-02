@@ -113,7 +113,10 @@ mod tests {
         wait_until(|| live.is_finished());
         let snapshot = live.snapshot();
         assert_eq!(snapshot.households, before.households);
-        assert!(live.player(player).is_some(), "last observation is retained");
+        assert!(
+            live.player(player).is_some(),
+            "last observation is retained"
+        );
         assert!(live.current_player(player).is_none());
         assert_eq!(snapshot.subscriptions, 0);
         assert!(snapshot.callback.is_none());

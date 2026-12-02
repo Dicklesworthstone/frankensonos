@@ -19,10 +19,10 @@ use std::time::Duration;
 
 #[path = "http_api/dj_rehearse_set.rs"]
 mod dj_rehearse_set;
-#[path = "http_api/room_configuration.rs"]
-mod room_configuration;
 #[path = "http_api/reviewed_transport.rs"]
 mod reviewed_transport;
+#[path = "http_api/room_configuration.rs"]
+mod room_configuration;
 #[path = "http_api/scene_revisions.rs"]
 mod scene_revisions;
 #[path = "http_api/schedule_update.rs"]
@@ -339,7 +339,10 @@ fn discovery_refresh_returns_diagnostics_and_updates_the_inventory() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let (status, found) = api.post("/discovery/refresh", &json!({}));
     assert_eq!(status, 200, "{found}");
-    assert_eq!(found["unreachable"], json!([["192.0.2.12", "device timed out"]]));
+    assert_eq!(
+        found["unreachable"],
+        json!([["192.0.2.12", "device timed out"]])
+    );
     assert_eq!(found["ssdp_error"], "multicast unavailable");
     assert_ne!(found["players"], initial);
     let (status, players) = api.get("/players");
@@ -352,10 +355,9 @@ fn discovery_refresh_returns_diagnostics_and_updates_the_inventory() {
 fn discovery_refresh_checks_both_permissions_before_contacting_the_lan() {
     use std::sync::atomic::Ordering;
     for tool in ["list_players", "refresh_discovery"] {
-        let policy = Policy::from_toml(&format!(
-            "[clients.\"loopback-http\"]\ndeny = [\"{tool}\"]"
-        ))
-        .unwrap();
+        let policy =
+            Policy::from_toml(&format!("[clients.\"loopback-http\"]\ndeny = [\"{tool}\"]"))
+                .unwrap();
         let (api, calls) = discovery_api(policy);
         let (status, denied) = api.post("/discovery/refresh", &json!({}));
         assert_eq!(status, 403, "{tool}: {denied}");
@@ -567,7 +569,10 @@ fn now_playing_reads_the_track_once_for_a_group_and_never_changes_the_speakers()
     assert_eq!(status, 200, "{report}");
     let groups = report["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0]["zone"]["members"], json!(["Living Room", "Kitchen"]));
+    assert_eq!(
+        groups[0]["zone"]["members"],
+        json!(["Living Room", "Kitchen"])
+    );
     assert_eq!(groups[0]["zone"]["transport_state"], "playing");
     assert_eq!(groups[0]["track"]["uri"], "test:music");
     assert_eq!(groups[0]["track"]["queue_position"], 3);
@@ -1292,7 +1297,10 @@ fn search_and_history_validate_and_answer_empty_without_a_store() {
     let (status, _) = api.get("/history?limit=501");
     assert_eq!(status, 422);
     let (status, page) = api.get("/history/page?limit=500");
-    assert_eq!((status, page), (200, json!({"items": [], "next_before": null})));
+    assert_eq!(
+        (status, page),
+        (200, json!({"items": [], "next_before": null}))
+    );
     for query in ["before=0", "before=-1", "before=lost", "limit=501"] {
         assert_eq!(api.get(&format!("/history/page?{query}")).0, 422);
     }
@@ -1317,14 +1325,21 @@ fn history_pages_keep_duplicates_and_apply_the_same_coordinator_filter() {
         store.record_play(zone, uri, at).unwrap();
     }
     let surface = Surface::new(
-        Box::new(Canned { out_args: "", sent: Arc::clone(&sent) }),
+        Box::new(Canned {
+            out_args: "",
+            sent: Arc::clone(&sent),
+        }),
         Box::new(|_| Ok(house())),
         Policy::default(),
         Box::new(SystemClock),
     )
     .with_action_log(Box::new(store), "history-test");
     let web = WebPolicy::for_listener("127.0.0.1:0".parse().unwrap(), &[]);
-    let app = fsonos_api::app(&Arc::new(surface), &fsonos_api::Identity::fixed(Client::LoopbackHttp), &web);
+    let app = fsonos_api::app(
+        &Arc::new(surface),
+        &fsonos_api::Identity::fixed(Client::LoopbackHttp),
+        &web,
+    );
     let api = Api::serve(app, sent, &web);
     let path = "/history/page?zone=Kitchen&limit=1";
     let (status, first) = api.get(path);
@@ -1397,7 +1412,11 @@ fn history_search_api() -> Api {
     store.record_play("RINCON_LIV", unnamed_uri, 5).unwrap();
     for index in 0..600 {
         store
-            .record_play("RINCON_LIV", &format!("custom:recent-{index}"), 1_000 + index)
+            .record_play(
+                "RINCON_LIV",
+                &format!("custom:recent-{index}"),
+                1_000 + index,
+            )
             .unwrap();
     }
     let surface = Surface::new(

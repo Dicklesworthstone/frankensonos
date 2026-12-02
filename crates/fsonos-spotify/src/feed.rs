@@ -824,10 +824,7 @@ impl QueueFeed {
             self.dry_end = None;
         }
         let mut position = playback.queue_position.filter(|&p| p > 0);
-        let uri = playback
-            .track_uri
-            .as_deref()
-            .and_then(queue_track_uri);
+        let uri = playback.track_uri.as_deref().and_then(queue_track_uri);
         let moved = position.is_some_and(|p| !self.agrees(p, uri.as_deref()));
         // A feed that doesn't know the queue's length (restored after a
         // restart, or a start that failed early) reads it.
@@ -912,10 +909,7 @@ impl QueueFeed {
     /// checks the live source; an old queue event is not maintenance permission.
     fn may_maintain_queue(&self, playback: &PlayerPlayback) -> bool {
         let position = playback.queue_position.filter(|&position| position > 0);
-        let uri = playback
-            .track_uri
-            .as_deref()
-            .and_then(queue_track_uri);
+        let uri = playback.track_uri.as_deref().and_then(queue_track_uri);
         if self.queue_len.is_none()
             || playback
                 .queue_length
@@ -1009,11 +1003,7 @@ impl QueueFeed {
     ) -> Result<bool, FeedError> {
         let queue: Vec<Option<String>> = browse_all(at.transport, host_of(at)?, QUEUE)?
             .iter()
-            .map(|o| {
-                o.res
-                    .as_ref()
-                    .and_then(|r| queue_track_uri(&r.uri))
-            })
+            .map(|o| o.res.as_ref().and_then(|r| queue_track_uri(&r.uri)))
             .collect();
         let ends = u32::try_from(queue.len()).ok() == self.left_at();
         let ours = self
@@ -1459,12 +1449,12 @@ impl QueueFeed {
             movements.iter().map(|m| m.uri.as_str()),
             plan.steer,
             plan.now,
-        ) && movements.iter().all(|movement| {
-            match plan.pool.track_explicit(&movement.uri) {
+        ) && movements
+            .iter()
+            .all(|movement| match plan.pool.track_explicit(&movement.uri) {
                 Some(explicit) => !explicit || plan.pool.preferences().explicit,
                 None => movement.added || plan.catalog.is_none(),
-            }
-        })
+            })
     }
 
     /// Add the movements an earlier failure left unadded, right after the
@@ -1915,7 +1905,9 @@ mod tests {
     use fsonos_core::resolve_room;
     use fsonos_core::store::MemStore;
     use fsonos_proto::control::{add_uri_to_queue, remove_all_tracks_from_queue};
-    use fsonos_proto::didl::{spotify_queue_uri, spotify_track_didl, spotify_uri_from_renderer_uri};
+    use fsonos_proto::didl::{
+        spotify_queue_uri, spotify_track_didl, spotify_uri_from_renderer_uri,
+    };
     use fsonos_proto::gena::Notify;
     use fsonos_proto::net::{EventSink, Lan};
     use fsonos_proto::topology::get_zone_group_state;

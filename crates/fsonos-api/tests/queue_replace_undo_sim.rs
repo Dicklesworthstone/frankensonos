@@ -517,7 +517,9 @@ fn one_undo_restores_a_populated_queue_and_an_originally_unloaded_group() {
             .is_empty()
     );
     assert_eq!(
-        soap::get_transport_info(&f.sim.lan(), guest.ip).unwrap().state,
+        soap::get_transport_info(&f.sim.lan(), guest.ip)
+            .unwrap()
+            .state,
         TransportState::Stopped
     );
     assert!(!f.writes_since(marker).iter().any(|action| action == "Play"));

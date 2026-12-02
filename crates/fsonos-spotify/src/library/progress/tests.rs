@@ -468,16 +468,18 @@ fn changed_hydration_totals_restart_instead_of_wedging_the_old_continuation() {
 
 fn unavailable_album() -> LibraryProgress {
     let mut progress = fresh();
-    progress.ingest(&bytes(&json!({
-        "items": [{ "album": {
-            "id": "ProgressAlbum", "uri": "spotify:album:ProgressAlbum",
-            "name": "Saved Album", "total_tracks": 2,
-            "tracks": {
-                "items": [track(0)], "offset": 0, "total": 2,
-                "next": Endpoints::default().album_tracks("ProgressAlbum", 1)
-            }
-        }}], "offset": 0, "total": 1, "next": null
-    }))).unwrap();
+    progress
+        .ingest(&bytes(&json!({
+            "items": [{ "album": {
+                "id": "ProgressAlbum", "uri": "spotify:album:ProgressAlbum",
+                "name": "Saved Album", "total_tracks": 2,
+                "tracks": {
+                    "items": [track(0)], "offset": 0, "total": 2,
+                    "next": Endpoints::default().album_tracks("ProgressAlbum", 1)
+                }
+            }}], "offset": 0, "total": 1, "next": null
+        })))
+        .unwrap();
     progress.ingest(&bytes(&liked(0, 1))).unwrap();
     assert!(progress.ingest_unavailable_album(404).unwrap());
     progress
@@ -508,7 +510,10 @@ fn unavailable_album_proofs_survive_restart_and_detect_recovered_music() {
     let (items, unavailable) = restored(&resumed).into_observation();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].origin, Origin::LikedTrack);
-    assert!(unavailable.is_empty(), "album absence never denies a track URI");
+    assert!(
+        unavailable.is_empty(),
+        "album absence never denies a track URI"
+    );
 }
 
 #[test]
@@ -523,19 +528,24 @@ fn unavailable_albums_cannot_be_invented_or_detached_from_their_page_proof() {
             3 => changed["proofs"][0]["album_unavailable"] = json!(true),
             _ => changed["proofs"][2]["raw_count"] = json!(1),
         }
-        assert!(LibraryProgress::restore(
-            &changed.to_string(), OWNER, &Endpoints::default(), NOW
-        ).is_none(), "mutation {mutation}");
+        assert!(
+            LibraryProgress::restore(&changed.to_string(), OWNER, &Endpoints::default(), NOW)
+                .is_none(),
+            "mutation {mutation}"
+        );
     }
     // Additive checkpoint fields do not discard an existing large scan.
     let mut older = serde_json::to_value(prefix()).unwrap();
-    older["read"].as_object_mut().unwrap().remove("unavailable_albums");
+    older["read"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unavailable_albums");
     for proof in older["proofs"].as_array_mut().unwrap() {
         proof.as_object_mut().unwrap().remove("album_unavailable");
     }
-    assert!(LibraryProgress::restore(
-        &older.to_string(), OWNER, &Endpoints::default(), NOW
-    ).is_some());
+    assert!(
+        LibraryProgress::restore(&older.to_string(), OWNER, &Endpoints::default(), NOW).is_some()
+    );
 }
 
 #[test]

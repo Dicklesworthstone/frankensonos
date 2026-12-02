@@ -6,10 +6,7 @@ use crate::classical::CandidatePool;
 use crate::library::{LibraryItem, Origin};
 use crate::works::group_works;
 
-fn scanned_anchor<'a>(
-    held: &ClassicalTrack,
-    tracks: &[&'a AlbumTrack],
-) -> Option<&'a AlbumTrack> {
+fn scanned_anchor<'a>(held: &ClassicalTrack, tracks: &[&'a AlbumTrack]) -> Option<&'a AlbumTrack> {
     let mut matching = tracks.iter().copied().filter(|track| {
         !held.track.source_uri.is_empty() && track.source_uri == held.track.source_uri
     });

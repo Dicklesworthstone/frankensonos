@@ -1276,7 +1276,10 @@ max_volume = 25
         assert_eq!(policy.max_volume("Kitchen", &caller, at(NOON)), 33);
         assert_eq!(policy.max_volume("Kitchen", &caller, at("23:00")), 25);
         assert_eq!(policy.max_volume("Nursery", &caller, at("23:00")), 15);
-        assert_eq!(policy.max_volume("Kitchen", &Client::McpStdio, at(NOON)), 70);
+        assert_eq!(
+            policy.max_volume("Kitchen", &Client::McpStdio, at(NOON)),
+            70
+        );
 
         // From a group mean of 15, a move to 25 puts its louder room at 33.
         let members = [("Kitchen", 20), ("Den", 10)];

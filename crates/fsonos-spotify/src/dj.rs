@@ -604,18 +604,21 @@ impl WorkPool {
             && matches.all(|i| {
                 let work = &self.works[i];
                 let verdict = self.verdicts[i];
-                let restricted = verdict.banned || (self.preferences.strict_avoids && verdict.avoids());
+                let restricted =
+                    verdict.banned || (self.preferences.strict_avoids && verdict.avoids());
                 (!restricted || steer.is_some_and(|s| names(work, &s.constraints)))
                     && strict.is_none_or(|s| admits(work, &self.haystacks[i], &s.constraints, &[]))
             })
     }
 
     fn recording_indices(&self, uri: &str) -> impl Iterator<Item = usize> {
-        self.by_track
-            .get(uri)
-            .map(|&(i, _)| i)
-            .into_iter()
-            .chain(self.other_recordings.get(uri).into_iter().flatten().copied())
+        self.by_track.get(uri).map(|&(i, _)| i).into_iter().chain(
+            self.other_recordings
+                .get(uri)
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
     }
 
     /// An observed stream cools every work that contains it. It may appear in
@@ -892,10 +895,7 @@ impl<'p> Recency<'p> {
                 continue;
             };
             for work in pool.recordings_with(&play.source_uri) {
-                let latest = self
-                    .elsewhere_at
-                    .entry(&work.work_key)
-                    .or_insert(at);
+                let latest = self.elsewhere_at.entry(&work.work_key).or_insert(at);
                 *latest = (*latest).max(at);
             }
         }

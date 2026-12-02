@@ -327,8 +327,7 @@ fn selected_mixed_occurrences_start_in_order_with_caps_and_complete_queue_undo()
 fn a_replacement_of_direct_playback_retains_its_undo_barrier() {
     for generation in [1, 2] {
         let rig = Rig::new(generation);
-        control::play_uri(&rig.sim.lan(), &rig.households, &rig.coordinator, RADIO, "")
-            .unwrap();
+        control::play_uri(&rig.sim.lan(), &rig.households, &rig.coordinator, RADIO, "").unwrap();
         let surface = rig.surface(policy());
         assert!(
             surface
@@ -393,11 +392,16 @@ fn first_play_with_a_zero_revision_empty_queue_can_restore_silence() {
                 .iter()
                 .find(|e| e.action == "RemoveTrackRangeFromQueue")
                 .unwrap();
-            assert!(removal.args.iter().any(|(k, v)| k == "UpdateID" && v != "0"));
             assert!(
-                writes.iter().all(|entry| {
-                    entry.action != "Play" && entry.action != "SetAVTransportURI"
-                })
+                removal
+                    .args
+                    .iter()
+                    .any(|(k, v)| k == "UpdateID" && v != "0")
+            );
+            assert!(
+                writes
+                    .iter()
+                    .all(|entry| { entry.action != "Play" && entry.action != "SetAVTransportURI" })
             );
         }
     }
@@ -439,13 +443,15 @@ fn a_missing_empty_queue_revision_cannot_authorize_first_play_undo() {
     };
     soap::play_from_queue(&wire.lan, rig.lead, &rig.coordinator).unwrap();
     let marker = rig.sim.soap_log().len();
-    assert!(fsonos_core::actions::capture_queue_replacement_undo(
-        &wire,
-        &rig.households,
-        &rig.coordinator,
-        1,
-    )
-    .is_err());
+    assert!(
+        fsonos_core::actions::capture_queue_replacement_undo(
+            &wire,
+            &rig.households,
+            &rig.coordinator,
+            1,
+        )
+        .is_err()
+    );
     assert!(wire.omitted.load(Ordering::Relaxed));
     assert!(rig.writes_since(marker).is_empty());
 }
@@ -498,7 +504,12 @@ fn undo_restores_an_empty_selected_queue_and_its_mode_without_starting_playback(
             writes.iter().map(|w| w.action.as_str()).collect::<Vec<_>>(),
             ["Stop", "SetPlayMode", "RemoveTrackRangeFromQueue"]
         );
-        assert!(writes[2].args.iter().any(|(k, v)| k == "UpdateID" && v != "0"));
+        assert!(
+            writes[2]
+                .args
+                .iter()
+                .any(|(k, v)| k == "UpdateID" && v != "0")
+        );
     }
 }
 

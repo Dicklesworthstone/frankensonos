@@ -305,7 +305,10 @@ fn a_new_catalog_invalidates_verified_middle_pages_across_passes() {
     let mut part = reopened(&read(10, 10), NOW + 10);
     part.observe_catalog(7);
     for index in 0..6 {
-        assert!(part.verify(index, &page(u32::try_from(index).unwrap(), 10), &endpoints).unwrap());
+        assert!(
+            part.verify(index, &page(u32::try_from(index).unwrap(), 10), &endpoints)
+                .unwrap()
+        );
     }
     let mut stable = reopened(&part, NOW + 20);
     stable.observe_catalog(7);
@@ -317,5 +320,9 @@ fn a_new_catalog_invalidates_verified_middle_pages_across_passes() {
     assert!(changed.verify(0, &page(0, 10), &endpoints).unwrap());
     let mut replacement: Value = serde_json::from_slice(&page(2, 10)).unwrap();
     replacement["items"][0]["name"] = json!("Newly observed recording");
-    assert!(!changed.verify(2, &serde_json::to_vec(&replacement).unwrap(), &endpoints).unwrap());
+    assert!(
+        !changed
+            .verify(2, &serde_json::to_vec(&replacement).unwrap(), &endpoints)
+            .unwrap()
+    );
 }

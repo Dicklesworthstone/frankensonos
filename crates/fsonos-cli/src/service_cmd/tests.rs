@@ -104,7 +104,10 @@ fn discovery_settings_survive_service_install_and_the_scheduled_selftest() {
     for manager in [Manager::Launchd, Manager::Systemd] {
         let (path, wait) = match manager {
             Manager::Launchd => (
-                format!("<key>FSONOS_ROUTES</key>\n\t\t<string>{}</string>", xml(routes)),
+                format!(
+                    "<key>FSONOS_ROUTES</key>\n\t\t<string>{}</string>",
+                    xml(routes)
+                ),
                 "<string>--wait</string>\n\t\t<string>7</string>",
             ),
             Manager::Systemd => (

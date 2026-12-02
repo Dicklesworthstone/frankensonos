@@ -109,7 +109,9 @@ fn state(store: &dyn Store, owner: &SpotifyLibraryOwner) -> State {
         misses: store.album_misses().unwrap(),
         library: store.library().unwrap(),
         revision: store.library_catalog_revision().unwrap(),
-        proof: store.spotify_library_progress(ACCOUNT, Some(owner)).unwrap(),
+        proof: store
+            .spotify_library_progress(ACCOUNT, Some(owner))
+            .unwrap(),
         unavailable: store.spotify_unavailable_tracks().unwrap(),
     }
 }
@@ -124,8 +126,16 @@ fn retired_atomically(store: &mut dyn Store) {
     assert!(misses.contains(&(OTHER.into(), 2_000)));
     assert_eq!(store.library().unwrap(), vec![liked()]);
     assert!(store.spotify_unavailable_tracks().unwrap().is_empty());
-    assert_eq!(store.library_catalog_revision().unwrap(), Some(revision + 1));
-    assert_eq!(store.spotify_library_progress(ACCOUNT, Some(&owner)).unwrap(), None);
+    assert_eq!(
+        store.library_catalog_revision().unwrap(),
+        Some(revision + 1)
+    );
+    assert_eq!(
+        store
+            .spotify_library_progress(ACCOUNT, Some(&owner))
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -145,7 +155,15 @@ fn rejected_absence_is_atomic(store: &mut dyn Store) {
         assert!(
             !store
                 .publish_spotify_library_from_progress(
-                    &owner, proof, &[], None, &[], None, None, None, Some(&evidence),
+                    &owner,
+                    proof,
+                    &[],
+                    None,
+                    &[],
+                    None,
+                    None,
+                    None,
+                    Some(&evidence),
                 )
                 .unwrap()
         );
@@ -165,7 +183,15 @@ fn rejected_absence_is_atomic(store: &mut dyn Store) {
         assert!(
             store
                 .publish_spotify_library_from_progress(
-                    &owner, PROOF, &[], None, &[], None, None, None, Some(&evidence),
+                    &owner,
+                    PROOF,
+                    &[],
+                    None,
+                    &[],
+                    None,
+                    None,
+                    None,
+                    Some(&evidence),
                 )
                 .is_err()
         );
@@ -174,7 +200,15 @@ fn rejected_absence_is_atomic(store: &mut dyn Store) {
     assert!(
         store
             .publish_spotify_library_from_progress(
-                &owner, PROOF, &[], None, &[], None, None, None, Some(&absence(None)),
+                &owner,
+                PROOF,
+                &[],
+                None,
+                &[],
+                None,
+                None,
+                None,
+                Some(&absence(None)),
             )
             .is_err(),
         "album absence requires the catalog receipt captured before observation"
@@ -193,7 +227,15 @@ fn rejected_absence_is_atomic(store: &mut dyn Store) {
     assert!(
         !store
             .publish_spotify_library_from_progress(
-                &owner, PROOF, &[], None, &[], None, None, None, Some(&old_absence),
+                &owner,
+                PROOF,
+                &[],
+                None,
+                &[],
+                None,
+                None,
+                None,
+                Some(&old_absence),
             )
             .unwrap()
     );
@@ -210,7 +252,11 @@ fn both_backends_validate_album_absence_before_mutation_and_fence_the_saved_read
 fn publication(retry_at: Option<i64>) -> SpotifyAlbumPublication {
     SpotifyAlbumPublication {
         album_uri: ALBUM.into(),
-        tracks: if retry_at.is_some() { Vec::new() } else { tracks() },
+        tracks: if retry_at.is_some() {
+            Vec::new()
+        } else {
+            tracks()
+        },
         fetched_at: 20,
         retry_at,
     }
@@ -245,7 +291,10 @@ fn delayed_completion_cannot_restore_absence(store: &mut dyn Store) {
     assert_eq!(store.album_misses().unwrap(), vec![(OTHER.into(), 2_000)]);
     assert_eq!(store.library().unwrap(), vec![liked()]);
     assert!(store.spotify_unavailable_tracks().unwrap().is_empty());
-    assert_eq!(store.library_catalog_revision().unwrap(), Some(revision + 1));
+    assert_eq!(
+        store.library_catalog_revision().unwrap(),
+        Some(revision + 1)
+    );
     let recovered = state(store, &owner);
     assert!(
         !store
@@ -350,7 +399,15 @@ fn sqlite_failed_saved_publication_restores_album_cache_misses_and_private_proof
     assert!(
         store
             .publish_spotify_library_from_progress(
-                &owner, PROOF, &[liked()], None, &[], Some(&[]), None, None, Some(&evidence),
+                &owner,
+                PROOF,
+                &[liked()],
+                None,
+                &[],
+                Some(&[]),
+                None,
+                None,
+                Some(&evidence),
             )
             .is_err()
     );
@@ -387,7 +444,10 @@ fn repeated_absence_supersedes_in_flight_completion(store: &mut dyn Store) {
             .publish_spotify_album(Some(&owner), revision, &publication(Some(1_000)))
             .unwrap()
     );
-    assert_eq!(store.library_catalog_revision().unwrap(), Some(revision + 1));
+    assert_eq!(
+        store.library_catalog_revision().unwrap(),
+        Some(revision + 1)
+    );
     assert!(
         !store
             .publish_spotify_album(Some(&owner), revision, &publication(None))

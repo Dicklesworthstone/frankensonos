@@ -52,7 +52,13 @@ impl Backend {
             }
         };
         self.write(path, req, || {
-            respond(|| Ok(said(self.surface.control_transport(&self.client, req, action)?)))
+            respond(|| {
+                Ok(said(self.surface.control_transport(
+                    &self.client,
+                    req,
+                    action,
+                )?))
+            })
         })
     }
 

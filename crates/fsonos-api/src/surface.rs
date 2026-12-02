@@ -67,9 +67,9 @@ mod resource_changes_tests;
 pub mod room_config;
 pub mod scenes;
 pub mod schedules;
+pub mod setup_play;
 pub mod sonos_playlists;
 pub mod spotify_auth;
-pub mod setup_play;
 pub mod spotify_search;
 mod track_search;
 mod transport;
@@ -100,9 +100,8 @@ pub mod art;
 pub type Survey = Box<dyn Fn(&dyn Transport) -> Result<Vec<HouseholdState>, Failure> + Send + Sync>;
 
 /// A full standalone discovery pass, including unreadable addresses.
-pub type DiscoverySurvey = Box<
-    dyn Fn(&dyn Transport) -> Result<fsonos_core::inventory::Survey, Failure> + Send + Sync,
->;
+pub type DiscoverySurvey =
+    Box<dyn Fn(&dyn Transport) -> Result<fsonos_core::inventory::Survey, Failure> + Send + Sync>;
 
 /// The owner's room aliases, in the data directory (see
 /// `fsonos_core::rooms::Aliases`).
@@ -1956,7 +1955,8 @@ impl Surface {
         // report playback while position/metadata is unavailable, including
         // a partial first event. Preserve the usable controls in that case.
         let group = heard(&target.coordinator.id);
-        let (state, transport_status) = self.playback_transport(target.coordinator, group.as_ref())?;
+        let (state, transport_status) =
+            self.playback_transport(target.coordinator, group.as_ref())?;
         let (track, track_error) = self.playback_track(target.coordinator, group.as_ref());
         let member;
         let room = if target.player.id == target.coordinator.id {
@@ -1975,7 +1975,8 @@ impl Surface {
         // The group's level, when the room plays with others: from its
         // events when it has reported one, else asked.
         let group_volume = if zone.members.len() > 1 {
-            group.as_ref()
+            group
+                .as_ref()
                 .and_then(|group| group.group_volume)
                 .or_else(|| {
                     fsonos_proto::control::get_group_volume(&*self.transport, target.coordinator.ip)
@@ -1986,7 +1987,8 @@ impl Surface {
         };
         // Shuffle and repeat: from the group's events when it has reported
         // its mode, else asked.
-        let mode = group.as_ref()
+        let mode = group
+            .as_ref()
             .and_then(|group| group.play_mode.as_deref())
             .and_then(fsonos_types::PlayMode::from_wire)
             .or_else(|| {

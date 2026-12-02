@@ -1195,7 +1195,8 @@ fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
                 soap::stop(self.lan, host)?;
             }
             let reply = self.lan.soap_post(host, path, action, body)?;
-            if verb == "Play" && !self.started.swap(true, Ordering::AcqRel) && self.lose_play_reply {
+            if verb == "Play" && !self.started.swap(true, Ordering::AcqRel) && self.lose_play_reply
+            {
                 return Err(ProtoError::Network {
                     target: host.to_string(),
                     detail: "lost reply after clip started".into(),
@@ -1229,7 +1230,10 @@ fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
             let report = saved.as_ref().unwrap().report.as_ref().unwrap();
             if fail {
                 assert!(
-                    report.outcome.as_ref().is_err_and(|why| why.contains("ERROR_OCCURRED")),
+                    report
+                        .outcome
+                        .as_ref()
+                        .is_err_and(|why| why.contains("ERROR_OCCURRED")),
                     "{report:?}"
                 );
             } else {
@@ -1245,7 +1249,10 @@ fn checkpoint_observations_survive_short_clips_and_transient_renderer_errors() {
                     .iter()
                     .filter(|entry| {
                         entry.action == "SetAVTransportURI"
-                            && entry.args.iter().any(|(name, value)| name == "CurrentURI" && value == CLIP)
+                            && entry
+                                .args
+                                .iter()
+                                .any(|(name, value)| name == "CurrentURI" && value == CLIP)
                     })
                     .count(),
                 1

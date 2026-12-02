@@ -620,7 +620,9 @@ pub trait Store {
         _before: Option<i64>,
         _limit: usize,
     ) -> Result<Vec<(i64, PlayRecord)>, StoreError> {
-        Err(StoreError::Backend("this store does not support paged listening history".into()))
+        Err(StoreError::Backend(
+            "this store does not support paged listening history".into(),
+        ))
     }
 
     /// How many times `source_uri` is among the last `window` plays in any zone.
@@ -1865,7 +1867,9 @@ impl Store for MemStore {
         limit: usize,
     ) -> Result<Vec<(i64, PlayRecord)>, StoreError> {
         let end = before.map_or(self.history.len(), |id| {
-            usize::try_from(id.saturating_sub(1).max(0)).unwrap_or(usize::MAX).min(self.history.len())
+            usize::try_from(id.saturating_sub(1).max(0))
+                .unwrap_or(usize::MAX)
+                .min(self.history.len())
         });
         Ok(self.history[..end]
             .iter()
@@ -1873,7 +1877,12 @@ impl Store for MemStore {
             .rev()
             .filter(|(_, play)| zone.is_none_or(|room| room == play.zone))
             .take(limit)
-            .map(|(index, play)| (i64::try_from(index + 1).expect("Vec index fits i64"), play.clone()))
+            .map(|(index, play)| {
+                (
+                    i64::try_from(index + 1).expect("Vec index fits i64"),
+                    play.clone(),
+                )
+            })
             .collect())
     }
 

@@ -507,7 +507,9 @@ fn a_track_banned_after_a_partial_add_stays_off_the_restored_queue() {
                 },
                 ..Default::default()
             };
-            run.pool = run.pool.with_preferences(prefs, &crate::steer::Moods::builtin());
+            run.pool = run
+                .pool
+                .with_preferences(prefs, &crate::steer::Moods::builtin());
             run.feed = reread(&run.feed, 19);
             run.feed
                 .start_ready(
@@ -527,7 +529,10 @@ fn a_track_banned_after_a_partial_add_stays_off_the_restored_queue() {
                     assert_eq!(run.rig.queue(), before);
                 }
             }
-            let retained = run.feed.queued().iter()
+            let retained = run
+                .feed
+                .queued()
+                .iter()
                 .find(|work| work.first() == original.first())
                 .unwrap();
             assert_eq!(retained.tracks(), [original.movements[0].uri.as_str()]);

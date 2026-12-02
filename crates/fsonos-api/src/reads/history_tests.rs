@@ -200,7 +200,10 @@ fn matching_names_are_retained_when_later_metadata_changes() {
     );
     assert_eq!(
         found.names["fixture:radio"],
-        (Some("Original match".into()), Some("Original artist".into()))
+        (
+            Some("Original match".into()),
+            Some("Original artist".into())
+        )
     );
     assert!(
         search_play_history(&store, None, "original", None, 1)

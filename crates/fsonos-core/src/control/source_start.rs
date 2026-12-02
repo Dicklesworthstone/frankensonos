@@ -65,7 +65,14 @@ pub(crate) fn play_monitored<T: Transport + ?Sized>(
     uri: &str,
     metadata: &str,
 ) -> Result<bool, CoreError> {
-    start(transport, host, coordinator, uri, metadata, Start::Monitored)
+    start(
+        transport,
+        host,
+        coordinator,
+        uri,
+        metadata,
+        Start::Monitored,
+    )
 }
 
 /// Select the source without Play, and verify both its identity and silence.

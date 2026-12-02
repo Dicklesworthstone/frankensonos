@@ -234,7 +234,10 @@ fn a_hidden_owners_backup_never_rebuilds_the_new_coordinators_queue() {
         f.houses[0].apply_topology(&get_zone_group_state(&f.lan, f.host).unwrap());
         let start = f.sim.soap_log().len();
         let report = f.apply(&f.lan, &scene);
-        assert!(!report.is_complete() && report.done.is_empty(), "{report:?}");
+        assert!(
+            !report.is_complete() && report.done.is_empty(),
+            "{report:?}"
+        );
         assert!(report.failed[0].1.contains("original coordinator differs"));
         assert!(f.writes_since(start).is_empty());
         let primary = f.sim.player("Alpha").unwrap();

@@ -66,9 +66,10 @@ impl Target {
 /// Read the same physical audience that a transport command can review.
 pub fn resolve(global: &GlobalArgs, target: &str) -> anyhow::Result<()> {
     let view: ResolvedRoomsDto = match Daemon::find(global, global.daemon)? {
-        Some(daemon) => {
-            daemon.get(&format!("/rooms/resolve?target={}", crate::remote::pct(target)))?
-        }
+        Some(daemon) => daemon.get(&format!(
+            "/rooms/resolve?target={}",
+            crate::remote::pct(target)
+        ))?,
         None => crate::Direct::survey(global)?.resolve_rooms(target)?,
     };
     crate::emit(global.json, &view, |view| {

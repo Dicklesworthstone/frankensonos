@@ -146,9 +146,9 @@ impl<'a> AudienceTransport<'a> {
         if let Some(failure) = self.refused.borrow().clone() {
             return Err(failure);
         }
-        let result = self
-            .surface
-            .confirm_reviewed_group_at(self.households, self.coordinator, write_host);
+        let result =
+            self.surface
+                .confirm_reviewed_group_at(self.households, self.coordinator, write_host);
         if let Err(failure) = &result {
             *self.refused.borrow_mut() = Some(failure.clone());
         }
@@ -183,12 +183,13 @@ impl Transport for AudienceTransport<'_> {
         let verb = action.trim_matches('"').rsplit('#').next().unwrap_or("");
         let writing = !verb.starts_with("Get") && !matches!(verb, "Browse" | "Search");
         if writing {
-            self.check_at(Some(host)).map_err(|failure| ProtoError::SoapFault {
-                // A definite local refusal, never the Sonos 800 fault that
-                // could trigger address/coordinator recovery.
-                code: 403,
-                reason: format!("Reviewed audience refused {verb}: {}", failure.detail),
-            })?;
+            self.check_at(Some(host))
+                .map_err(|failure| ProtoError::SoapFault {
+                    // A definite local refusal, never the Sonos 800 fault that
+                    // could trigger address/coordinator recovery.
+                    code: 403,
+                    reason: format!("Reviewed audience refused {verb}: {}", failure.detail),
+                })?;
         }
         let reply = self.surface.transport.soap_post(host, path, action, body);
         if writing {

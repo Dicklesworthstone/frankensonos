@@ -45,8 +45,8 @@ pub use house_config::{
 };
 pub use levels::{LevelAfter, LevelScope, capture_level_after, with_level_after, with_level_scope};
 pub use queue::{
-    PendingQueueUndo, PendingSceneQueueUndo, QueueUndo, capture_queue_replacement_undo, capture_queue_undo,
-    capture_scene_queue_undo, finish_queue_replacement, finish_queue_undo,
+    PendingQueueUndo, PendingSceneQueueUndo, QueueUndo, capture_queue_replacement_undo,
+    capture_queue_undo, capture_scene_queue_undo, finish_queue_replacement, finish_queue_undo,
     finish_scene_queue_replacement, finish_scene_queue_restoration, with_queue_undo,
 };
 pub use tones::capture_tone_after;

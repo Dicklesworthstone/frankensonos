@@ -210,11 +210,14 @@ fn check_mcp_http(s: &mut Scenario, mcp: &str) {
         "mcp-now-playing",
         "mcp-http",
         "the overview reports every sim group with a household and transport state",
-        result["isError"] != true && groups.is_some_and(|rows| {
-            rows.len() == zones && rows.iter().all(|row| {
-                row["zone"]["household"].is_string() && row["zone"]["transport_state"].is_string()
-            })
-        }),
+        result["isError"] != true
+            && groups.is_some_and(|rows| {
+                rows.len() == zones
+                    && rows.iter().all(|row| {
+                        row["zone"]["household"].is_string()
+                            && row["zone"]["transport_state"].is_string()
+                    })
+            }),
         raw,
     );
     let (result, raw) = mcp_call(mcp, "list_favorites", &json!({ "zone": "Bedroom" }));

@@ -91,7 +91,9 @@ impl Surface {
                 row.track_error = Some(error);
                 return row;
             };
-            let heard = self.live().and_then(|live| live.current_player(coordinator));
+            let heard = self
+                .live()
+                .and_then(|live| live.current_player(coordinator));
             match self.playback_transport(player, heard.as_ref()) {
                 Ok((state, status)) => {
                     row.zone.transport_state = transport_state_name(state).to_owned();
@@ -116,9 +118,10 @@ impl Surface {
                 group.transport_status.clone(),
             ),
             _ => {
-                let transport = fsonos_proto::control::get_transport_info(&*self.transport, player.ip)
-                .map_err(Failure::from)
-                .inspect_err(|f| self.notice(f))?;
+                let transport =
+                    fsonos_proto::control::get_transport_info(&*self.transport, player.ip)
+                        .map_err(Failure::from)
+                        .inspect_err(|f| self.notice(f))?;
                 (
                     transport.state,
                     (!transport.status.trim().is_empty())
@@ -164,12 +167,18 @@ mod tests {
         );
         let report = surface.now_playing(&Client::Cli).unwrap();
         assert_eq!(report.groups.len(), 4);
-        let missing = report.groups.iter().find(|g| g.zone.coordinator_room == "Den").unwrap();
+        let missing = report
+            .groups
+            .iter()
+            .find(|g| g.zone.coordinator_room == "Den")
+            .unwrap();
         assert_eq!(missing.zone.transport_state, "unknown");
         assert!(missing.transport_error.is_some() && missing.track.is_none());
-        let other = report.groups.iter().find(|g| {
-            g.zone.household == "S2" && g.zone.coordinator_room == "Kitchen"
-        }).unwrap();
+        let other = report
+            .groups
+            .iter()
+            .find(|g| g.zone.household == "S2" && g.zone.coordinator_room == "Kitchen")
+            .unwrap();
         assert_eq!(other.track.as_ref().unwrap().uri, "test:track");
         assert_eq!(other.zone.transport_state, "playing");
         assert_eq!(calls.lock().unwrap().len(), 6);

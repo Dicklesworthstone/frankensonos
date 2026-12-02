@@ -37,7 +37,10 @@ fn offline(store: MemStore) -> (Surface, Arc<AtomicUsize>) {
     let attempted = Arc::clone(&surveys);
     surface.survey = Box::new(move |_| {
         attempted.fetch_add(1, Ordering::SeqCst);
-        Err(Failure::new(ErrorCode::Internal, "the speakers are offline"))
+        Err(Failure::new(
+            ErrorCode::Internal,
+            "the speakers are offline",
+        ))
     });
     (surface, surveys)
 }
@@ -54,7 +57,10 @@ fn unscoped_history_does_not_discover_speakers_to_name_recordings() {
     assert_eq!(recent.len(), 2);
     assert!(recent.iter().all(|play| play.room.is_none()));
     assert_eq!(found.items, [recent[1].clone()]);
-    assert_eq!(found.items[0].title.as_deref(), Some("An earlier recording"));
+    assert_eq!(
+        found.items[0].title.as_deref(),
+        Some("An earlier recording")
+    );
     assert_eq!(surveys.load(Ordering::SeqCst), 0);
 
     // Scoped history still needs the current coordinator; losing that lookup
@@ -70,8 +76,7 @@ fn unscoped_history_does_not_discover_speakers_to_name_recordings() {
 #[test]
 fn unscoped_history_uses_expired_cached_names_without_a_refresh() {
     let (surface, surveys) = offline(recorded());
-    *surface.cache.lock().unwrap() =
-        Some((Instant::now() - Duration::from_hours(1), households()));
+    *surface.cache.lock().unwrap() = Some((Instant::now() - Duration::from_hours(1), households()));
     let page = surface.history_page(&Client::Cli, None, None, 10).unwrap();
     assert_eq!(page.items[0].room.as_deref(), Some("Kitchen"));
     assert_eq!(page.items[1].room.as_deref(), Some("Den"));

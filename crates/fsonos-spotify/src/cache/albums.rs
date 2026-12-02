@@ -449,7 +449,9 @@ fn publish_complete<S: Store + ?Sized>(
     tracks.sort_by_key(|track| (track.disc_number, track.track_number));
     let publication = SpotifyAlbumPublication {
         album_uri: uri.clone(),
-        retry_at: tracks.is_empty().then(|| at.saturating_add(crate::expand::MISS_RETRY_SECS)),
+        retry_at: tracks
+            .is_empty()
+            .then(|| at.saturating_add(crate::expand::MISS_RETRY_SECS)),
         tracks,
         fetched_at: at,
     };
@@ -497,7 +499,9 @@ fn publish_missing<S: Store + ?Sized>(
             false
         }
         Err(error) => {
-            notes.push(format!("{uri}: could not retire the missing album cache: {error}"));
+            notes.push(format!(
+                "{uri}: could not retire the missing album cache: {error}"
+            ));
             false
         }
     }
