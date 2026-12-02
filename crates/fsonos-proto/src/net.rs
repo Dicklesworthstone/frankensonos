@@ -48,11 +48,14 @@ use std::time::{Duration, Instant};
 
 mod inbox;
 pub use inbox::{CallbackEvent, EVENT_BACKLOG, EVENT_BACKLOG_BYTES};
+mod media;
 
 #[cfg(test)]
 mod deadline_tests;
 #[cfg(test)]
 mod description_tests;
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod notify_tests;
 #[cfg(test)]
@@ -1155,7 +1158,7 @@ fn network(target: impl Into<String>, detail: impl std::fmt::Display) -> ProtoEr
     }
 }
 
-/// Files an [`EventSink`] serves read-only at `GET /media/<name>`: the file
+/// Files an [`EventSink`] serves read-only at `GET`/`HEAD /media/<name>`: the file
 /// `name` (one path segment) stands for, or `None` for a 404. The lookup
 /// decides what may be served; the sink only reads what it names.
 pub type MediaFiles = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
@@ -1172,8 +1175,8 @@ pub type MediaFiles = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 /// headers or UTF-8 cannot become a queued initial-state notification.
 ///
 /// Started with [`MediaFiles`] ([`EventSink::start_serving`]), it also
-/// answers `GET /media/<name>`, so the players fetch announcement clips from
-/// the address they already send events to.
+/// answers `GET`/`HEAD /media/<name>`, including single byte ranges, so players
+/// can inspect or resume announcement clips from their existing callback address.
 pub struct EventSink {
     addr: SocketAddr,
     events: inbox::Receiver,
@@ -1187,7 +1190,7 @@ impl EventSink {
         Self::start_serving(bind, None)
     }
 
-    /// [`Self::start`], also serving `media` at `GET /media/<name>` when
+    /// [`Self::start`], also serving `media` at `GET`/`HEAD /media/<name>` when
     /// given. Without it, a GET is refused (405) like any other non-NOTIFY.
     pub fn start_serving(bind: SocketAddr, media: Option<MediaFiles>) -> Result<Self, ProtoError> {
         Self::start_with_limits(bind, media, EVENT_BACKLOG, EVENT_BACKLOG_BYTES)
@@ -1222,8 +1225,8 @@ impl EventSink {
                         let media = media.clone();
                         async move {
                             match &media {
-                                Some(files) if matches!(req.method, Method::Get) => {
-                                    serve_media(files, &req.uri)
+                                Some(files) if matches!(req.method, Method::Get | Method::Head) => {
+                                    media::serve(files, &req)
                                 }
                                 _ => accept_notify(&req, &queue),
                             }
@@ -1316,26 +1319,6 @@ impl Drop for EventSink {
         if let Some(server) = self.server.take() {
             let _ = server.join();
         }
-    }
-}
-
-/// Answer `GET /media/<name>` with the file `files` names for it.
-fn serve_media(files: &MediaFiles, uri: &str) -> Response {
-    let path = uri.split(['?', '#']).next().unwrap_or_default();
-    let file = path
-        .strip_prefix("/media/")
-        .filter(|name| !name.is_empty() && !name.contains('/'))
-        .and_then(|name| files(name));
-    let Some(file) = file else {
-        return Response::new(404, "Not Found", Vec::new());
-    };
-    let kind = match file.extension().and_then(|e| e.to_str()) {
-        Some(e) if e.eq_ignore_ascii_case("wav") => "audio/wav",
-        _ => "application/octet-stream",
-    };
-    match std::fs::read(&file) {
-        Ok(body) => Response::new(200, "OK", body).with_header("Content-Type", kind),
-        Err(_) => Response::new(404, "Not Found", Vec::new()),
     }
 }
 
