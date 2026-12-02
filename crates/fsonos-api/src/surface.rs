@@ -54,6 +54,8 @@ pub mod dj_sync;
 pub mod eq;
 pub mod favorite_management;
 mod heard;
+#[cfg(test)]
+mod history_tests;
 pub mod house_policy;
 pub mod line_in;
 pub mod now_playing;
@@ -1535,8 +1537,8 @@ impl Surface {
         }
         let (mut rows, names) = if let Some(query) = query {
             let found = self
-                .with_store(|s| {
-                    crate::reads::search_play_history(&*s, key.as_deref(), query, before, limit + 1)
+                .with_read_store(|s| {
+                    crate::reads::search_play_history(s, key.as_deref(), query, before, limit + 1)
                 })?
                 .unwrap_or_default();
             (found.rows, Some(found.names))
@@ -1566,20 +1568,28 @@ impl Surface {
         zone: Option<&str>,
     ) -> Result<(Vec<HouseholdState>, Option<String>), Failure> {
         self.guard(client).authorize("recent_plays", true)?;
-        let households = match zone {
-            Some(_) => self.households()?,
-            // Only to name the rooms: a history read never needs the speakers.
-            None => self.households().unwrap_or_default(),
+        let Some(zone) = zone else {
+            // Room labels are optional. Neither start a survey nor wait behind
+            // one just to name an unscoped history row; even an expired snapshot
+            // is useful here, because it cannot authorize a speaker action.
+            let households = self.live().map_or_else(
+                || {
+                    self.cache
+                        .try_lock()
+                        .ok()
+                        .and_then(|cache| cache.as_ref().map(|(_, houses)| houses.clone()))
+                        .unwrap_or_default()
+                },
+                |live| live.households(),
+            );
+            return Ok((households, None));
         };
+        let households = self.households()?;
         let aliases = self.aliases();
-        let key = zone
-            .map(|z| {
-                resolve(room_view(&households, aliases.as_ref(), client), z)
-                    .map(|t| t.coordinator.id.0.clone())
-            })
-            .transpose()
+        let key = resolve(room_view(&households, aliases.as_ref(), client), zone)
+            .map(|t| t.coordinator.id.0.clone())
             .map_err(|f| self.explain(f))?;
-        Ok((households, key))
+        Ok((households, Some(key)))
     }
 
     fn describe_plays(
@@ -1588,7 +1598,7 @@ impl Surface {
         plays: Vec<fsonos_core::store::PlayRecord>,
     ) -> Result<Vec<PlayDto>, Failure> {
         let names = self
-            .with_store(|s| crate::reads::play_names(&*s, &plays))?
+            .with_read_store(|s| crate::reads::play_names(s, &plays))?
             .unwrap_or_default();
         Ok(Self::describe_named_plays(households, plays, &names))
     }

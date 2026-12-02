@@ -8,6 +8,10 @@
 //! run under [`Surface::with_store`]'s lock: every one goes through
 //! [`Surface::with_dj_store`]. That waits out an undo's restore, which the
 //! store no longer kept the DJ out of.
+//!
+//! Archive reads also use this wrapper: filtering a long listening history
+//! must release the store between batches, so actions and schedules can write
+//! while the search examines records already in memory.
 
 use fsonos_core::store::{
     Action, ActionFilter, AlbumTrack, ArtistGenresBatch, AuthEntry, CachedAlbum, CachedPlayer,
@@ -54,6 +58,20 @@ impl SharedStore<'_> {
 }
 
 impl Surface {
+    /// Read from the store with a lock for each operation, not for the
+    /// computation between operations. The callback cannot mutate the store.
+    pub(super) fn with_read_store<R>(
+        &self,
+        f: impl FnOnce(&dyn Store) -> Result<R, StoreError>,
+    ) -> Result<Option<R>, Failure> {
+        let Some(log) = &self.log else {
+            return Ok(None);
+        };
+        f(&SharedStore(&log.store))
+            .map(Some)
+            .map_err(|e| Failure::new(ErrorCode::Internal, e.to_string()))
+    }
+
     /// Run `f`, a DJ engine call, on the store, if the surface keeps one:
     /// [`Self::with_store`] with the store locked per call (see the module
     /// docs).
