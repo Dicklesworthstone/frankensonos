@@ -190,6 +190,9 @@ enum Command {
     /// Add 1-10 Spotify tracks or episodes directly to a saved Sonos playlist.
     /// Preserves their order and repeats without changing the playing queue.
     PlaylistAddTracks(playlist_cmd::PlaylistAddTracksArgs),
+    /// Create a new saved Sonos playlist from 1-10 selected Spotify tracks or
+    /// episodes, preserving order and repeats without changing playback.
+    PlaylistCreate(playlist_cmd::PlaylistCreateArgs),
     /// What played lately, newest first: when, the room whose group played
     /// it, and what.
     History {
@@ -670,6 +673,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::PlaylistMoveTracks(args) => playlist_cmd::move_tracks(global, &args),
         Command::PlaylistAppendTracks(args) => playlist_cmd::append_tracks(global, &args),
         Command::PlaylistAddTracks(args) => playlist_cmd::add_tracks(global, &args),
+        Command::PlaylistCreate(args) => playlist_cmd::create(global, &args),
         Command::PlaylistContents(args) => playlist_cmd::contents(global, &args),
         Command::PlaylistSearch(args) => playlist_cmd::search_playlist(global, &args),
         Command::PlaylistTrack(args) => playlist_cmd::track(global, &args),
@@ -1223,6 +1227,7 @@ fn plan_for<'a>(
         | Command::PlaylistMoveTracks(_)
         | Command::PlaylistAppendTracks(_)
         | Command::PlaylistAddTracks(_)
+        | Command::PlaylistCreate(_)
         | Command::PlaylistContents(_)
         | Command::PlaylistSearch(_)
         | Command::PlaylistTrack(_)

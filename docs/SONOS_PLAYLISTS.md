@@ -323,6 +323,70 @@ queue before sending one revision-bound request. Refreshing, changing households
 catalog failure or suspending the app clears the selection. See
 [Native Apple remotes](APPLE_REMOTE.md) for the review and recovery behavior.
 
+## Create a playlist from selected tracks
+
+Build a new native playlist from 1–10 Spotify track or episode occurrences
+without replacing the current queue or interrupting playback. The selected
+order and duplicate occurrences are retained. This uses the destination
+household's existing Sonos Spotify linkage; it does not write to the Spotify
+account or require a Spotify Web API lookup.
+
+~~~sh
+fsonos playlist-create 'Kitchen@S2' 'Evening mix' \
+  'spotify:track:<22-character-id>' \
+  'spotify:episode:<22-character-id>' \
+  'spotify:track:<22-character-id>'
+~~~
+
+Spotify share links are accepted too. Use an individual track or episode for
+each occurrence; albums, artists, shows and playlists are not expanded by this
+command. Titles are trimmed, nonblank, free of control characters and at most
+1023 UTF-8 bytes. An equal title always creates a distinct native object.
+
+HTTP uses POST /sonos/playlists/create with a strict request body:
+
+~~~json
+{
+  "zone": "Kitchen@S2",
+  "title": "Evening mix",
+  "tracks": [
+    {"source_uri": "spotify:track:<22-character-id>", "title": "First selection"},
+    {"source_uri": "spotify:episode:<22-character-id>"}
+  ]
+}
+~~~
+
+MCP exposes create_sonos_playlist with the same zone, title and tracks fields.
+The operation uses the existing save_sonos_playlist permission in house-config;
+it does not require playback permission. Supplied native metadata, raw player
+hosts, overwrite flags and existing-playlist identifiers are not accepted.
+The reply includes done, resolved zone, playlist (exact id and title), revision,
+total, ordered source_uris and titles, and logged.
+
+From either web remote's cached-library basket, open the Sonos playlist panel.
+Under **Save selection as a Sonos playlist**, enter **Title for new playlist**,
+choose **Review new playlist**, and confirm with **Create Sonos playlist**.
+This works even when the household has no saved playlists. The existing
+destination selector still appends to an already saved playlist when wanted.
+
+The complete input is validated and rendered before the first write.
+CreateSavedQueue seeds a new native object with the first occurrence. The
+controller requires a newly assigned exact SQ: id, verifies its title, first
+track and revision by browsing that object, then appends the remaining
+occurrences against freshly confirmed revisions. The live queue, source,
+position, play mode, levels and DJ ownership are not used as working storage.
+
+Sonos does not provide an atomic multi-track create. A later failure can leave
+a partially populated playlist. After creation, an error reports the assigned
+id and number of confirmed occurrences as OUTCOME_UNCERTAIN; a lost creation
+reply may leave the id unknown. No creation, addition or cleanup deletion is
+automatically replayed. The browser retains the selected order, blocks a second
+submission and offers **Read original household catalog** for inspection.
+An equal title is never proof that a catalog entry belongs to this request.
+
+A confirmed creation remains successful when local logging fails, with
+logged: false. Native playlist changes do not replace playback undo state.
+
 ## Save the current queue
 
 `fsonos playlist-save <room> <title>` saves the current group's nonempty queue

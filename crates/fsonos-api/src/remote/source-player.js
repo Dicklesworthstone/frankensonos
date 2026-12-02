@@ -14,6 +14,7 @@ const SourcePlayerRemote = (() => {
     sourcePlaylistRemoveTracks: ['POST', '/sonos/playlists/remove-tracks'],
     sourcePlaylistAppendTracks: ['POST', '/sonos/playlists/append-tracks'],
     sourcePlaylistAddTracks: ['POST', '/sonos/playlists/add-tracks'],
+    sourcePlaylistCreate: ['POST', '/sonos/playlists/create'],
     sourcePlaylistMoveTracks: ['POST', '/sonos/playlists/move-tracks'] };
   const modes = Object.freeze({ play: 'Play now', next: 'Queue next', end: 'Queue at end' });
   const MAX_BYTES = 2048, MAX_TITLE = 256, MAX_PLAYLIST_TRACKS = 10;
@@ -1020,6 +1021,20 @@ const SourcePlayerRemote = (() => {
       : ' The additions were confirmed, but the action log could not be written. Do not repeat this operation.') });
   }
 
+  function createdPlaylist(value, reviewed) {
+    const tracks = reviewed.cached.tracks, item = playlists([value?.playlist])[0];
+    if (!value || value.zone !== reviewed.group.coordinator || item.title !== reviewed.title
+        || reviewed.beforeIds.includes(item.id) || !text(value.done) || typeof value.logged !== 'boolean'
+        || value.total !== tracks.length || !text(value.revision) || value.revision.length > 4096
+        || /[\p{Cc}]/u.test(value.revision)
+        || JSON.stringify(value.source_uris) !== JSON.stringify(tracks.map(track => track.source_uri))
+        || JSON.stringify(value.titles) !== JSON.stringify(tracks.map(track => track.title || track.source_uri))) {
+      throw new Error('The new saved playlist was not confirmed by a complete response.');
+    }
+    return Object.freeze({ ...value, playlist: item, changed: true, detail: value.done + (value.logged ? ''
+      : ' The new playlist was confirmed, but the action log could not be written. Do not repeat this creation.') });
+  }
+
   function managedPlaylist(value, reviewed) {
     const item = playlists([value?.playlist])[0];
     const trackEdit = editsTracks(reviewed.operation);
@@ -1042,7 +1057,7 @@ const SourcePlayerRemote = (() => {
   // One catalog-write workflow for both remotes. Its receipt survives source,
   // room and dialog changes; only an explicit original-household read resolves
   // an uncertain dispatch. Playback refreshes never acknowledge catalog edits.
-  function playlistManager({ call, selection, available, live, catalog = () => [], changed = () => {}, completed = () => {},
+  function playlistManager({ call, selection, available, live, destination = () => selection()?.group, catalog = () => [], changed = () => {}, completed = () => {},
     commit = (_, work) => work({ check() {}, send: (route, body) => call(route, { body }) }),
     readCatalog = (target, decode) => call('sourcePlaylists', { query: { zone: target } }).then(decode) }) {
     let epoch = 0;
@@ -1052,17 +1067,24 @@ const SourcePlayerRemote = (() => {
     const publish = () => { try { changed(state); } catch (_) { /* Presentation only. */ } };
     const busy = () => state.reading || state.writing;
     const same = reviewed => {
+      if (reviewed.operation === 'create') {
+        const group = destination();
+        return group && group.target === reviewed.group.target && group.signature === reviewed.group.signature;
+      }
       const current = selection();
       return current && current.group.target === reviewed.group.target && current.group.signature === reviewed.group.signature
         && current.item.id === reviewed.item.id && current.item.title === reviewed.item.title;
     };
     const invalidate = () => { ++epoch; state.pending = null; state.reading = false; state.basis = null; };
-    async function inspect(reviewed, valid, revision) {
+    async function inspectGroup(reviewed, valid) {
       valid();
       const fresh = groups(await call('zones')); valid();
       if (!fresh.some(group => group.target === reviewed.group.target && group.signature === reviewed.group.signature)) {
         throw new Error('The playlist’s original group changed. Read its current catalog and review again.');
       }
+    }
+    async function inspect(reviewed, valid, revision) {
+      await inspectGroup(reviewed, valid);
       const query = { zone: reviewed.group.target, playlist: reviewed.item.id, offset: 0, limit: 1,
         ...(revision ? { expected_revision: revision } : {}) };
       const value = await call('sourcePlaylistContents', { query }); valid();
@@ -1146,26 +1168,36 @@ const SourcePlayerRemote = (() => {
       return Object.freeze(items);
     }
     async function review(operation) {
-      if (!live() || !available() || busy() || state.recovery || !['rename', 'remove', 'remove_tracks', 'move_tracks', 'append_tracks', 'add_tracks'].includes(operation)
-          || (state.cached && operation !== 'add_tracks')) return null;
-      const selected = selection();
+      if (!live() || !available() || busy() || state.recovery || !['rename', 'remove', 'remove_tracks', 'move_tracks', 'append_tracks', 'add_tracks', 'create'].includes(operation)
+          || (state.cached && !['add_tracks', 'create'].includes(operation))) return null;
+      const group = operation === 'create' ? destination() : null;
+      const selected = operation === 'create' ? group && { group } : selection();
       if (!selected) return null;
-      const cached = operation === 'add_tracks' ? state.cached : null;
-      if (operation === 'add_tracks' && (!cached || cached.group.target !== selected.group.target
+      const cached = ['add_tracks', 'create'].includes(operation) ? state.cached : null;
+      if (['add_tracks', 'create'].includes(operation) && (!cached || cached.group.target !== selected.group.target
           || cached.group.signature !== selected.group.signature)) return null;
       const basis = state.basis;
       invalidate(); const version = epoch;
       let title, edit, append;
       try {
-        title = operation === 'rename' ? nativePlaylistTitle(state.title) : selected.item.title;
+        title = ['rename', 'create'].includes(operation) ? nativePlaylistTitle(state.title) : selected.item.title;
         if (editsTracks(operation)) edit = playlistTrackEdit(operation, state);
         if (operation === 'append_tracks') append = playlistAppendSelection(state.sourcePlaylist, state.sourcePositions, catalog());
       }
       catch (error) { state.message = problem(error); publish(); return null; }
       const reviewed = { ...selected, operation, title, ...(append ? { append } : {}), ...(cached ? { cached } : {}) };
       const valid = () => { if (!live() || version !== epoch || !same(reviewed)) throw new Error('This playlist review is no longer current. Review it again.'); };
-      state.reading = true; state.message = 'Reading the selected playlist in its original household…'; publish();
+      state.reading = true; state.message = operation === 'create' ? 'Checking the selected tracks and destination household…'
+        : 'Reading the selected playlist in its original household…'; publish();
       try {
+        if (operation === 'create') {
+          await inspectGroup(reviewed, valid);
+          await inspectCached(reviewed, valid);
+          const before = playlists(await call('sourcePlaylists', { query: { zone: reviewed.group.target } })); valid();
+          state.pending = Object.freeze({ ...reviewed, beforeIds: Object.freeze(before.map(item => item.id)),
+            body: Object.freeze({ zone: reviewed.group.target, title, tracks: cached.tracks }) });
+          state.message = ''; return state.pending;
+        }
         const page = await inspect(reviewed, valid, edit ? basis?.revision : undefined); valid();
         const observed = { ...reviewed, revision: page.revision, total: page.total };
         let tracks;
@@ -1198,6 +1230,14 @@ const SourcePlayerRemote = (() => {
       try {
         await commit(reviewed, async ({ check, send }) => {
           const valid = () => { check(); if (!live() || version !== epoch || !same(reviewed)) throw new Error('This playlist review closed or changed before sending.'); };
+          if (reviewed.operation === 'create') {
+            await inspectGroup(reviewed, valid);
+            await inspectCached(reviewed, valid); valid();
+            if (sent) throw new Error('The playlist creation was already dispatched.');
+            sent = true;
+            receipt = createdPlaylist(await send('sourcePlaylistCreate', reviewed.body), reviewed);
+            return receipt;
+          }
           const page = await inspect(reviewed, valid, reviewed.revision); valid();
           if (page.total !== reviewed.total) throw new Error('The saved playlist changed. Review it again.');
           if (editsTracks(reviewed.operation) && editSignature(await inspectTracks(reviewed, valid)) !== editSignature(reviewed)) {
@@ -1229,13 +1269,18 @@ const SourcePlayerRemote = (() => {
         return true;
       } catch (error) {
         state.result = Object.freeze({ status: sent ? 'uncertain' : 'not_sent', group: reviewed.group, item: reviewed.item,
-          operation: reviewed.operation, ...(reviewed.append || reviewed.cached ? { previous_total: reviewed.total } : {}), detail: problem(error) + (sent
-            ? reviewed.append || reviewed.cached ? ' Some tracks may already have been added. Read the original playlist before another addition; nothing was retried.'
+          operation: reviewed.operation, ...(reviewed.operation === 'create' ? { beforeIds: reviewed.beforeIds, tracks: reviewed.cached.tracks }
+            : reviewed.append || reviewed.cached ? { previous_total: reviewed.total } : {}), detail: problem(error) + (sent
+            ? reviewed.operation === 'create' ? ' A new or partial playlist may already exist. Read the original household catalog and inspect the exact SQ:id reported; never infer ownership from a title or repeat this creation.'
+              : reviewed.append || reviewed.cached ? ' Some tracks may already have been added. Read the original playlist before another addition; nothing was retried.'
               : ' The household catalog may have changed. Read the original household catalog before another edit; nothing was retried.'
             : ' No catalog edit was sent.') });
         if (sent) state.recovery = state.result;
         state.message = ''; return false;
-      } finally { if (sent && reviewed.cached) state.cached = null; state.writing = false; publish(); }
+      } finally {
+        if (sent && reviewed.cached && !(reviewed.operation === 'create' && state.recovery)) state.cached = null;
+        state.writing = false; publish();
+      }
     }
     async function recover() {
       const result = state.recovery;
@@ -1244,6 +1289,16 @@ const SourcePlayerRemote = (() => {
       state.message = 'Reading saved playlists for ' + result.group.target + '…'; publish();
       const valid = () => { if (!live() || version !== epoch || state.recovery !== result) throw new Error('Read the original household catalog again.'); };
       try {
+        if (result.operation === 'create') {
+          const catalog = await readCatalog(result.group.target, value => { valid(); return playlists(value); }); valid();
+          if (catalog === null) throw new Error('The original household catalog was not refreshed.');
+          const added = catalog.filter(item => !result.beforeIds.includes(item.id));
+          state.recovery = null; state.cached = null;
+          state.result = Object.freeze({ ...result, status: 'observed', detail: result.detail
+            + ' New catalog identities observed since review: ' + (added.length ? added.map(item => `${item.title} (${item.id})`).join('; ') : 'none')
+            + '. These observations do not prove which request created them or that all selected tracks were saved. Inspect the exact reported identity before a separate edit.' });
+          state.message = ''; return catalog;
+        }
         let observed = null, addition = '';
         if (['append_tracks', 'add_tracks'].includes(result.operation)) {
           // Inspect the original destination's tail before acknowledging its
@@ -1283,12 +1338,12 @@ const SourcePlayerRemote = (() => {
         if (!live() || busy() || state.recovery || state.pending || state.cached) return false;
         try { state.cached = cachedPlaylistSelection(value); }
         catch (error) { state.message = problem(error); publish(); return false; }
-        invalidate(); state.result = null; state.message = 'Choose the destination saved Sonos playlist, then review the selected additions.'; publish(); return true;
+        invalidate(); state.result = null; state.message = 'Name a new Sonos playlist, or choose an existing saved playlist, then review the selection.'; publish(); return true;
       },
-      clearCached() { if (busy()) return false; invalidate(); state.cached = null; publish(); return true; },
+      clearCached() { if (busy() || state.recovery) return false; invalidate(); state.cached = null; publish(); return true; },
       catalogChanged(change = null) {
         if (change?.playlists === false) return;
-        const group = state.recovery?.group || state.pending?.group || selection()?.group;
+        const group = state.recovery?.group || state.pending?.group || selection()?.group || destination();
         if (!group) return;
         if (change?.household && group?.household !== change.household) return;
         invalidate(); state.message = 'The saved catalog changed. Read its current contents before another review.'; publish();
@@ -1297,6 +1352,11 @@ const SourcePlayerRemote = (() => {
         const selected = selection();
         return !!(live() && available() && !busy() && !state.recovery && selected && (!state.cached
           || state.cached.group.target === selected.group.target && state.cached.group.signature === selected.group.signature));
+      },
+      canCreate: () => {
+        const group = destination();
+        return !!(live() && available() && !busy() && !state.recovery && state.cached && group
+          && state.cached.group.target === group.target && state.cached.group.signature === group.signature);
       },
       editTitle(value) {
         if (!live() || !available() || busy() || typeof value !== 'string' || value.length > 8192) return false;
@@ -1364,15 +1424,23 @@ const SourcePlayerRemote = (() => {
     const cachedFields = el('section', null, 'source-playlist-track-edit');
     const cachedList = el('ol', null, 'source-playlist-edit-preview'), cachedHelp = el('p');
     cachedList.setAttribute('aria-label', 'Cached tracks to add in order');
+    const newTitle = el('input'), newTitleLabel = el('label', 'Title for new playlist ');
+    newTitle.type = 'text'; newTitle.maxLength = 1023; newTitle.autocomplete = 'off';
+    newTitle.setAttribute('aria-label', 'Title for selected-track playlist'); newTitleLabel.append(newTitle);
+    const createCached = el('button', 'Review new playlist'); createCached.type = 'button';
+    newTitle.addEventListener('input', () => manager.editTitle(newTitle.value));
+    createCached.addEventListener('click', () => { void manager.review('create'); });
     const addCached = el('button', 'Review selected additions'), clearCached = el('button', 'Cancel selected additions');
     addCached.type = clearCached.type = 'button';
     addCached.addEventListener('click', () => { void manager.review('add_tracks'); });
     clearCached.addEventListener('click', () => manager.clearCached());
-    cachedFields.append(el('h3', 'Add selection to saved Sonos playlist'), cachedHelp, cachedList, addCached, clearCached);
-    const message = el('p'), consent = el('div', null, 'source-review'), result = el('p'), recovery = el('button', 'Read original household catalog');
+    cachedFields.append(el('h3', 'Save selection as a Sonos playlist'), cachedHelp, cachedList,
+      newTitleLabel, createCached, addCached, clearCached);
+    const message = el('p'), consent = el('div', null, 'source-review'), result = el('p'), resultTracks = el('ol', null, 'source-playlist-edit-preview'), recovery = el('button', 'Read original household catalog');
+    resultTracks.setAttribute('aria-label', 'Requested playlist tracks in order');
     for (const item of [message, result]) { item.setAttribute('role', 'status'); item.setAttribute('aria-live', 'polite'); }
     for (const button of [rename, remove, removeTracks, moveTracks, recovery]) button.type = 'button';
-    node.append(fields, cachedFields, message, consent, result, recovery);
+    node.append(fields, cachedFields, message, consent, result, resultTracks, recovery);
     title.addEventListener('input', () => manager.editTitle(title.value));
     rename.addEventListener('click', () => { void manager.review('rename'); });
     remove.addEventListener('click', () => { void manager.review('remove'); });
@@ -1382,14 +1450,16 @@ const SourcePlayerRemote = (() => {
     positions.addEventListener('input', () => manager.editAppend('sourcePositions', positions.value));
     add.addEventListener('click', () => { void manager.review('append_tracks'); });
     recovery.addEventListener('click', () => { void manager.recover(); });
-    let shown = null, confirm = null, shownSources = null, shownCached = null;
+    let shown = null, confirm = null, shownSources = null, shownCached = null, shownResult = null;
     return { node, render(selected) {
       const s = manager.state;
       node.hidden = !selected && !s.cached && !s.result && !s.message && !s.pending;
       fields.hidden = !selected || !!s.cached;
       cachedFields.hidden = !s.cached;
-      cachedHelp.textContent = s.cached ? `Choose a saved playlist in ${s.cached.group.target}. Add these ${s.cached.tracks.length} tracks in the order shown. Current playback, loaded queues and the DJ continue unchanged.` : '';
-      addCached.disabled = !manager.canReview(); clearCached.disabled = manager.busy();
+      cachedHelp.textContent = s.cached ? `Save these ${s.cached.tracks.length} tracks in the order shown in ${s.cached.group.target}. Name a new playlist below, or choose an existing saved playlist for additions. Current playback, loaded queues and the DJ continue unchanged.` : '';
+      if (newTitle.value !== s.title) newTitle.value = s.title;
+      newTitle.disabled = !manager.canCreate(); createCached.disabled = !manager.canCreate() || !s.title.trim();
+      addCached.disabled = !manager.canReview(); clearCached.disabled = manager.busy() || !!s.recovery;
       if (shownCached !== s.cached) {
         shownCached = s.cached; cachedList.replaceChildren();
         for (const track of s.cached?.tracks || []) cachedList.append(el('li', `${track.title || 'Untitled track'} · ${track.source_uri}`));
@@ -1411,6 +1481,11 @@ const SourcePlayerRemote = (() => {
       if (positions.value !== s.sourcePositions) positions.value = s.sourcePositions;
       source.disabled = positions.disabled = add.disabled = !manager.canReview();
       message.textContent = s.message; result.textContent = s.result ? `${s.result.group.target}: ${s.result.detail}` : '';
+      if (shownResult !== s.result) {
+        shownResult = s.result; resultTracks.replaceChildren();
+        for (const track of s.result?.tracks || []) resultTracks.append(el('li', `${track.title || 'Untitled track'} · ${track.source_uri}`));
+      }
+      resultTracks.hidden = !s.result?.tracks?.length || !!s.cached;
       recovery.hidden = !s.recovery; recovery.disabled = manager.busy();
       recovery.textContent = ['append_tracks', 'add_tracks'].includes(s.recovery?.operation) ? 'Read original playlist contents' : 'Read original household catalog';
       consent.hidden = !s.pending;
@@ -1418,7 +1493,14 @@ const SourcePlayerRemote = (() => {
         shown = s.pending; consent.replaceChildren(); confirm = null;
         if (shown) {
           const pending = shown;
-          if (pending.cached) {
+          if (pending.operation === 'create') {
+            const list = el('ol', null, 'source-playlist-edit-preview');
+            list.setAttribute('aria-label', 'Reviewed new playlist tracks in order');
+            consent.append(el('p', `Create “${pending.title}” with ${pending.cached.tracks.length} selected track(s) in ${pending.group.label}?`));
+            for (const track of pending.cached.tracks) list.append(el('li', `${track.title || 'Untitled track'} · ${track.source_uri}`));
+            consent.append(list, el('p', 'This saves a new playlist in the displayed order, including repeated tracks. Equal titles create separate playlists. Current playback, loaded queues and the DJ continue unchanged.'));
+            confirm = el('button', 'Create Sonos playlist');
+          } else if (pending.cached) {
             const list = el('ol', null, 'source-playlist-edit-preview');
             list.setAttribute('aria-label', 'Reviewed additions in order');
             consent.append(el('p', `Add ${pending.cached.tracks.length} cached track(s) to “${pending.item.title}” (${pending.item.id}) in ${pending.group.label}?`));
@@ -1492,6 +1574,7 @@ const SourcePlayerRemote = (() => {
     const lineInTarget = () => state.targetMode === 'set' ? state.targetQuery.trim() : state.target;
     const manager = playlistManager({ call,
       catalog: () => state.playlists,
+      destination: () => !collective() && state.sourceType === 'playlist' ? selected() : null,
       selection: () => {
         const group = selected(), item = state.playlists.find(item => item.id === state.playlist);
         return !collective() && state.sourceType === 'playlist' && state.playlistStatus === 'ready'
@@ -2417,7 +2500,7 @@ const SourcePlayerRemote = (() => {
   }
 
   return { source, prepare, playlists, preparePlaylist, verifyPlaylist, contentsRequest, playlistContents, playlistSearch, contentsSummary, renderContents,
-    nativePlaylistTitle, playlistTrackEdit, playlistAppendSelection, appendedPlaylist, cachedPlaylistSelection, addedCachedPlaylist, managedPlaylist, playlistManager, playlistManagerPanel,
+    nativePlaylistTitle, playlistTrackEdit, playlistAppendSelection, appendedPlaylist, cachedPlaylistSelection, addedCachedPlaylist, createdPlaylist, managedPlaylist, playlistManager, playlistManagerPanel,
     lineInSources, lineInLabel, lineInHelp, prepareLineIn, verifyLineIn,
     preparePlaylistTrack, trackQuery, verifyPlaylistTrack, trackOutcome,
     preparePlaylistTracks, tracksQuery, verifyPlaylistTracks, readPlaylistTracks, tracksOutcome, renderSelectedTracks, playlistTrackSelectionPanel, MAX_PLAYLIST_TRACKS,

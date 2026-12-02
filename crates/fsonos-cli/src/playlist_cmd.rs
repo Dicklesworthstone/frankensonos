@@ -15,6 +15,9 @@ pub use search::{PlaylistSearchArgs, search_playlist};
 mod add;
 pub use add::{PlaylistAddTracksArgs, add_tracks};
 
+mod create;
+pub use create::{PlaylistCreateArgs, create};
+
 use clap::Args;
 use fsonos_api::Failure;
 use fsonos_api::surface::sonos_playlists::{

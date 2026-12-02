@@ -2,8 +2,8 @@
 //! The playing queue is a separate copy.
 
 use super::{
-    Args, Fault, INVALID_ARGS, Out, QueueItem, SONOS_FAILURE, STALE_UPDATE_ID, State,
-    TRANSITION_NOT_AVAILABLE,
+    Args, Fault, INVALID_ARGS, Out, QueueItem, SONOS_FAILURE, STALE_UPDATE_ID, SavedPlaylist,
+    State, TRANSITION_NOT_AVAILABLE,
 };
 use fsonos_proto::didl::{DidlKind, parse_didl};
 use fsonos_proto::queue::{MAX_SAVED_TRACK_METADATA_BYTES, MAX_SAVED_TRACK_URI_BYTES};
@@ -13,28 +13,16 @@ const TRACK_CLASS: &str = "object.item.audioItem.musicTrack";
 
 #[cfg(test)]
 mod append_tests;
+#[cfg(test)]
+mod create_tests;
 
 impl State {
-    /// The append-only native operation used by the controller. Its saved
-    /// catalog is independent of every player's retained queue and source.
-    pub(super) fn append_saved_track(
-        &mut self,
+    fn native_saved_track(
+        &self,
         player: usize,
-        args: &Args<'_>,
-    ) -> Result<Out, Fault> {
-        self.require_coordinator(player)?;
-        if args.num::<u32>("InstanceID")? != 0 || args.num::<u32>("AddAtIndex")? != u32::MAX {
-            return Err(INVALID_ARGS);
-        }
-        let id = args
-            .get("ObjectID")?
-            .strip_prefix("SQ:")
-            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|id| id.parse::<u32>().ok())
-            .ok_or(INVALID_ARGS)?;
-        let revision = args.num::<u32>("UpdateID")?;
-        let uri = args.get("EnqueuedURI")?;
-        let metadata = args.get("EnqueuedURIMetaData")?;
+        uri: &str,
+        metadata: &str,
+    ) -> Result<QueueItem, Fault> {
         if uri.is_empty()
             || uri.len() > MAX_SAVED_TRACK_URI_BYTES
             || uri.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -71,7 +59,7 @@ impl State {
                 return Err(fault);
             }
         }
-        let track = QueueItem {
+        Ok(QueueItem {
             uri: self.queued_uri(player, uri),
             metadata: metadata.to_owned(),
             title: item.title.clone(),
@@ -82,7 +70,78 @@ impl State {
                 .as_ref()
                 .and_then(|resource| resource.duration_secs())
                 .map_or(180_000, |seconds| u64::from(seconds) * 1000),
-        };
+        })
+    }
+
+    /// CreateSavedQueue has its own source; it does not copy or modify the
+    /// player's live queue. The controller supplies one retained track.
+    pub(super) fn create_saved_queue(
+        &mut self,
+        player: usize,
+        args: &Args<'_>,
+    ) -> Result<Out, Fault> {
+        self.require_coordinator(player)?;
+        let title = args.get("Title")?;
+        if args.num::<u32>("InstanceID")? != 0
+            || title.trim().is_empty()
+            || title.len() > 1023
+            || title.chars().any(char::is_control)
+        {
+            return Err(INVALID_ARGS);
+        }
+        let uri = args.get("EnqueuedURI")?;
+        let metadata = args.get("EnqueuedURIMetaData")?;
+        if uri.is_empty() || metadata.trim().is_empty() {
+            return Err(Fault(811));
+        }
+        let track = self.native_saved_track(player, uri, metadata)?;
+        let house = &mut self.households[self.players[player].household];
+        let id = house
+            .saved_playlists
+            .iter()
+            .map(|saved| saved.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(SONOS_FAILURE)?;
+        house.saved_playlists.push(SavedPlaylist {
+            id,
+            title: title.into(),
+            tag: "container",
+            tracks: vec![track],
+        });
+        house.saved_playlists_update_id = house.saved_playlists_update_id.wrapping_add(1);
+        Ok(vec![
+            ("NumTracksAdded", "1".into()),
+            ("NewQueueLength", "1".into()),
+            ("AssignedObjectID", format!("SQ:{id}")),
+            ("NewUpdateID", house.saved_playlists_update_id.to_string()),
+        ])
+    }
+
+    /// The append-only native operation used by the controller. Its saved
+    /// catalog is independent of every player's retained queue and source.
+    pub(super) fn append_saved_track(
+        &mut self,
+        player: usize,
+        args: &Args<'_>,
+    ) -> Result<Out, Fault> {
+        self.require_coordinator(player)?;
+        if args.num::<u32>("InstanceID")? != 0 || args.num::<u32>("AddAtIndex")? != u32::MAX {
+            return Err(INVALID_ARGS);
+        }
+        let id = args
+            .get("ObjectID")?
+            .strip_prefix("SQ:")
+            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|id| id.parse::<u32>().ok())
+            .ok_or(INVALID_ARGS)?;
+        let revision = args.num::<u32>("UpdateID")?;
+        let track = self.native_saved_track(
+            player,
+            args.get("EnqueuedURI")?,
+            args.get("EnqueuedURIMetaData")?,
+        )?;
         let house = &mut self.households[self.players[player].household];
         if revision != 0 && revision != house.saved_playlists_update_id {
             return Err(STALE_UPDATE_ID);

@@ -14,6 +14,8 @@ mod saved_append;
 pub use saved_append::{
     MAX_SAVED_TRACK_METADATA_BYTES, MAX_SAVED_TRACK_URI_BYTES, SavedQueueAppend, append_saved_track,
 };
+mod saved_create;
+pub use saved_create::{SavedQueueCreated, create_saved_queue};
 
 /// The UPnP fault a Sonos player answers `ReorderTracksInQueue` or
 /// `RemoveTrackRangeFromQueue` with when the `UpdateID` it carries is not the

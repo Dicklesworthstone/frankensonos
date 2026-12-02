@@ -107,7 +107,7 @@ const DashboardCore = (() => {
       const write = method !== 'GET', abort = new AbortController();
       const budget = method === 'POST' && url === '/announce' ? 1200000
         : write && (url === '/queue' || url === '/queue/tracks' || url === '/queue/selection' || url === '/play/tracks' || url === '/sources/control' || url === '/sleep' || url === '/pause/fade' || url === '/sonos/playlists/play' || url === '/sonos/playlists/tracks'
-        || /^\/sonos\/playlists\/(?:remove-tracks|move-tracks|append-tracks|add-tracks)(?:\?|$)/.test(url) || url.startsWith('/dj/') || /^\/scenes\/[^/]+\/apply$/.test(url)
+        || /^\/sonos\/playlists\/(?:create|remove-tracks|move-tracks|append-tracks|add-tracks)(?:\?|$)/.test(url) || url.startsWith('/dj/') || /^\/scenes\/[^/]+\/apply$/.test(url)
         || (method === 'PUT' && /^\/scenes\/[^/]+$/.test(url) && body?.backup_queues === true)) ? 600000
         : write ? 120000 : /^\/(?:spotify\/search|sonos\/playlists\/search|zones\/[^/]+\/queue\/search)(?:\?|$)/.test(url) ? 60000 : 10000;
       let timer, finished = false, stopped = null, rejectStopped;
@@ -196,7 +196,7 @@ const DashboardCore = (() => {
       policyConfiguration: { path: '/policy/configuration', label: 'house policy', observed: 'saved limits and permissions', route: /^\/policy\/configuration$/ },
       preferences: { path: '/dj/preferences', label: 'preferences', observed: 'standing taste', route: /^\/dj\/preferences$/ },
       playlists: { path: target => `/sonos/playlists?zone=${encodeURIComponent(target)}`, scoped: true,
-        label: 'saved playlists', observed: 'original household catalog', route: /^\/sonos\/playlists\/(?:save|rename|remove|remove-tracks|move-tracks|append-tracks|add-tracks)$/ },
+        label: 'saved playlists', observed: 'original household catalog', route: /^\/sonos\/playlists\/(?:save|create|rename|remove|remove-tracks|move-tracks|append-tracks|add-tracks)$/ },
       favorites: { path: target => `/favorites?zone=${encodeURIComponent(target)}`, scoped: true,
         label: 'favorites', observed: 'original household catalog', route: /^\/favorites\/(?:save|rename|remove)$/ },
     };

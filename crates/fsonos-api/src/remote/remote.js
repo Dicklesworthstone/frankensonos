@@ -69,7 +69,7 @@ const RequestRemote = (() => {
     if (pathname === '/discovery/refresh') return 45000;
     if (pathname === '/announce') return ANNOUNCE_TIMEOUT;
     if (pathname === '/queue' || pathname === '/queue/tracks' || pathname === '/queue/selection' || pathname === '/play/tracks' || pathname === '/sources/control' || pathname === '/sleep' || pathname === '/pause/fade' || pathname === '/sonos/playlists/play' || pathname === '/sonos/playlists/tracks'
-        || /^\/sonos\/playlists\/(?:remove-tracks|move-tracks|append-tracks|add-tracks)$/.test(pathname) || pathname.startsWith('/dj/')
+        || /^\/sonos\/playlists\/(?:create|remove-tracks|move-tracks|append-tracks|add-tracks)$/.test(pathname) || pathname.startsWith('/dj/')
         || /^\/scenes\/[^/]+\/apply$/.test(pathname)) return LONG_WRITE_TIMEOUT;
     return WRITE_TIMEOUT;
   }

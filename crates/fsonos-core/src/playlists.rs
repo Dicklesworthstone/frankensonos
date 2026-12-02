@@ -23,6 +23,7 @@ use std::net::IpAddr;
 
 mod additions;
 mod contents;
+mod create;
 mod management;
 mod queue_selection;
 mod selection;
@@ -31,6 +32,7 @@ mod tracks;
 
 pub use additions::append_tracks;
 pub use contents::{MAX_CONTENTS_PAGE, PlaylistContents, contents};
+pub use create::{CreatedPlaylist, create_tracks};
 pub use management::{PlaylistChange, remove, rename};
 pub use queue_selection::{PreparedQueueSelection, queue_selection_revision, select_queue_tracks};
 pub(crate) use selection::validate_native_track;

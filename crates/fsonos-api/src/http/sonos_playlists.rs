@@ -6,13 +6,13 @@ use fastapi::{JsonSchema, Request, fastapi_openapi};
 use super::{Ctx, Op, answer, body, query_param, whole_number};
 use crate::surface::sonos_playlists::{
     AddTracksToSonosPlaylistRequest, AddedTracksToSonosPlaylistDto,
-    AppendSonosPlaylistTracksRequest, AppendedSonosPlaylistDto, EditedSonosPlaylistDto,
-    ManagedSonosPlaylistDto, MoveSonosPlaylistTracksRequest, PlaySonosPlaylistRequest,
-    RemoveSonosPlaylistRequest, RemoveSonosPlaylistTracksRequest, RenameSonosPlaylistRequest,
-    SaveSonosPlaylistRequest, SavedSonosPlaylistDto, SonosPlaylistContentsDto,
-    SonosPlaylistContentsRequest, SonosPlaylistDto, SonosPlaylistSearchDto,
-    SonosPlaylistSearchRequest, SonosPlaylistTrackDto, SonosPlaylistTrackRequest,
-    SonosPlaylistTracksDto, SonosPlaylistTracksRequest,
+    AppendSonosPlaylistTracksRequest, AppendedSonosPlaylistDto, CreateSonosPlaylistRequest,
+    CreatedSonosPlaylistDto, EditedSonosPlaylistDto, ManagedSonosPlaylistDto,
+    MoveSonosPlaylistTracksRequest, PlaySonosPlaylistRequest, RemoveSonosPlaylistRequest,
+    RemoveSonosPlaylistTracksRequest, RenameSonosPlaylistRequest, SaveSonosPlaylistRequest,
+    SavedSonosPlaylistDto, SonosPlaylistContentsDto, SonosPlaylistContentsRequest,
+    SonosPlaylistDto, SonosPlaylistSearchDto, SonosPlaylistSearchRequest, SonosPlaylistTrackDto,
+    SonosPlaylistTrackRequest, SonosPlaylistTracksDto, SonosPlaylistTracksRequest,
 };
 use crate::{Failure, OutcomeDto};
 
@@ -114,6 +114,16 @@ pub(super) fn routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
 
 fn edit_routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
     vec![
+        cx.route(
+            &Op::post(
+                "/sonos/playlists/create", "create_sonos_playlist", TAG,
+                "Create a native playlist from 1-10 selected Spotify tracks or episodes without changing playback (save_sonos_playlist permission)",
+            ),
+            |s, c, req| answer(body::<CreateSonosPlaylistRequest>(req)
+                .and_then(|r| s.create_sonos_playlist(c, &r))),
+        )
+        .request_schema::<CreateSonosPlaylistRequest>(true)
+        .response_schema::<CreatedSonosPlaylistDto>(200, "The new playlist's complete requested order was confirmed"),
         cx.route(
             &Op::post(
                 "/sonos/playlists/add-tracks", "add_tracks_to_sonos_playlist", TAG,

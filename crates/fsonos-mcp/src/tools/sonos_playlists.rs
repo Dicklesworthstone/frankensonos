@@ -11,6 +11,8 @@ pub use append::AppendSonosPlaylistTracks;
 
 mod add;
 pub use add::AddTracksToSonosPlaylist;
+mod create;
+pub use create::CreateSonosPlaylist;
 
 use fastmcp::prelude::*;
 use fastmcp::{CompleteResult, FinalCallToolResult};

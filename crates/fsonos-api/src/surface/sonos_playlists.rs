@@ -44,6 +44,9 @@ pub use append::{AppendSonosPlaylistTracksRequest, AppendedSonosPlaylistDto};
 mod add_tracks;
 pub use add_tracks::{AddTracksToSonosPlaylistRequest, AddedTracksToSonosPlaylistDto};
 
+mod create;
+pub use create::{CreateSonosPlaylistRequest, CreatedSonosPlaylistDto};
+
 /// Saving a queue changes the household's catalog, not playback.
 pub const SAVE: &str = "save_sonos_playlist";
 

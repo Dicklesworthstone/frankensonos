@@ -147,6 +147,10 @@ fn validate(
             "appending saved tracks requires an exact SQ: id and observed revision",
         ));
     }
+    validate_tracks(tracks)
+}
+
+pub(super) fn validate_tracks(tracks: &[Favorite]) -> Result<Vec<DidlObject>, CoreError> {
     if tracks.is_empty() || tracks.len() > control::MAX_TRACK_BATCH {
         return Err(invalid(
             "a saved playlist append needs between 1 and 10 native tracks",
@@ -202,7 +206,7 @@ fn appended(
 /// Sonos can enrich those unknown fields when it saves the track. Retain every
 /// supplied value, the exact resource and account descriptor, while allowing
 /// only absent descriptive/resource fields to acquire observed values.
-fn appended_track(incoming: &DidlObject, actual: &DidlObject, parent: &str) -> bool {
+pub(super) fn appended_track(incoming: &DidlObject, actual: &DidlObject, parent: &str) -> bool {
     let mut expected = incoming.clone();
     expected.id.clone_from(&actual.id);
     parent.clone_into(&mut expected.parent_id);

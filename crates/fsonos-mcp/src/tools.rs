@@ -73,7 +73,7 @@ pub use favorite_management::{
     CurrentFavorite, InspectFavorite, RemoveFavorite, RenameFavorite, SaveFavorite,
 };
 pub use sonos_playlists::{
-    AddTracksToSonosPlaylist, AppendSonosPlaylistTracks, ListSonosPlaylists,
+    AddTracksToSonosPlaylist, AppendSonosPlaylistTracks, CreateSonosPlaylist, ListSonosPlaylists,
     MoveSonosPlaylistTracks, PlaySonosPlaylist, RemoveSonosPlaylist, RemoveSonosPlaylistTracks,
     RenameSonosPlaylist, SaveSonosPlaylist, SearchSonosPlaylist, SonosPlaylistContents,
     SonosPlaylistTrack, SonosPlaylistTracks,

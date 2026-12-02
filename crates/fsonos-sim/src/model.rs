@@ -787,6 +787,7 @@ impl State {
             }
             "ReorderTracksInSavedQueue" => self.reorder_saved_tracks(p, args),
             "AddURIToSavedQueue" => self.append_saved_track(p, args),
+            "CreateSavedQueue" => self.create_saved_queue(p, args),
             _ => Err(INVALID_ACTION),
         }
     }

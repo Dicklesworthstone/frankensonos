@@ -27,6 +27,55 @@ const REMOVE_TRACKS: &str = "/sonos/playlists/remove-tracks";
 const MOVE_TRACKS: &str = "/sonos/playlists/move-tracks";
 
 #[test]
+fn http_creates_selected_playlists_without_changing_the_loaded_queue() {
+    const CREATE: &str = "/sonos/playlists/create";
+    for s2 in [false, true] {
+        let sim = sim(s2);
+        let api = Api::start(&sim, Client::LoopbackHttp);
+        let queue = api.get("/zones/Room/queue");
+        let body = json!({
+            "zone":"Room", "title":"Fresh selection",
+            "tracks":[
+                {"source_uri":"spotify:track:0000000000000000000001","title":"First"},
+                {"source_uri":"spotify:episode:0000000000000000000002","title":"Episode"},
+                {"source_uri":"spotify:track:0000000000000000000001","title":"First"}
+            ]
+        });
+        let (status, created) = api.call(CREATE, Some(&body));
+        assert_eq!(status, 200, "{created}");
+        assert_eq!(created["total"], 3);
+        assert_eq!(created["titles"], json!(["First", "Episode", "First"]));
+        let id = created["playlist"]["id"].as_str().unwrap();
+        let saved = api.get(&format!(
+            "/sonos/playlists/contents?zone=Room&playlist={id}"
+        ));
+        assert_eq!(saved["total"], 3);
+        assert_eq!(saved["revision"], created["revision"]);
+        assert_eq!(api.get("/zones/Room/queue"), queue);
+        let denied = Api::start(&sim, Client::Unknown);
+        let calls = sim.soap_log().len();
+        for invalid in [
+            json!({"zone":"Room","title":"Fresh selection","tracks":[]}),
+            json!({"zone":"Room","title":"Fresh selection","tracks":[{"source_uri":"spotify:album:0000000000000000000001"}]}),
+            json!({"zone":"Room","title":"Fresh selection","tracks":body["tracks"],"playlist":id}),
+        ] {
+            assert_eq!(api.call(CREATE, Some(&invalid)).0, 422);
+        }
+        assert_eq!(denied.call(CREATE, Some(&body)).0, 403);
+        assert_eq!(sim.soap_log().len(), calls);
+        let spec = api.get("/openapi.json");
+        assert_eq!(
+            spec["paths"][CREATE]["post"]["operationId"],
+            "create_sonos_playlist"
+        );
+        assert_eq!(
+            spec["paths"][CREATE]["post"]["requestBody"]["required"],
+            true
+        );
+    }
+}
+
+#[test]
 fn http_search_finds_duplicate_saved_tracks_and_refuses_a_changed_playlist() {
     use fsonos_api::surface::sonos_playlists::SonosPlaylistSearchRequest;
     for s2 in [false, true] {

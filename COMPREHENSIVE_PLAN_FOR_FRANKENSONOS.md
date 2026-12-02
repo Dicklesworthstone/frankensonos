@@ -1455,6 +1455,22 @@ reread that household's saved catalog before another save. The new Rust save
 regressions still require execution; local compilation stopped at
 `asupersync` with SIGKILL before tests ran.
 
+New native playlists can also be composed directly from 1–10 ordered Spotify
+track or episode occurrences through CLI playlist-create, HTTP
+POST /sonos/playlists/create, MCP create_sonos_playlist and the shared
+phone/dashboard cached-library selection panel. The entire input is prepared
+before CreateSavedQueue seeds the first occurrence. A new exact SQ: id,
+title, first item and native revision are proved before revision-checked
+suffix appends. Duplicate occurrences and equal-title distinct playlists are
+retained; current queue, source, levels and DJ ownership remain untouched.
+The existing save_sonos_playlist house-config authority applies without
+playback authority. Empty native catalogs remain valid destinations. A partial
+creation reports its assigned id and confirmed count, retains the browser
+draft and requires original-household catalog inspection; it never retries,
+rolls back or infers ownership from a title. Protocol, simulator, surface and
+browser regressions cover the complete workflow. See
+[Saved Sonos playlists](docs/SONOS_PLAYLISTS.md#create-a-playlist-from-selected-tracks).
+
 The native catalog lifecycle now includes rename and removal through CLI
 `playlist-rename` / `playlist-remove`, HTTP `/sonos/playlists/rename` /
 `/sonos/playlists/remove`, and MCP `rename_sonos_playlist` /

@@ -105,6 +105,7 @@ fn command_timeout(path: &str) -> Duration {
         || path == "/sonos/playlists/move-tracks"
         || path == "/sonos/playlists/append-tracks"
         || path == "/sonos/playlists/add-tracks"
+        || path == "/sonos/playlists/create"
         || path.starts_with("/dj/")
         || scene_apply
     {
@@ -1169,6 +1170,8 @@ mod tests {
             "/sonos/playlists/append-tracks?trace=1",
             "/sonos/playlists/add-tracks",
             "/sonos/playlists/add-tracks?trace=1",
+            "/sonos/playlists/create",
+            "/sonos/playlists/create?trace=1",
             "/play/tracks",
             "/play/tracks?trace=1",
             "/sources/control",

@@ -42,37 +42,12 @@ pub fn append_saved_track<T: Transport + ?Sized>(
     let native = playlist_id
         .strip_prefix("SQ:")
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
-    if !native
-        || playlist_id.len() > 1024
-        || update_id == 0
-        || uri.is_empty()
-        || uri.len() > MAX_SAVED_TRACK_URI_BYTES
-        || uri.chars().any(|c| c.is_control() || c.is_whitespace())
-        || metadata.trim().is_empty()
-        || metadata.len() > MAX_SAVED_TRACK_METADATA_BYTES
-    {
+    if !native || playlist_id.len() > 1024 || update_id == 0 {
         return Err(ProtoError::Malformed(
-            "saved playlist append requires an exact SQ: id, a nonzero revision and bounded native track URI and metadata".into(),
+            "saved playlist append requires an exact SQ: id and a nonzero revision".into(),
         ));
     }
-    let objects = parse_didl(metadata)?;
-    let [item] = objects.as_slice() else {
-        return Err(ProtoError::Malformed(
-            "saved playlist append requires exactly one native track metadata item".into(),
-        ));
-    };
-    if item.kind != DidlKind::Item
-        || !(item.class == TRACK_CLASS
-            || item
-                .class
-                .strip_prefix(TRACK_CLASS)
-                .is_some_and(|suffix| suffix.starts_with('.')))
-        || item.res.as_ref().is_none_or(|resource| resource.uri != uri)
-    {
-        return Err(ProtoError::Malformed(
-            "saved playlist append must retain the selected music track and its resource".into(),
-        ));
-    }
+    validate_track(uri, metadata)?;
     let response = soap::call(
         transport,
         host,
@@ -92,6 +67,38 @@ pub fn append_saved_track<T: Transport + ?Sized>(
         total: response.require_u32("NewQueueLength")?,
         update_id: response.require_u32("NewUpdateID")?,
     })
+}
+
+pub(super) fn validate_track(uri: &str, metadata: &str) -> Result<(), ProtoError> {
+    if uri.is_empty()
+        || uri.len() > MAX_SAVED_TRACK_URI_BYTES
+        || uri.chars().any(|c| c.is_control() || c.is_whitespace())
+        || metadata.trim().is_empty()
+        || metadata.len() > MAX_SAVED_TRACK_METADATA_BYTES
+    {
+        return Err(ProtoError::Malformed(
+            "saved playlist tracks require a bounded native URI and metadata".into(),
+        ));
+    }
+    let objects = parse_didl(metadata)?;
+    let [item] = objects.as_slice() else {
+        return Err(ProtoError::Malformed(
+            "saved playlist tracks require exactly one native track metadata item".into(),
+        ));
+    };
+    if item.kind != DidlKind::Item
+        || !(item.class == TRACK_CLASS
+            || item
+                .class
+                .strip_prefix(TRACK_CLASS)
+                .is_some_and(|suffix| suffix.starts_with('.')))
+        || item.res.as_ref().is_none_or(|resource| resource.uri != uri)
+    {
+        return Err(ProtoError::Malformed(
+            "saved playlist tracks must retain the selected music track and its resource".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

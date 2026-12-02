@@ -254,6 +254,7 @@ fn configured_server(
             .tool(tools::MoveSonosPlaylistTracks)
             .tool(tools::AppendSonosPlaylistTracks)
             .tool(tools::AddTracksToSonosPlaylist)
+            .tool(tools::CreateSonosPlaylist)
             .tool(tools::CurrentFavorite)
             .tool(tools::InspectFavorite)
             .tool(tools::SaveFavorite)
