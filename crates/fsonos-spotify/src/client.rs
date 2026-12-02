@@ -718,6 +718,17 @@ impl Endpoints {
         format!("{}/shows/{}", self.api, percent_encode(show_id))
     }
 
+    /// A later page of the same show's episodes. Build it from the validated
+    /// show identity and raw position, never a provider-supplied paging URL.
+    #[must_use]
+    pub fn show_episodes(&self, show_id: &str, offset: u32) -> String {
+        format!(
+            "{}/shows/{}/episodes?limit={PAGE_LIMIT}&offset={offset}",
+            self.api,
+            percent_encode(show_id)
+        )
+    }
+
     /// The first bounded catalog search page for one content kind. The
     /// authenticated user's country supplies the market; no additional scope
     /// or externally hosted audio capability is requested.

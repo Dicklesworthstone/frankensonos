@@ -1057,8 +1057,9 @@ learned at runtime and kept locally. The full boundary is in
   in order; `--next` and `--queue` add the selection without starting music.
   The phone, dashboard, HTTP and MCP use the same path. The sample is not artist
   radio or a complete discography. Show links use the same actions with up to
-  ten available episodes from the show's first episode page, in Spotify's
-  returned order. Episodes also play directly. See
+  ten available episodes in Spotify's returned order, continuing through up to
+  four pages when earlier entries are unavailable or repeated. Episodes also
+  play directly. See
   [Artist and show playback](docs/ARTIST_PLAYBACK.md).
   Artist/show containers are expanded into concrete tracks or episodes before
   playback; the speakers use their own linked Spotify account. Authored scenes

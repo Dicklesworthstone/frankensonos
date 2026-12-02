@@ -1289,8 +1289,12 @@ scope, partial-failure behavior and validation status.
 
 Show links now use the same guarded play/next/append path. A read-only show
 document supplies its identity and first episode page; the resolver selects
-up to ten distinct playable episodes in provider order without following page
-links or claiming latest/unplayed ordering. Episodes use Sonos' existing
+up to ten distinct playable episodes in provider order. It can read up to three
+more pages of the same show when earlier pages do not fill the selection,
+using validated raw offsets and stable totals rather than returned page links.
+The four-page, 200-entry bound shares the existing catalog deadline and
+cooldown. Malformed or failed continuation reads cannot publish a partial
+selection. No latest/unplayed ordering is claimed. Episodes use Sonos' existing
 sid-only renderer metadata. Artist and show lookups share the bounded worker,
 fresh credentials and retained Spotify cooldown; podcast metadata stays
 outside the music library and DJ selection pool.

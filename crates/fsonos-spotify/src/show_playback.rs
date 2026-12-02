@@ -1,9 +1,10 @@
 //! A bounded, read-only episode selection for an explicitly requested show.
 //!
 //! A show id is a catalog container, not an episode Sonos can start. Read its
-//! first embedded episode page before any speaker mutation, preserving Spotify's
-//! order without claiming that it means newest, unplayed or complete. Podcast
-//! metadata stays separate from the music library and the DJ's preferences.
+//! embedded episode page and, when needed, bounded later pages before any speaker
+//! mutation, preserving Spotify's order without claiming newest, unplayed or
+//! complete. Podcast metadata stays separate from the music library and the DJ's
+//! preferences.
 
 use std::collections::HashSet;
 
@@ -16,8 +17,11 @@ use crate::session::Session;
 
 /// At most this many distinct playable episodes are returned.
 pub const MAX_EPISODES: usize = 10;
-/// Accept only the first, bounded episode page; never follow its `next` link.
+/// Maximum raw episode entries accepted from each page.
 pub const EPISODE_PAGE_LIMIT: u32 = 50;
+/// Includes the show's embedded page, so one resolution reads at most 200 raw
+/// entries using four logical catalog requests. Retries share the session policy.
+pub const EPISODE_PAGE_BUDGET: usize = 4;
 
 /// One concrete episode, ready for Sonos' existing Spotify episode renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +40,8 @@ pub struct ShowPlayback {
     pub episodes: Vec<ShowEpisode>,
 }
 
-// Get Show includes both the parent identity and the first episode page. A
-// standalone episodes page cannot prove which show its entries belong to.
+// Get Show anchors the identity and initial counters. Later requests retain
+// this same validated identity instead of trusting a returned continuation URL.
 #[derive(Debug, Deserialize)]
 struct Show {
     id: String,
@@ -70,8 +74,9 @@ struct Restrictions {}
 
 /// Resolve a canonical `spotify:show:<id>` URI or a bare 22-character show id
 /// to at most [`MAX_EPISODES`] playable episodes in Spotify's returned order.
-/// This reads one show document using [`Session::get_brief`]'s existing retry,
-/// refresh and cooldown policy. It neither follows paging URLs nor requests
+/// This reads at most [`EPISODE_PAGE_BUDGET`] pages using [`Session::get_brief`]'s
+/// existing retry, refresh and cooldown policy, stopping once ten episodes are
+/// selected or the catalog ends. It neither follows paging URLs nor requests
 /// listening history, downloads audio, changes preferences or starts playback.
 ///
 /// Missing authorization, API refusal, an empty selection and malformed data
@@ -97,10 +102,43 @@ pub async fn resolve(
         ));
     }
     check_title(&show.name)?;
-    check_page(&show)?;
     let mut episodes = Vec::new();
     let mut seen = HashSet::new();
-    for episode in show.episodes.items {
+    let total = show.episodes.total;
+    let mut page = show.episodes;
+    let mut offset = 0;
+    for read in 0..EPISODE_PAGE_BUDGET {
+        let next = check_page(&page, offset, total, show.total_episodes)?;
+        append_episodes(page.items, &mut episodes, &mut seen)?;
+        let Some(next) = next.filter(|_| episodes.len() < MAX_EPISODES) else {
+            break;
+        };
+        if read + 1 == EPISODE_PAGE_BUDGET {
+            break;
+        }
+        offset = next;
+        let url = session.endpoints().show_episodes(id, offset);
+        let body = session.get_brief(cx, &url).await?;
+        page = decode(&body, "show episode page")?;
+    }
+    if episodes.is_empty() {
+        return Err(SpotifyError::Decode(
+            "no playable episodes for this show in the bounded Spotify selection".into(),
+        ));
+    }
+    Ok(ShowPlayback {
+        show_uri: show.uri,
+        title: show.name,
+        episodes,
+    })
+}
+
+fn append_episodes(
+    items: Vec<Episode>,
+    episodes: &mut Vec<ShowEpisode>,
+    seen: &mut HashSet<String>,
+) -> Result<(), SpotifyError> {
+    for episode in items {
         if !episode.is_playable || episode.restrictions.is_some() {
             continue;
         }
@@ -122,16 +160,7 @@ pub async fn resolve(
             break;
         }
     }
-    if episodes.is_empty() {
-        return Err(SpotifyError::Decode(
-            "no playable episodes for this show in the bounded Spotify selection".into(),
-        ));
-    }
-    Ok(ShowPlayback {
-        show_uri: show.uri,
-        title: show.name,
-        episodes,
-    })
+    Ok(())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -158,19 +187,30 @@ fn check_title(title: &str) -> Result<(), SpotifyError> {
     }
 }
 
-fn check_page(show: &Show) -> Result<(), SpotifyError> {
-    let page = &show.episodes;
-    if page.offset != 0
+fn check_page(
+    page: &Paging<Episode>,
+    offset: u32,
+    total: u32,
+    show_total: u32,
+) -> Result<Option<u32>, SpotifyError> {
+    let count = u32::try_from(page.items.len()).unwrap_or(u32::MAX);
+    let end = offset.checked_add(count).ok_or_else(|| {
+        SpotifyError::Decode("show playback received overflowing episode page counters".into())
+    })?;
+    if page.offset != offset
         || !(1..=EPISODE_PAGE_LIMIT).contains(&page.limit)
-        || page.items.len() > page.limit as usize
-        || page.items.len() > page.total as usize
-        || page.items.len() > show.total_episodes as usize
+        || (offset > 0 && page.limit != EPISODE_PAGE_LIMIT)
+        || count > page.limit
+        || page.total != total
+        || end > total
+        || end > show_total
+        || (count == 0 && end < total)
     {
         Err(SpotifyError::Decode(
             "show playback received inconsistent episode page counters".into(),
         ))
     } else {
-        Ok(())
+        Ok((end < total).then_some(end))
     }
 }
 

@@ -6,10 +6,11 @@ the artist's top tracks when available. If Spotify refuses that endpoint with
 The response identifies which selection was used. This is a finite selection,
 not artist radio, a complete discography, or a popularity ranking of the fallback.
 
-A show link selects up to ten distinct, available episodes from its first
-episode page, in Spotify's returned order. It does not promise newest or
-unplayed ordering. Episodes remain separate from the music library and the
-DJ's selection pool.
+A show link selects up to ten distinct, available episodes in Spotify's
+returned order. When earlier pages contain unavailable or duplicate episodes,
+it can continue through up to four pages to fill that selection. It does not
+promise newest or unplayed ordering. Episodes remain separate from the music
+library and the DJ's selection pool.
 
 ## Find an artist in the cached library
 
@@ -103,13 +104,23 @@ all subsequent actions from another controller.
 
 ## Show selection
 
-The show resolver reads one show document using the owner's existing Spotify
-session and account country. It verifies the requested show identity, accepts
-at most the first 50 returned episode entries, and keeps up to ten distinct
-playable, unrestricted episodes in provider order. It never follows a returned
-`next` URL. Missing sign-in, an empty selection, malformed identities or Spotify
-refusal returns an error before speaker changes. No extra OAuth scopes are
-requested. Explicit episodes can be included.
+The show resolver first reads the show document using the owner's existing
+Spotify session and account country. It verifies the requested show identity
+and keeps up to ten distinct playable, unrestricted episodes in provider order.
+If that selection is not full, it can read later pages from the same show's
+episode endpoint, stopping after four pages total or the end of the catalog.
+Each page contains at most 50 raw entries; unavailable and repeated episodes
+still advance the raw offset, but never take a selection slot.
+
+Continuation requests are constructed from the validated show identity and
+page counters; returned `next` URLs are never followed. Changed totals, shifted
+offsets, stalled pages and malformed identities fail the whole lookup before
+speaker changes. A later-page authorization, transport or rate-limit failure
+also returns an error instead of silently playing an incomplete result. The
+existing 45-second catalog deadline and shared cooldown remain in force. A
+bounded selection can contain fewer than ten episodes, but an empty selection
+is an error. No extra OAuth scopes are requested; explicit episodes can be
+included.
 
 Show playback and queue additions use the same guarded batch operations as
 artists. Episode URIs and metadata use the household's learned Spotify service

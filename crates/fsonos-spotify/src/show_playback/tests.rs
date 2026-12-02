@@ -63,6 +63,24 @@ impl Server {
             .insert(format!("/v1/shows/{SHOW}"), document.to_string());
     }
 
+    fn page(&self, offset: u32, document: &Value) {
+        self.fake()
+            .state
+            .lock()
+            .unwrap()
+            .library_pages
+            .insert(page_path(offset), document.to_string());
+    }
+
+    fn refuse_page(&self, offset: u32, status: u16, retry_after: Option<u32>) {
+        self.fake()
+            .state
+            .lock()
+            .unwrap()
+            .api_errors
+            .insert(page_path(offset), (status, retry_after));
+    }
+
     fn refuse(&self, status: u16, retry_after: Option<u32>) {
         self.fake()
             .state
@@ -104,13 +122,37 @@ fn episode(number: usize) -> Value {
 fn show_document(episodes: &[Value]) -> Value {
     json!({
         "id": SHOW, "uri": format!("spotify:show:{SHOW}"), "type": "show",
-        "name": "Conversations & Sounds", "total_episodes": episodes.len() + 100,
+        "name": "Conversations & Sounds", "total_episodes": episodes.len(),
         "episodes": {
             "items": episodes, "offset": 0, "limit": EPISODE_PAGE_LIMIT,
-            "total": episodes.len() + 100,
-            "next": "https://example.invalid/never-follow-this-page",
+            "total": episodes.len(), "next": null,
         },
     })
+}
+
+fn page_path(offset: u32) -> String {
+    format!("/v1/shows/{SHOW}/episodes?limit=50&offset={offset}")
+}
+
+fn continuing_show(episodes: &[Value], total: u32) -> Value {
+    let mut show = show_document(episodes);
+    show["total_episodes"] = total.into();
+    show["episodes"]["total"] = total.into();
+    show["episodes"]["next"] = "https://example.invalid/do-not-request".into();
+    show
+}
+
+fn episode_page(offset: u32, total: u32, episodes: &[Value]) -> Value {
+    json!({
+        "items": episodes, "offset": offset, "limit": EPISODE_PAGE_LIMIT,
+        "total": total, "next": "https://example.invalid/do-not-request",
+    })
+}
+
+fn unavailable(number: usize) -> Value {
+    let mut episode = episode(number);
+    episode["is_playable"] = false.into();
+    episode
 }
 
 fn assert_malformed_document(document: &Value) {
@@ -177,7 +219,7 @@ fn selection_preserves_provider_order_metadata_and_explicit_content() {
 fn selection_is_bounded_to_ten_episodes_and_one_catalog_page() {
     let server = Server::new();
     let episodes: Vec<_> = (0..EPISODE_PAGE_LIMIT as usize).map(episode).collect();
-    server.set(&show_document(&episodes));
+    server.set(&continuing_show(&episodes, 500));
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
         let mut session = server.session(&cx, true);
@@ -190,11 +232,211 @@ fn selection_is_bounded_to_ten_episodes_and_one_catalog_page() {
 }
 
 #[test]
-fn an_empty_or_unplayable_first_page_fails_without_chasing_next() {
+fn an_empty_or_unplayable_complete_catalog_fails_without_chasing_next() {
     let mut unavailable = episode(1);
     unavailable["is_playable"] = false.into();
     for episodes in [vec![], vec![unavailable; EPISODE_PAGE_LIMIT as usize]] {
         assert_malformed_document(&show_document(&episodes));
+    }
+}
+
+#[test]
+fn later_pages_fill_a_selection_past_unavailable_entries_in_provider_order() {
+    let server = Server::new();
+    let first: Vec<_> = (0..EPISODE_PAGE_LIMIT as usize).map(unavailable).collect();
+    server.set(&continuing_show(&first, 70));
+    let rest: Vec<_> = (50..70).map(episode).collect();
+    server.page(50, &episode_page(50, 70, &rest));
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        let selected = resolve(&mut session, &cx, SHOW).await.unwrap();
+        assert_eq!(selected.episodes.len(), MAX_EPISODES);
+        assert_eq!(selected.episodes[0].episode_uri, episode_uri(50));
+        assert_eq!(selected.episodes[9].episode_uri, episode_uri(59));
+        assert_eq!(selected.title, "Conversations & Sounds");
+    });
+    assert_eq!(
+        server.calls(),
+        [
+            format!("GET /v1/shows/{SHOW}"),
+            format!("GET {}", page_path(50))
+        ]
+    );
+}
+
+#[test]
+fn continuations_count_raw_rows_and_deduplicate_across_pages() {
+    let server = Server::new();
+    server.set(&continuing_show(
+        &[episode(3), unavailable(4), episode(3)],
+        8,
+    ));
+    let mut explicit = episode(1);
+    explicit["explicit"] = true.into();
+    server.page(
+        3,
+        &episode_page(
+            3,
+            8,
+            &[episode(3), unavailable(5), explicit, episode(2), episode(6)],
+        ),
+    );
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        let selected = resolve(&mut session, &cx, SHOW).await.unwrap();
+        assert_eq!(
+            selected
+                .episodes
+                .iter()
+                .map(|item| item.episode_uri.clone())
+                .collect::<Vec<_>>(),
+            [
+                episode_uri(3),
+                episode_uri(1),
+                episode_uri(2),
+                episode_uri(6)
+            ]
+        );
+        assert!(selected.episodes[1].explicit);
+        assert_eq!(selected.episodes[1].duration_secs, 1801);
+    });
+    assert_eq!(
+        server.calls(),
+        [
+            format!("GET /v1/shows/{SHOW}"),
+            format!("GET {}", page_path(3))
+        ]
+    );
+}
+
+#[test]
+fn the_page_budget_returns_only_its_validated_sample_or_an_empty_error() {
+    for playable in [false, true] {
+        let server = Server::new();
+        for page in 0..=EPISODE_PAGE_BUDGET {
+            let offset = u32::try_from(page).unwrap() * EPISODE_PAGE_LIMIT;
+            let mut items = vec![unavailable(page); EPISODE_PAGE_LIMIT as usize];
+            if playable || page == EPISODE_PAGE_BUDGET {
+                items[0] = episode(page);
+            }
+            if page == 0 {
+                server.set(&continuing_show(&items, 1_000));
+            } else {
+                server.page(offset, &episode_page(offset, 1_000, &items));
+            }
+        }
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            let result = resolve(&mut session, &cx, SHOW).await;
+            if playable {
+                let selected = result.unwrap();
+                assert_eq!(
+                    selected
+                        .episodes
+                        .iter()
+                        .map(|item| item.episode_uri.clone())
+                        .collect::<Vec<_>>(),
+                    (0..EPISODE_PAGE_BUDGET)
+                        .map(episode_uri)
+                        .collect::<Vec<_>>()
+                );
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("no playable episodes")
+                );
+            }
+        });
+        let mut expected = vec![format!("GET /v1/shows/{SHOW}")];
+        expected.extend((1..EPISODE_PAGE_BUDGET).map(|page| {
+            format!(
+                "GET {}",
+                page_path(u32::try_from(page).unwrap() * EPISODE_PAGE_LIMIT)
+            )
+        }));
+        assert_eq!(
+            server.calls(),
+            expected,
+            "the fifth page is never requested"
+        );
+    }
+}
+
+#[test]
+fn malformed_or_changed_later_pages_never_return_the_earlier_selection() {
+    for variant in 0..10 {
+        let server = Server::new();
+        server.set(&continuing_show(&[episode(1)], 8));
+        let mut page = episode_page(1, 8, &[episode(2)]);
+        match variant {
+            0 => page["offset"] = 0.into(),
+            1 => page["total"] = 9.into(),
+            2 => page["limit"] = 0.into(),
+            3 => page["limit"] = 49.into(),
+            4 => page["items"] = (0..51).map(episode).collect::<Vec<_>>().into(),
+            5 => page["items"] = json!([]),
+            6 => page["items"][0]["uri"] = "spotify:episode:wrong".into(),
+            7 => {
+                page["items"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("is_playable");
+            }
+            8 => {
+                page.as_object_mut().unwrap().remove("items");
+            }
+            _ => {
+                page.as_object_mut().unwrap().remove("limit");
+            }
+        }
+        server.page(1, &page);
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            let result = resolve(&mut session, &cx, SHOW).await;
+            assert!(
+                matches!(result, Err(SpotifyError::Decode(_))),
+                "variant {variant}: {result:?}"
+            );
+        });
+        assert_eq!(server.calls().len(), 2, "variant {variant}");
+    }
+    assert_malformed_document(&continuing_show(&[], 1));
+}
+
+#[test]
+fn later_page_refusals_and_cooldowns_preserve_the_all_or_error_contract() {
+    for status in [400, 403, 404, 429] {
+        let server = Server::new();
+        server.set(&continuing_show(&[episode(1)], 2));
+        server.refuse_page(1, status, (status == 429).then_some(3600));
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            assert!(matches!(
+                resolve(&mut session, &cx, SHOW).await,
+                Err(SpotifyError::Api { status: actual, .. }) if actual == status
+            ));
+            if status == 429 {
+                assert!(session.retry_after_secs() > 3500);
+                assert!(matches!(
+                    resolve(&mut session, &cx, SHOW).await,
+                    Err(SpotifyError::Api { status: 429, .. })
+                ));
+            }
+        });
+        assert_eq!(
+            server.calls(),
+            [
+                format!("GET /v1/shows/{SHOW}"),
+                format!("GET {}", page_path(1))
+            ]
+        );
     }
 }
 

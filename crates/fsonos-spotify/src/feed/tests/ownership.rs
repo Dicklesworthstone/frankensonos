@@ -67,6 +67,27 @@ fn restored(rig: &Rig, played: Vec<QueuedWork>, queued: Vec<QueuedWork>) -> Queu
     )
 }
 
+fn stopped_queue<T: Transport + ?Sized>(
+    rig: &Rig,
+    feed: &QueueFeed,
+    transport: &T,
+) -> crate::feed::mode::exhaustion::StoppedQueue {
+    control::play_queue_from(&rig.lan, &rig.houses, &rig.coordinator, 1).unwrap();
+    fsonos_proto::control::stop(&rig.lan, rig.host()).unwrap();
+    let live = control::playback(&rig.lan, &rig.houses, &rig.coordinator).unwrap();
+    let mut event = PlayerPlayback::default();
+    event.transport = Some(live.transport.state);
+    event.queue_position = Some(live.position.track);
+    event.track_uri = Some(live.position.uri);
+    event.queue_length = feed.left_at();
+    let observation =
+        crate::feed::mode::exhaustion::observe(feed, &rig.speakers(transport), &event).unwrap();
+    match observation {
+        crate::feed::mode::exhaustion::Observation::Stopped(stopped) => *stopped,
+        _ => panic!("the unchanged owned queue must authorize a stopped observation"),
+    }
+}
+
 fn work(uris: &[&str], first: u32) -> QueuedWork {
     QueuedWork {
         title: "Synthetic work".into(),
@@ -383,12 +404,7 @@ fn a_dry_retry_cannot_refill_after_its_current_and_waiting_claims_are_lost() {
     for s2 in [false, true] {
         for retained_history in [false, true] {
             let rig = Rig::generation(s2);
-            let actual = if retained_history {
-                vec![A, B, B]
-            } else {
-                vec![A, B, A, B]
-            };
-            for uri in actual {
+            for uri in [A, B] {
                 insert(&rig, s2, uri, 0);
             }
             let (played, queued) = if retained_history {
@@ -399,6 +415,13 @@ fn a_dry_retry_cannot_refill_after_its_current_and_waiting_claims_are_lost() {
             let mut feed = restored(&rig, played, queued);
             feed.playing = Some(2);
             feed.dry_end = Some(2);
+            let stopped = stopped_queue(&rig, &feed, &rig.lan);
+            // Owner copies appear after the stopped observation but before
+            // continuation reconciles its retained ownership claims.
+            if !retained_history {
+                insert(&rig, s2, A, 0);
+            }
+            insert(&rig, s2, B, 0);
             let pool = works_of(&song_items());
             let mut store = MemStore::default();
             let before = rig.queue();
@@ -409,6 +432,7 @@ fn a_dry_retry_cannot_refill_after_its_current_and_waiting_claims_are_lost() {
                     plan(&pool, MIDNIGHT),
                     &mut store,
                     2,
+                    &stopped,
                 )
                 .unwrap(),
                 0
@@ -495,15 +519,20 @@ impl Transport for RepeatedQueue<'_> {
 fn exceeding_the_proof_bound_releases_a_dry_retry_without_writes() {
     for s2 in [false, true] {
         let rig = Rig::generation(s2);
-        insert(&rig, s2, D, 0);
+        insert(&rig, s2, A, 0);
         let mut feed = restored(&rig, Vec::new(), vec![work(&vec![A; 2_500], 1)]);
         feed.playing = Some(2_500);
         feed.dry_end = Some(2_500);
-        let read = RepeatedQueue {
+        let mut read = RepeatedQueue {
             lan: &rig.lan,
-            total: 2_499,
+            total: 2_500,
             reads: Cell::new(0),
         };
+        let stopped = stopped_queue(&rig, &feed, &read);
+        rig.owner_removes(1);
+        insert(&rig, s2, D, 0);
+        read.total = 2_499;
+        read.reads.set(0);
         let pool = works_of(&song_items());
         let mut store = MemStore::default();
         let before = rig.queue();
@@ -513,6 +542,7 @@ fn exceeding_the_proof_bound_releases_a_dry_retry_without_writes() {
                 plan(&pool, MIDNIGHT),
                 &mut store,
                 2_500,
+                &stopped,
             )
             .unwrap(),
             0
