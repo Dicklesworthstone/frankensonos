@@ -11,11 +11,11 @@
 //! changing its queued occurrences or the currently playing source.
 
 use crate::favorites::{Favorite, FavoriteKind};
+use crate::topology::read_at;
 use crate::{CoreError, HouseholdState, control};
 use fsonos_proto::content::{self, QUEUE, SONOS_PLAYLISTS};
 use fsonos_proto::control as soap;
 use fsonos_proto::didl::{DidlObject, item_metadata};
-use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::PlayerId;
 use std::collections::HashSet;
@@ -187,7 +187,10 @@ impl GroupProof {
         host: IpAddr,
         coordinator: &PlayerId,
     ) -> Result<Self, CoreError> {
-        let topology = get_zone_group_state(transport, host)?;
+        // Native catalogs need the same fresh endpoint identity as playback.
+        // A verified DHCP move may precede the advertised Location update;
+        // repair only that player's address while retaining its group and boot.
+        let topology = read_at(transport, host, coordinator)?;
         let mut groups = topology
             .groups
             .iter()

@@ -16,6 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+#[path = "endpoint_readdressing_sim/native_catalog.rs"]
+mod native_catalog;
 #[path = "endpoint_readdressing_sim/wrapped_commands.rs"]
 mod wrapped_commands;
 

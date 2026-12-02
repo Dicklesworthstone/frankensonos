@@ -2329,6 +2329,15 @@ an undo boundary; a coordinator-only handover remains undoable. Coordinator
 and address recovery still share one retry budget, and partially completed
 operations are not restarted. See [`docs/COMMAND_RECOVERY.md`](docs/COMMAND_RECOVERY.md).
 
+Native saved-playlist and My Sonos favorite operations also use the shared
+verified endpoint repair when discovery finds a new address before topology
+updates its Location. Catalog reads, saves, selections and edits retain the
+original coordinator, physical group, boot identity and catalog revision;
+repair itself leaves current playback, queues and levels untouched. S1/S2
+simulator regressions cover complete playlist/favorite lifecycles, matching
+revisions after recovery, and refusal before writes when identity evidence
+is missing, ambiguous or changed.
+
 Playback source/queue starts and resume verify that the addressed endpoint
 belongs to the retained coordinator before the first write. Silent loading and
 its prerequisite pause share the same coherent-topology check. The coordinator's

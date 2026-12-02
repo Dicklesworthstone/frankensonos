@@ -188,6 +188,15 @@ still old. Observation adapters apply their existing time budget to description
 GETs. Cancellation and audience checks still gate every mutation; a failed or
 changed description cannot authorize another write.
 
+Native saved-playlist and My Sonos favorite operations share this proof too.
+Saving, paging, selecting, editing or deleting a native catalog entry can
+continue after a verified address change while the advertised Location catches
+up. The original coordinator, physical members, boot identity and catalog
+revision remain binding. The repair changes no queue, playback or volume, and
+an unavailable, ambiguous or conflicting description prevents catalog writes.
+The `native_catalog` S1/S2 regressions exercise complete playlist and favorite
+lifecycles and compare their revisions with a fresh matching topology.
+
 The S1/S2 regressions in `endpoint_readdressing_sim` cover DHCP recovery,
 direct and ordered queue starts, stale Location catch-up, unavailable or
 ambiguous descriptions, reused addresses, conflicting members, coordinator
