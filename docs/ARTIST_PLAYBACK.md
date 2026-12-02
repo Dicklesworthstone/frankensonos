@@ -74,9 +74,21 @@ The resolver keeps distinct tracks credited to the requested artist, skips
 local or explicitly unplayable items, and rejects malformed or inconsistent
 track identities. It returns a complete valid selection or an error. Empty top
 tracks are an error; only the explicit 403/404 response permits catalog fallback.
-The fallback examines the first ten album/single entries, reads the first track
-page of at most three distinct credited albums, and stops at ten tracks. It
-does not follow catalog `next` links.
+The fallback examines the first ten album/single entries and reads at most
+three distinct credited albums. It can continue past unavailable or uncredited
+opening tracks, spending at most four track pages across those albums (200 raw
+entries). Each remaining eligible album keeps one page of that budget, so a
+large first album cannot consume the opportunity to sample later albums. A
+single eligible album can use all four pages. The selection stops at ten
+distinct playable tracks and retains album order, then track order.
+
+All continuation URLs are constructed for the same validated album. Raw row
+counts advance offsets even when an entry is skipped or repeated; changed
+totals, shifted offsets and stalled pages fail the lookup. A later-page API
+error also fails the lookup, preserving rate-limit cooldowns. Returned catalog
+`next` links are never followed. The fallback makes at most six logical reads,
+including the refused top-tracks request and the album directory, within the
+existing catalog deadline and per-request retry policy.
 
 This is an explicit playback request, so DJ taste filters and implicit feedback
 do not choose or censor its tracks. Explicit recordings can be included. A

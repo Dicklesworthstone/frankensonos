@@ -81,9 +81,19 @@ impl Server {
     }
 
     fn tracks(&self, album: usize, tracks: &[Value]) {
+        self.track_page(album, 0, u32::try_from(tracks.len()).unwrap(), tracks);
+    }
+
+    fn track_page(&self, album: usize, offset: u32, total: u32, tracks: &[Value]) {
         self.set(
-            &self.fake().endpoints().album_tracks(&album_id(album), 0),
-            &page(tracks, PAGE_LIMIT),
+            &self
+                .fake()
+                .endpoints()
+                .album_tracks(&album_id(album), offset),
+            &json!({
+                "total": total, "offset": offset, "limit": PAGE_LIMIT, "items": tracks,
+                "next": "https://example.invalid/never-follow-this-page",
+            }),
         );
     }
 
@@ -381,6 +391,241 @@ fn catalog_verifies_artist_credits_deduplicates_and_reads_at_most_three_albums()
     assert!(calls.iter().all(|call| !call.contains(&album_id(4))
         && !call.contains(&album_id(7))
         && !call.contains(&album_id(8))));
+}
+
+#[test]
+fn catalog_continues_past_unavailable_and_uncredited_first_page_tracks() {
+    let server = Server::new();
+    server.refused_top(403);
+    server.albums(&[album(1)]);
+    let first: Vec<_> = (1..=50)
+        .map(|number| {
+            let mut item = track(number);
+            match number % 4 {
+                0 => item["is_playable"] = false.into(),
+                1 => item["artists"] = json!([artist(OTHER)]),
+                2 => item["restrictions"] = json!({ "reason": "market" }),
+                _ => item["is_local"] = true.into(),
+            }
+            item
+        })
+        .collect();
+    server.track_page(1, 0, 53, &first);
+    let mut explicit = track(51);
+    explicit["explicit"] = true.into();
+    server.track_page(1, 50, 53, &[explicit, track(52), track(53)]);
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        let selected = resolve(&mut session, &cx, ARTIST).await.unwrap();
+        assert_eq!(selected.source, SelectionSource::CatalogSample);
+        assert_eq!(selected.albums_read, 1);
+        assert_eq!(
+            selected
+                .tracks
+                .iter()
+                .map(|track| track.track_number)
+                .collect::<Vec<_>>(),
+            [Some(51), Some(52), Some(53)]
+        );
+        assert!(selected.tracks[0].explicit);
+        assert_eq!(selected.tracks[0].duration_secs, Some(210));
+        assert_eq!(selected.tracks[0].album.as_deref(), Some("Catalog album 1"));
+    });
+    let calls = server.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[3].contains("limit=50&offset=50"));
+    assert!(calls.iter().all(|call| !call.contains("never-follow")));
+}
+
+#[test]
+fn catalog_pages_use_raw_offsets_and_keep_first_distinct_occurrence_order() {
+    let server = Server::new();
+    server.refused_top(404);
+    server.albums(&[album(1)]);
+    server.track_page(1, 0, 7, &[track(3), track(1), track(3)]);
+    server.track_page(1, 3, 7, &[track(1), track(2), track(2)]);
+    server.track_page(1, 6, 7, &[track(4)]);
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        let selected = resolve(&mut session, &cx, ARTIST).await.unwrap();
+        assert_eq!(
+            selected
+                .tracks
+                .iter()
+                .map(|track| track.track_number)
+                .collect::<Vec<_>>(),
+            [Some(3), Some(1), Some(2), Some(4)]
+        );
+    });
+    let calls = server.calls();
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    assert!(calls[3].contains("offset=3"));
+    assert!(calls[4].contains("offset=6"));
+}
+
+fn unavailable(number: usize) -> Value {
+    let mut item = track(number);
+    item["is_playable"] = false.into();
+    item
+}
+
+#[test]
+fn one_album_can_use_all_four_track_pages_but_never_a_fifth() {
+    for last_playable in [false, true] {
+        let server = Server::new();
+        server.refused_top(403);
+        server.albums(&[album(1)]);
+        for page in 0..=MAX_CATALOG_TRACK_PAGES {
+            let offset = u32::try_from(page).unwrap() * PAGE_LIMIT;
+            let mut items: Vec<_> = (0..PAGE_LIMIT)
+                .map(|index| unavailable(usize::try_from(offset + index + 1).unwrap()))
+                .collect();
+            if page == MAX_CATALOG_TRACK_PAGES - 1 && last_playable {
+                items[49] = track(200);
+            } else if page == MAX_CATALOG_TRACK_PAGES {
+                items[0] = track(201);
+            }
+            server.track_page(1, offset, 1000, &items);
+        }
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            let selected = resolve(&mut session, &cx, ARTIST).await;
+            if last_playable {
+                let selected = selected.unwrap();
+                assert_eq!(selected.albums_read, 1);
+                assert_eq!(selected.tracks.len(), 1);
+                assert_eq!(selected.tracks[0].track_number, Some(200));
+            } else {
+                assert!(
+                    selected
+                        .unwrap_err()
+                        .to_string()
+                        .contains("no playable tracks")
+                );
+            }
+        });
+        let calls = server.calls();
+        assert_eq!(calls.len(), 2 + MAX_CATALOG_TRACK_PAGES, "{calls:?}");
+        assert!(calls.iter().all(|call| !call.contains("offset=200")));
+    }
+}
+
+#[test]
+fn a_large_unplayable_album_preserves_one_page_for_each_later_album() {
+    let server = Server::new();
+    server.refused_top(403);
+    server.albums(&[album(1), album(1), album(2), album(3), album(4)]);
+    for offset in [0, 50, 100] {
+        let tracks: Vec<_> = (offset + 1..=offset + 50).map(unavailable).collect();
+        server.track_page(1, u32::try_from(offset).unwrap(), 1000, &tracks);
+    }
+    server.tracks(2, &[track(201)]);
+    server.tracks(3, &[track(301)]);
+    server.tracks(4, &[track(401)]);
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        let selected = resolve(&mut session, &cx, ARTIST).await.unwrap();
+        assert_eq!(selected.albums_read, MAX_CATALOG_ALBUMS);
+        assert_eq!(
+            selected
+                .tracks
+                .iter()
+                .map(|track| track.track_number)
+                .collect::<Vec<_>>(),
+            [Some(201), Some(301)]
+        );
+    });
+    let calls = server.calls();
+    assert_eq!(calls.len(), 2 + MAX_CATALOG_TRACK_PAGES, "{calls:?}");
+    assert!(calls[2].contains(&album_id(1)));
+    assert!(calls[3].contains(&album_id(1)));
+    assert!(calls[4].contains(&album_id(2)));
+    assert!(calls[5].contains(&album_id(3)));
+    assert!(
+        calls
+            .iter()
+            .all(|call| !call.contains("offset=100") && !call.contains(&album_id(4)))
+    );
+}
+
+#[test]
+fn malformed_later_track_pages_reject_the_whole_selection() {
+    for variant in 0..7 {
+        let server = Server::new();
+        server.refused_top(403);
+        server.albums(&[album(1)]);
+        server.track_page(1, 0, 3, &[track(1)]);
+        let mut later = json!({
+            "total": 3, "offset": 1, "limit": PAGE_LIMIT, "items": [track(2), track(3)],
+            "next": "https://example.invalid/never-follow-this-page",
+        });
+        match variant {
+            0 => later["offset"] = 0.into(),
+            1 => later["total"] = 4.into(),
+            2 => later["items"] = json!([]),
+            3 => later["items"] = json!([track(2), track(3), track(4)]),
+            4 => later["limit"] = 1.into(),
+            5 => later["items"][1]["uri"] = format!("spotify:track:{}", track_id(4)).into(),
+            _ => {
+                later["items"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("explicit");
+            }
+        }
+        server.set(
+            &server.fake().endpoints().album_tracks(&album_id(1), 1),
+            &later,
+        );
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            assert!(
+                matches!(
+                    resolve(&mut session, &cx, ARTIST).await,
+                    Err(SpotifyError::Decode(_))
+                ),
+                "variant {variant}"
+            );
+        });
+        assert_eq!(server.calls().len(), 4, "variant {variant}");
+    }
+}
+
+#[test]
+fn later_page_api_errors_never_publish_an_earlier_sample_and_retain_cooldown() {
+    for status in [400, 404, 429] {
+        let server = Server::new();
+        server.refused_top(403);
+        server.albums(&[album(1)]);
+        server.track_page(1, 0, 2, &[track(1)]);
+        let url = server.fake().endpoints().album_tracks(&album_id(1), 1);
+        let prefix = format!("http://{}", server.fake().addr);
+        server.fake().state.lock().unwrap().api_errors.insert(
+            url.strip_prefix(&prefix).unwrap().to_owned(),
+            (status, (status == 429).then_some(3600)),
+        );
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            assert!(matches!(
+                resolve(&mut session, &cx, ARTIST).await,
+                Err(SpotifyError::Api { status: actual, .. }) if actual == status
+            ));
+            if status == 429 {
+                assert!(session.retry_after_secs() > 3500);
+                assert!(matches!(
+                    resolve(&mut session, &cx, ARTIST).await,
+                    Err(SpotifyError::Api { status: 429, .. })
+                ));
+            }
+        });
+        assert_eq!(server.calls().len(), 4, "status {status}");
+    }
 }
 
 #[test]

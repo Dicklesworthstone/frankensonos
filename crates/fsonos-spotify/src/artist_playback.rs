@@ -20,8 +20,12 @@ use crate::session::Session;
 pub const MAX_TRACKS: usize = 10;
 /// The catalog fallback examines only the first ten albums and singles.
 pub const CATALOG_ALBUM_LIMIT: u32 = 10;
-/// At most this many distinct credited albums have their first track page read.
+/// At most this many distinct credited albums have their tracks read.
 pub const MAX_CATALOG_ALBUMS: usize = 3;
+/// Shared across those albums: at most 200 raw entries and six logical reads
+/// including the top-track refusal and album directory. Each later album keeps
+/// one page of the budget before an earlier album can use extra pages.
+pub const MAX_CATALOG_TRACK_PAGES: usize = 4;
 
 /// Where the ordered selection came from. Neither variant means full coverage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +44,7 @@ pub struct ArtistPlayback {
     pub artist_uri: String,
     pub tracks: Vec<LibraryItem>,
     pub source: SelectionSource,
-    /// Album-track pages read by the catalog fallback; zero for top tracks.
+    /// Distinct albums read by the catalog fallback; zero for top tracks.
     pub albums_read: usize,
 }
 
@@ -51,7 +55,9 @@ pub struct ArtistPlayback {
 ///
 /// All URLs are built from the active session's endpoints. Returned `next`
 /// links are never followed. Each logical read uses [`Session::get_brief`]'s
-/// existing retry/deadline policy and server-requested cooldown.
+/// existing retry/deadline policy and server-requested cooldown. The fallback
+/// spends at most [`MAX_CATALOG_TRACK_PAGES`] album-track pages, stopping at
+/// ten playable tracks and retaining album/track order within that sample.
 pub async fn resolve(
     session: &mut Session,
     cx: &Cx,
@@ -136,6 +142,38 @@ fn check_page<T>(page: &Paging<T>, limit: u32) -> Result<(), SpotifyError> {
     Ok(())
 }
 
+fn track_page(
+    page: &Paging<SimplifiedTrack>,
+    offset: u32,
+    total: Option<u32>,
+) -> Result<Option<u32>, SpotifyError> {
+    let count = u32::try_from(page.items.len()).unwrap_or(u32::MAX);
+    let end = offset.checked_add(count).ok_or_else(|| {
+        SpotifyError::Decode("artist playback received overflowing track page counters".into())
+    })?;
+    if page.offset != offset
+        || page.limit != PAGE_LIMIT
+        || count > page.limit
+        || total.is_some_and(|total| page.total != total)
+        || end > page.total
+        || (count == 0 && end < page.total)
+    {
+        return Err(SpotifyError::Decode(
+            "artist playback received inconsistent track page counters".into(),
+        ));
+    }
+    Ok((end < page.total).then_some(end))
+}
+
+fn eligible_album(album: &Album, artist_id: &str) -> bool {
+    album.restrictions.is_none()
+        && credited(&album.artists, artist_id)
+        && album
+            .album_type
+            .as_deref()
+            .is_none_or(|kind| matches!(kind, "album" | "single"))
+}
+
 fn selection(
     id: &str,
     tracks: Vec<LibraryItem>,
@@ -170,45 +208,60 @@ async fn catalog(
     let mut seen_tracks = HashSet::new();
     let mut seen_albums = HashSet::new();
     let mut albums_read = 0;
-    for album in albums.items {
-        if album.restrictions.is_some()
-            || !credited(&album.artists, artist_id)
-            || album
-                .album_type
-                .as_deref()
-                .is_some_and(|kind| !matches!(kind, "album" | "single"))
-        {
+    let mut pages_read = 0;
+    for (index, album) in albums.items.iter().enumerate() {
+        if !eligible_album(album, artist_id) {
             continue;
         }
         check_identity(Some(&album.id), &album.uri, "album")?;
         if !seen_albums.insert(album.id.clone()) {
             continue;
         }
-        let url = session.endpoints().album_tracks(&album.id, 0);
-        let body = session.get_brief(cx, &url).await?;
-        let page: Paging<SimplifiedTrack> = decode(&body, "artist album tracks")?;
-        check_page(&page, PAGE_LIMIT)?;
         albums_read += 1;
-        for track in page.items {
-            if track.is_local || track.is_playable == Some(false) || track.restrictions.is_some() {
-                continue;
+        // Preserve the old opportunity to sample each of three albums. An
+        // unplayable box set must not spend the pages of later eligible albums.
+        let remaining: HashSet<_> = albums.items[index + 1..]
+            .iter()
+            .filter(|album| eligible_album(album, artist_id) && !seen_albums.contains(&album.id))
+            .map(|album| &album.id)
+            .collect();
+        let reserved = remaining.len().min(MAX_CATALOG_ALBUMS - albums_read);
+        let allowance = MAX_CATALOG_TRACK_PAGES - pages_read - reserved;
+        let mut offset = 0;
+        let mut total = None;
+        for _ in 0..allowance {
+            let url = session.endpoints().album_tracks(&album.id, offset);
+            let body = session.get_brief(cx, &url).await?;
+            let page: Paging<SimplifiedTrack> = decode(&body, "artist album tracks")?;
+            let next = track_page(&page, offset, total)?;
+            total = Some(page.total);
+            pages_read += 1;
+            for track in page.items {
+                if track.is_local
+                    || track.is_playable == Some(false)
+                    || track.restrictions.is_some()
+                {
+                    continue;
+                }
+                check_identity(track.id.as_deref(), &track.uri, "track")?;
+                if !credited(&track.artists, artist_id) || !seen_tracks.insert(track.uri.clone()) {
+                    continue;
+                }
+                if let Some(mut item) = album.library_item(&track) {
+                    item.origin = Origin::Taste;
+                    tracks.push(item);
+                }
+                if tracks.len() == MAX_TRACKS {
+                    return selection(
+                        artist_id,
+                        tracks,
+                        SelectionSource::CatalogSample,
+                        albums_read,
+                    );
+                }
             }
-            check_identity(track.id.as_deref(), &track.uri, "track")?;
-            if !credited(&track.artists, artist_id) || !seen_tracks.insert(track.uri.clone()) {
-                continue;
-            }
-            if let Some(mut item) = album.library_item(&track) {
-                item.origin = Origin::Taste;
-                tracks.push(item);
-            }
-            if tracks.len() == MAX_TRACKS {
-                return selection(
-                    artist_id,
-                    tracks,
-                    SelectionSource::CatalogSample,
-                    albums_read,
-                );
-            }
+            let Some(next) = next else { break };
+            offset = next;
         }
         if albums_read == MAX_CATALOG_ALBUMS {
             break;

@@ -1287,6 +1287,15 @@ speaker changes. Missing authorization or an invalid selection leaves playback
 and levels intact. See [`docs/ARTIST_PLAYBACK.md`](docs/ARTIST_PLAYBACK.md) for
 scope, partial-failure behavior and validation status.
 
+The artist fallback can now continue through later track pages when an album's
+opening entries are unavailable, uncredited or repeated. Four total track pages
+(200 raw rows) are shared across at most three credited albums, retaining one
+page for each later eligible album. Same-album canonical requests, raw offsets
+and stable totals preserve order and reject inconsistent continuation; a later
+API error fails the entire selection. Successful empty top-track responses
+still do not authorize fallback. Localhost regressions cover the positive
+continuation, fair album budget and later-page failures.
+
 Show links now use the same guarded play/next/append path. A read-only show
 document supplies its identity and first episode page; the resolver selects
 up to ten distinct playable episodes in provider order. It can read up to three
