@@ -2373,6 +2373,17 @@ failures retain their existing retry/backoff behavior. A dead live model
 withdraws readiness and callback URLs, disconnects subscribers and retains its
 last observations with an explicit diagnostic.
 
+Shutdown also closes admission to the shared HTTP/MCP call workers before
+cleanup. Already accepted calls remain tracked through client disconnects,
+dropped responses and panics, and share a 60-second deadline with announcement
+recovery, measured from admission closing. Listeners and the live model remain
+available while this work drains. The daemon
+keeps its discovery file until that drain ends, so automatic CLI calls receive
+the stopping daemon's refusal instead of falling back to direct speaker writes.
+Work still pending at the deadline makes shutdown fail visibly; an uncertain
+command is never replayed. This is the request/recovery drain budget, not a
+new bound on every preceding scheduler or network cleanup step.
+
 ### 12.15 Room aliases and smart targets
 
 [`b-room-aliases`, `d-house-verbs`] `aliases.toml` (`kitchen` → "Kitchen",

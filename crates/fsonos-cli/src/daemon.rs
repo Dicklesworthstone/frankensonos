@@ -502,12 +502,15 @@ pub fn run(global: &GlobalArgs, args: &ServeArgs, scheduler: &SchedulerArgs) -> 
     if let Err(error) = &outcome {
         tracing::error!("stopping the daemon after a worker failure: {error:#}");
     }
+    // Fence every HTTP/MCP/bridge worker before any shutdown cleanup. An
+    // already admitted mutation keeps its place even if its client leaves.
+    fsonos_api::off_thread::stop_accepting();
+    let drain_deadline = Instant::now() + ANNOUNCE_DRAIN;
     eprintln!("fsonos serve: stopping");
     // Close admission before draining workers or listeners: queued clips and
     // speech synthesis must not outlive shutdown or begin another interruption.
     // Active clips use their ordinary ownership-checked restoration path.
     surface.stop_announcements();
-    crate::remote::remove_daemon_file(&data_dir, std::process::id());
     // Stop new queue maintenance before restoring fades and announcements.
     // In-flight I/O is never replayed and cannot hold shutdown indefinitely.
     if let Err(error) = background.shutdown()
@@ -522,6 +525,26 @@ pub fn run(global: &GlobalArgs, args: &ServeArgs, scheduler: &SchedulerArgs) -> 
             outcome = Err(error);
         }
     }
+    // Keep the live model and serving runtimes available while accepted calls
+    // finish their writes and receipts. This shares the existing
+    // announcement recovery deadline rather than extending the stop budget.
+    if !drain_requests(
+        || {
+            (
+                surface.announcements_pending(),
+                fsonos_api::off_thread::pending(),
+            )
+        },
+        drain_deadline.saturating_duration_since(Instant::now()),
+    ) && outcome.is_ok()
+    {
+        outcome = Err(anyhow::anyhow!(
+            "the shutdown deadline expired with accepted work still in flight; its outcome is uncertain"
+        ));
+    }
+    // Keep automatic CLI calls on this daemon until its work drains. Removing
+    // the address earlier would send them into direct LAN mode during cleanup.
+    crate::remote::remove_daemon_file(&data_dir, std::process::id());
     stop_http(&http);
     stop_http(&bridge);
     if let Some(watching) = tailnet_watch
@@ -530,8 +553,6 @@ pub fn run(global: &GlobalArgs, args: &ServeArgs, scheduler: &SchedulerArgs) -> 
         tracing::warn!("the Tailscale ownership/listener watcher stopped with a panic");
     }
     stop_mcp(&mut mcp);
-    // Announcements in flight put the music back before the process ends.
-    drain_announcements(|| surface.announcements_pending(), ANNOUNCE_DRAIN);
     // The surfaces hold the model weakly: this ends every subscription.
     drop(live);
     warning_file::finish(&data_dir, counting);
@@ -627,24 +648,31 @@ fn record_daemon(
     }
 }
 
-/// How long a stopping daemon waits for announcements in flight to put the
-/// music back after cancellation. This bounds recovery, not clip playback.
+/// The shared deadline for accepted calls to finish and announcements to put
+/// the music back after cancellation. Starts when call admission closes; it
+/// bounds shutdown recovery, not clip playback or an individual request.
 const ANNOUNCE_DRAIN: Duration = Duration::from_secs(60);
 /// Seconds a service manager should give a stopping daemon before killing
 /// it: the drain, then time to cancel its event subscriptions (launchd's
 /// `ExitTimeOut`, systemd's `TimeoutStopSec`; see `fsonos service`).
 pub const STOP_SECS: u64 = ANNOUNCE_DRAIN.as_secs() + 30;
 
-/// Wait until no announcement is pending (`pending` says how many), at most
-/// `wait`. Answers whether they all finished.
-fn drain_announcements(pending: impl Fn() -> u64, wait: Duration) -> bool {
+/// Wait for announcements and accepted call workers together, at most `wait`.
+/// Both admissions must already be closed. A client disconnect does not remove
+/// its worker from this count while the worker can still change the speakers.
+fn drain_requests(pending: impl Fn() -> (u64, usize), wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
     loop {
-        if pending() == 0 {
+        let (announcements, calls) = pending();
+        if announcements == 0 && calls == 0 {
             return true;
         }
         if Instant::now() >= deadline {
-            tracing::warn!("stopping with an announcement still in flight");
+            tracing::warn!(
+                announcements,
+                calls,
+                "stopping with accepted work still in flight; outcomes are uncertain"
+            );
             return false;
         }
         thread::sleep(Duration::from_millis(100));
@@ -1014,18 +1042,32 @@ mod tests {
     }
 
     #[test]
-    fn a_stopping_daemon_waits_for_announcements_but_not_forever() {
+    fn a_stopping_daemon_drains_announcements_and_calls_with_one_deadline() {
         // Two in flight, done one after the other.
         let checks = AtomicU64::new(0);
         let finishing = || 2u64.saturating_sub(checks.fetch_add(1, Ordering::SeqCst));
-        assert!(drain_announcements(finishing, Duration::from_secs(5)));
+        assert!(drain_requests(|| (finishing(), 0), Duration::from_secs(5)));
         assert_eq!(checks.load(Ordering::SeqCst), 3);
-        // One that never ends is given up on.
-        let started = Instant::now();
-        assert!(!drain_announcements(|| 1, Duration::from_millis(250)));
-        assert!(started.elapsed() >= Duration::from_millis(250));
+        // Either kind of unfinished work keeps the drain open, but neither
+        // can extend its one overall deadline.
+        for pending in [(1, 0), (0, 1), (1, 1)] {
+            let started = Instant::now();
+            assert!(!drain_requests(|| pending, Duration::from_millis(100)));
+            assert!(started.elapsed() >= Duration::from_millis(100));
+        }
+        let checks = AtomicU64::new(0);
+        assert!(drain_requests(
+            || match checks.fetch_add(1, Ordering::SeqCst) {
+                0 => (1, 1),
+                1 => (0, 1),
+                _ => (0, 0),
+            },
+            Duration::from_secs(5),
+        ));
+        assert_eq!(checks.load(Ordering::SeqCst), 3);
         // Nothing in flight: no wait.
-        assert!(drain_announcements(|| 0, Duration::ZERO));
+        assert!(drain_requests(|| (0, 0), Duration::ZERO));
+        assert!(!drain_requests(|| (0, 1), Duration::ZERO));
     }
 
     #[test]

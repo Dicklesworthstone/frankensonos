@@ -212,6 +212,23 @@ themselves trigger a process restart. A dead event worker retires its callback
 addresses and readiness and closes event streams instead of keeping a healthy
 snapshot indefinitely. No failed speaker command is replayed by the supervisor.
 
+On an orderly stop, the daemon closes admission to its shared HTTP/MCP call
+workers before cleanup. Already accepted work keeps its reservation until the
+worker finishes, even if its client disconnects or its response future is
+dropped. New work receives `NOT_READY` without starting a speaker command.
+Accepted calls and announcement recovery share a 60-second drain deadline,
+measured from admission closing; the listeners and live model remain available
+while this work drains. A remaining call
+or recovery at the deadline produces a failed shutdown instead of a clean
+completion. The drain budget does not bound every preceding scheduler or
+network cleanup step.
+
+The daemon also retains `daemon.json` until draining ends. Automatic CLI
+commands therefore keep reaching the stopping daemon and its explicit refusal,
+instead of falling back to direct speaker control while earlier commands are
+still running. A lost reply remains uncertain: inspect playback and the action
+log before another command. Shutdown never automatically replays accepted work.
+
 A DJ that was playing keeps playing across a restart: serve keeps its queues
 in `dj-feeds.json` in the data directory and feeds them on, unless the queue
 was cleared or replaced meanwhile. Sleep timers carry over the same way, in
