@@ -138,6 +138,14 @@ change.
 Competing account changes or advanced receipts reject the entire stale
 publication.
 
+A full refresh that consumes retained playlist denials publishes that evidence
+before writing newly discovered artist genres. Those optional metadata writes
+also advance the catalog revision; delaying them prevents the refresh from
+invalidating its own retained observation. Cached tags remain usable, and the
+existing bounded genre continuation fills missing tags after publication,
+including after a restart. Fresh observations that need no retained revision
+continue to enrich genres in the same full refresh.
+
 Saved-library checkpoints include unavailable identities in their page proofs.
 Version 2 checkpoints verify those identities when resuming; an older private
 checkpoint restarts intake without replacing the public library. Evidence is

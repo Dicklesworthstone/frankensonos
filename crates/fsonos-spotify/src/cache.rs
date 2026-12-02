@@ -347,12 +347,13 @@ async fn sync_library_observed<S: Store + ?Sized>(
     // but neither can revoke a provider denial accepted by an earlier read.
     items.retain(|item| !unavailable.contains(&item.source_uri));
     taste.weigh(&mut items);
-    let genres = if availability.unavailable_albums.is_empty() {
+    let genres = if availability.expected_revision.is_none() {
         tag_genres(session, cx, store, &mut items, now).await
     } else {
         // Optional catalog writes would invalidate this pass's negative
-        // evidence. Reuse known tags; the normal genre continuation fills the
-        // remainder after the essential snapshot has committed.
+        // album or retained playlist evidence. Reuse known tags; the normal
+        // genre continuation fills the remainder after the essential snapshot
+        // has committed under its original catalog receipt.
         let cached = crate::genres::cached_genres(store, &items);
         crate::genres::apply_genres(&cached, &mut items);
         GenreRead {

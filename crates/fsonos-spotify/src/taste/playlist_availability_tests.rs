@@ -113,6 +113,113 @@ fn playlist_denials_survive_interrupted_publication_without_replaying_after_ackn
 }
 
 #[test]
+fn full_refresh_publishes_retained_denials_before_optional_genre_writes() {
+    for interrupted in [false, true] {
+        let server = Server::new();
+        populate(&server, "stable", 160, 0);
+        server.set(
+            "/v1/me/tracks",
+            page(vec![json!({ "track": track(900) })], 0, None),
+        );
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let file = server.data.join("playlist-denial-genre-publication.db");
+            let mut store = SqliteStore::open(&file).unwrap();
+            full(&server, &cx, &mut store).await;
+            let denied_uri = "spotify:track:TestTrack900";
+            assert!(pool_from_store(&store).unwrap().get(denied_uri).is_some());
+
+            let mut denied = track(900);
+            denied["is_playable"] = json!(false);
+            let mut entries = vec![json!({ "item": denied })];
+            entries.extend((151..160).map(|number| json!({ "item": track(number) })));
+            server.set(
+                &format!("/v1/playlists/{ID}/items?offset=150"),
+                json!({ "items": entries, "offset": 150, "total": 160, "next": null }),
+            );
+            if interrupted {
+                let owner = store.spotify_library_owner().unwrap().unwrap();
+                let mut session = server.session(&cx, PLAYLIST_SCOPE);
+                let (taste, _) = read_pending_playlists(
+                    &mut session,
+                    &cx,
+                    &mut store,
+                    &owner,
+                    chrono::Utc::now().timestamp(),
+                )
+                .await;
+                assert_eq!(
+                    taste
+                        .pending_playlist_denials(store.library_catalog_revision().unwrap())
+                        .unwrap(),
+                    [denied_uri]
+                );
+                // The private window survives a stop before publication. The
+                // next full refresh rechecks its prefix, retaining the denial
+                // from the later, already verified portion of this snapshot.
+                store.close().unwrap();
+                store = SqliteStore::open(&file).unwrap();
+            }
+
+            let mut saved = track(901);
+            saved["artists"] = json!([{ "id": "NewGenreArtist", "name": "New performer" }]);
+            server.set(
+                "/v1/me/tracks",
+                page(vec![json!({ "track": saved })], 0, None),
+            );
+            let artist_route = "/v1/artists/NewGenreArtist";
+            server.set(
+                artist_route,
+                json!({ "id": "NewGenreArtist", "name": "New performer", "genres": ["jazz"] }),
+            );
+            let done = full(&server, &cx, &mut store).await;
+            assert_eq!(
+                store.spotify_unavailable_tracks().unwrap(),
+                std::collections::HashSet::from([denied_uri.into()])
+            );
+            let pool = pool_from_store(&store).unwrap();
+            assert!(pool.get(denied_uri).is_none());
+            let proof: Value =
+                serde_json::from_str(&store.playlist_progress(OWNER, URI).unwrap().unwrap())
+                    .unwrap();
+            assert_eq!(proof["applied"], true);
+            assert!(proof.get("unavailable").is_none());
+            assert_eq!(
+                server.calls(artist_route).len(),
+                usize::from(!interrupted),
+                "only retained negative evidence defers optional metadata writes"
+            );
+            assert_eq!(done.genre_continuation.pending, usize::from(interrupted));
+            store.close().unwrap();
+
+            let mut store = SqliteStore::open(&file).unwrap();
+            let mut session = server.session(&cx, PLAYLIST_SCOPE);
+            let enriched = crate::cache::continue_genres(
+                &mut session,
+                &cx,
+                &mut store,
+                Some(&done.genre_continuation),
+            )
+            .await
+            .unwrap();
+            assert_eq!(enriched.genre_continuation.pending, 0);
+            assert_eq!(server.calls(artist_route).len(), 1);
+            assert!(
+                pool_from_store(&store)
+                    .unwrap()
+                    .get("spotify:track:TestTrack901")
+                    .unwrap()
+                    .genres
+                    .iter()
+                    .any(|genre| genre == "jazz")
+            );
+            assert!(pool_from_store(&store).unwrap().get(denied_uri).is_none());
+            store.close().unwrap();
+        });
+    }
+}
+
+#[test]
 fn playlist_denials_cannot_outlive_their_exact_publication_proof() {
     for changed_account in [false, true] {
         let server = Server::new();
