@@ -2347,6 +2347,14 @@ simulator regressions cover complete playlist/favorite lifecycles, matching
 revisions after recovery, and refusal before writes when identity evidence
 is missing, ambiguous or changed.
 
+Snapshot capture and its completion check now retain the same verified
+endpoint repair rather than reapplying a lagging Location to the live view.
+Scene capture/regrouping and native-playlist source readiness, queue replacement
+undo, and announcement admission, handoff and durable restoration share that
+proof. S1/S2 workflow regressions cover complete capture/restore, grouped scene
+application, original queue/position/order restoration and checkpointed
+announcements, with mismatched endpoint identities refused before writes.
+
 Playback source/queue starts and resume verify that the addressed endpoint
 belongs to the retained coordinator before the first write. Silent loading and
 its prerequisite pause share the same coherent-topology check. The coordinator's

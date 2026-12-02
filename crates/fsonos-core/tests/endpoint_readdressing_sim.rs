@@ -18,6 +18,8 @@ use std::time::Duration;
 
 #[path = "endpoint_readdressing_sim/native_catalog.rs"]
 mod native_catalog;
+#[path = "endpoint_readdressing_sim/workflows.rs"]
+mod workflows;
 #[path = "endpoint_readdressing_sim/wrapped_commands.rs"]
 mod wrapped_commands;
 

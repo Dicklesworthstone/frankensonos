@@ -1,8 +1,8 @@
 //! A household-wide response must identify its witness at the contacted
 //! address before it can authorize an announcement or its restoration.
 
+use crate::topology::read_at;
 use crate::{CoreError, HouseholdState, Room};
-use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{Player, PlayerId};
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ pub(super) fn read<T: Transport + ?Sized>(
     household: &HouseholdState,
     responder: &Player,
 ) -> Result<HouseholdState, CoreError> {
-    let topology = get_zone_group_state(transport, responder.ip)?;
+    let topology = read_at(transport, responder.ip, &responder.id)?;
     crate::topology::validate_response(&topology, &responder.id)?;
     if !topology
         .groups

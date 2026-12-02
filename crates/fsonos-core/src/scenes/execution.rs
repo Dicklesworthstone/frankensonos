@@ -5,7 +5,7 @@ use super::{
     ApplyOptions, HouseholdState, Room, SceneOp, ScenePlan, SceneReport, fade_players,
     fade_volumes, leads, run, silence_starting,
 };
-use fsonos_proto::topology::{ZoneGroupState, get_zone_group_state};
+use fsonos_proto::topology::ZoneGroupState;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::PlayerId;
 use std::collections::{HashMap, HashSet};
@@ -233,7 +233,7 @@ fn confirm<T: Transport + ?Sized>(
     loop {
         let mut failed = Vec::new();
         for (responder, host) in &hosts {
-            let observation = get_zone_group_state(t, *host)
+            let observation = crate::topology::read_at(t, *host, responder)
                 .and_then(|topology| candidate(live, index, responder, *host, &topology));
             match observation {
                 Ok(household) => {

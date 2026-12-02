@@ -3,11 +3,12 @@
 use super::unavailable;
 use crate::scenes::queue_backup::{self, Owner};
 use crate::snapshot::{MemberLevel, SnapshotSource, ZoneSnapshot};
+use crate::topology::read_at;
 use crate::{CoreError, HouseholdState, control};
 use fsonos_proto::content::{self, BrowseFlag, QUEUE};
 use fsonos_proto::control as soap;
 use fsonos_proto::didl::spotify_uri_from_renderer_uri;
-use fsonos_proto::topology::{ZoneMember, get_zone_group_state};
+use fsonos_proto::topology::ZoneMember;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{HouseholdId, PlayMode, PlayerId, TransportState};
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ impl Binding {
             .find(|house| house.player(coordinator).is_some())
             .ok_or_else(|| unavailable("the queue coordinator is missing"))?;
         let host = control::locate(households, coordinator)?.ip;
-        let topology = get_zone_group_state(t, host)?;
+        let topology = read_at(t, host, coordinator)?;
         let mut groups = topology
             .groups
             .iter()

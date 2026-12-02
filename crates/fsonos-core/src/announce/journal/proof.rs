@@ -1,12 +1,13 @@
 //! Fresh physical, group and clip evidence on both sides of a durable claim.
 
 use super::{
-    AnnouncementRecovery, ClipObservation, CoreError, GroupPlan, HouseholdState, PlayerId, Transport,
-    TransportState, recovery, soap,
+    AnnouncementRecovery, ClipObservation, CoreError, GroupPlan, HouseholdState, PlayerId,
+    Transport, TransportState, recovery, soap,
 };
 use crate::Room;
+use crate::topology::read_at;
 use fsonos_proto::didl::equivalent_metadata;
-use fsonos_proto::topology::{ZoneGroupState, get_zone_group_state};
+use fsonos_proto::topology::ZoneGroupState;
 use fsonos_types::ZoneGroup;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -55,7 +56,7 @@ impl Physical {
             .player(&plan.lead)
             .ok_or_else(|| changed("the lead disappeared"))?
             .ip;
-        let topology = get_zone_group_state(t, host)?;
+        let topology = read_at(t, host, &plan.lead)?;
         crate::topology::validate_response(&topology, &plan.lead)?;
         let mut identities = Vec::new();
         for id in affected(household, plan)
@@ -266,7 +267,7 @@ impl Physical {
         t: &T,
         record: &AnnouncementRecovery,
     ) -> Result<ZoneGroupState, CoreError> {
-        let topology = get_zone_group_state(t, self.host(&record.plan.lead)?)?;
+        let topology = read_at(t, self.host(&record.plan.lead)?, &record.plan.lead)?;
         self.verify(&topology, &record.before, &record.plan)?;
         Ok(topology)
     }
@@ -378,7 +379,10 @@ impl AnnouncementRecovery {
             Ok(ClipObservation {
                 last: last.state,
                 began: [first.state, last.state].into_iter().any(|state| {
-                    matches!(state, TransportState::Playing | TransportState::Transitioning)
+                    matches!(
+                        state,
+                        TransportState::Playing | TransportState::Transitioning
+                    )
                 }),
                 failed: first.status == "ERROR_OCCURRED" || last.status == "ERROR_OCCURRED",
             })

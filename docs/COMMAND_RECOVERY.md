@@ -197,6 +197,16 @@ an unavailable, ambiguous or conflicting description prevents catalog writes.
 The `native_catalog` S1/S2 regressions exercise complete playlist and favorite
 lifecycles and compare their revisions with a fresh matching topology.
 
+Snapshot capture now retains that verified endpoint instead of replacing it
+with the stale Location when it applies the topology. Both sides of a capture
+must still prove the contacted coordinator and complete group. Scene capture,
+scene regrouping and native-playlist readiness, queue-replacement undo, and
+announcement admission, handoff and durable restoration use the same endpoint
+proof. This lets those workflows complete after discovery has repaired the
+address; it adds no mutation retry or authority to use a different player.
+The `workflows` S1/S2 regressions cover read-only captures, scene grouping,
+source/level restoration, complete queue undo and checkpointed announcements.
+
 The S1/S2 regressions in `endpoint_readdressing_sim` cover DHCP recovery,
 direct and ordered queue starts, stale Location catch-up, unavailable or
 ambiguous descriptions, reused addresses, conflicting members, coordinator

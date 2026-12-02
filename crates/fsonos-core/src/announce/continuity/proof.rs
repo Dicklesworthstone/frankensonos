@@ -1,11 +1,12 @@
 //! Identity and playback evidence for native announcement handoffs.
 
+use crate::topology::read_at;
 use crate::{CoreError, HouseholdState, Room};
 use fsonos_proto::content::{self, BrowseFlag};
 use fsonos_proto::control::{self as soap, MediaInfo, PositionInfo};
 use fsonos_proto::didl::spotify_uri_from_renderer_uri;
 use fsonos_proto::play_mode::get_play_mode;
-use fsonos_proto::topology::{ZoneGroupState, get_zone_group_state};
+use fsonos_proto::topology::ZoneGroupState;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{PlayMode, PlayerId, TransportState};
 use std::collections::HashSet;
@@ -139,7 +140,7 @@ impl Binding {
             .player(coordinator)
             .ok_or_else(|| changed("the original coordinator disappeared"))?
             .ip;
-        let topology = get_zone_group_state(t, host)?;
+        let topology = read_at(t, host, coordinator)?;
         let mut identities = Vec::new();
         for player in &members {
             let known = household
@@ -281,17 +282,17 @@ impl Binding {
             .iter()
             .find(|id| id.host != host && own.is_none_or(|room| !room.players.contains(&id.player)))
             .or_else(|| self.identities.iter().find(|id| id.host != host));
-        let hosts = [Some(host), other.map(|id| id.host)];
+        let hosts = [Some((witness, host)), other.map(|id| (&id.player, id.host))];
         let started = Instant::now();
         let mut read_any = false;
         let mut last = changed("no original player answered");
         loop {
-            for host in hosts.into_iter().flatten() {
+            for (responder, host) in hosts.into_iter().flatten() {
                 if transition && read_any && started.elapsed() >= GROUP_WAIT {
                     return Err(last);
                 }
                 read_any = true;
-                let topology = match get_zone_group_state(t, host) {
+                let topology = match read_at(t, host, responder) {
                     Ok(topology) => topology,
                     Err(error) => {
                         last = error.into();

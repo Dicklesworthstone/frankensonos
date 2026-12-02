@@ -3,8 +3,8 @@
 
 use super::{SceneHooks, SceneOp, ScenePlan, sources};
 use crate::favorites::{self, Favorite};
+use crate::topology::read_at;
 use crate::{CoreError, HouseholdState, control, playlists};
-use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{HouseholdId, PlayerId};
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,7 @@ fn catalog_entry<T: Transport + ?Sized>(
     // The prospective coordinator may currently be a group member. Prove
     // its address/identity without requiring a regroup during this read.
     let identity = || -> Result<Option<u32>, CoreError> {
-        let state = get_zone_group_state(t, host)?;
+        let state = read_at(t, host, player)?;
         let mut members = state
             .groups
             .iter()

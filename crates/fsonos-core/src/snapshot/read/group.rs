@@ -2,9 +2,10 @@
 //! Unrelated groups and XML member ordering do not invalidate its snapshot.
 
 use super::{changed, ip};
+use crate::topology::read_at;
 use crate::{CoreError, HouseholdState};
 use fsonos_proto::Transport;
-use fsonos_proto::topology::{ZoneGroupInfo, ZoneGroupState, ZoneMember, get_zone_group_state};
+use fsonos_proto::topology::{ZoneGroupInfo, ZoneGroupState, ZoneMember};
 use fsonos_types::PlayerId;
 use std::net::IpAddr;
 
@@ -16,7 +17,13 @@ impl Group {
         known: &HouseholdState,
         coordinator: &PlayerId,
     ) -> Result<(HouseholdState, Self), CoreError> {
-        let topology = get_zone_group_state(t, ip(known, coordinator)?)?;
+        let host = ip(known, coordinator)?;
+        // Discovery can precede the player's advertised Location. Verify that
+        // endpoint before folding topology, so capture keeps the repaired IP.
+        let topology = read_at(t, host, coordinator)?;
+        if !crate::topology::coordinator_at(&topology, host, coordinator)? {
+            return Err(changed());
+        }
         let group = canonical(&topology, coordinator).ok_or_else(changed)?;
         let mut fresh = known.clone();
         fresh.apply_topology(&topology);
@@ -34,8 +41,11 @@ impl Group {
         t: &T,
         host: IpAddr,
     ) -> Result<bool, CoreError> {
-        let topology = get_zone_group_state(t, host)?;
-        Ok(canonical(&topology, &self.0.coordinator).as_ref() == Some(&self.0))
+        let topology = read_at(t, host, &self.0.coordinator)?;
+        Ok(
+            crate::topology::coordinator_at(&topology, host, &self.0.coordinator)?
+                && canonical(&topology, &self.0.coordinator).as_ref() == Some(&self.0),
+        )
     }
 }
 
