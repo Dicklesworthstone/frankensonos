@@ -160,12 +160,15 @@ impl Server {
                             {
                                 change();
                             }
-                            if let Some(&status) = state.refused.get(path(uri)) {
-                                return response(status, "{}").with_header("Retry-After", "3600");
-                            }
                             let offset_route = parameter(uri, "offset")
                                 .ok()
                                 .map(|offset| format!("{}?offset={offset}", path(uri)));
+                            if let Some(&status) = state.refused.get(uri)
+                                .or_else(|| offset_route.as_ref().and_then(|route| state.refused.get(route)))
+                                .or_else(|| state.refused.get(path(uri)))
+                            {
+                                return response(status, "{}").with_header("Retry-After", "3600");
+                            }
                             match state
                                 .pages
                                 .get(uri)
@@ -360,6 +363,7 @@ fn exact_page_budget_completion_is_distinct_from_an_unfinished_read() {
                 read: &mut read,
                 owner: None,
                 receipt: None,
+                cache_genres: true,
             };
             let first = first.replace(API, &server.endpoints.api);
             assert_eq!(reader.page::<u32>(&first, "top tracks", 2).await, [1, 2]);

@@ -105,6 +105,7 @@ impl Store for FailingStore {
         fn save_groups( &mut self, household: &str, groups: &[ZoneGroup], updated: i64, ) -> Result<(), StoreError>;
         fn cached_groups(&self, household: &str) -> Result<Vec<ZoneGroup>, StoreError>;
         fn upsert_library(&mut self, entries: &[LibraryEntry]) -> Result<(), StoreError>;
+        fn library_catalog_revision(&self) -> Result<Option<u64>, StoreError>;
         fn spotify_library_owner(&self) -> Result<Option<SpotifyLibraryOwner>, StoreError>;
         fn spotify_unavailable_tracks(&self) -> Result<std::collections::HashSet<String>, StoreError>;
         fn spotify_artist_discovery(&self, owner: &SpotifyLibraryOwner) -> Result<Option<String>, StoreError>;
@@ -130,6 +131,7 @@ impl Store for FailingStore {
         fn feedback( &self, key: FeedbackKey<'_>, window: Range<i64>, ) -> Result<Vec<Feedback>, StoreError>;
         fn feedback_between(&self, window: Range<i64>) -> Result<Vec<Feedback>, StoreError>;
         fn save_album_tracks( &mut self, album_uri: &str, tracks: &[AlbumTrack], fetched_at: i64, ) -> Result<(), StoreError>;
+        fn publish_spotify_album(&mut self, owner: Option<&SpotifyLibraryOwner>, expected_revision: u64, publication: &fsonos_core::store::SpotifyAlbumPublication) -> Result<bool, StoreError>;
         fn album_tracks(&self, album_uri: &str) -> Result<Option<CachedAlbum>, StoreError>;
         fn save_album_misses(&mut self, misses: &[(String, i64)]) -> Result<(), StoreError>;
         fn album_misses(&self) -> Result<Vec<(String, i64)>, StoreError>;

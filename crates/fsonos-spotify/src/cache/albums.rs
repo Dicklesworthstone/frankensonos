@@ -14,7 +14,7 @@ use crate::session::Session;
 use crate::taste::PlaylistContinuation;
 use crate::works::group_works;
 use asupersync::Cx;
-use fsonos_core::store::{SpotifyLibraryOwner, Store};
+use fsonos_core::store::{SpotifyAlbumPublication, SpotifyLibraryOwner, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -313,18 +313,22 @@ async fn read_pages<S: Store + ?Sized>(
 ) -> Result<(), SpotifyError> {
     let at = now();
     let order = state.order(albums, at);
-    let mut misses = AlbumMisses::load(store, at)?;
     let mut requests = 0;
     'albums: for uri in order {
         if requests >= ALBUM_PAGE_BUDGET {
             break;
         }
+        let Some(revision) = store.library_catalog_revision()? else {
+            notes.push("album completion paused: catalog publication cannot be fenced".into());
+            break;
+        };
         state.cursor = Some(uri.clone());
         let mut part = state
             .partial
             .take()
             .filter(|part| part.uri == uri)
             .unwrap_or_else(|| PartialAlbum::new(uri.clone(), at));
+        part.observe_catalog(revision);
         // One root check per resumed pass leaves seven requests for forward
         // intake or verification. Persisted verification never starts over
         // merely because this pass used its request allowance.
@@ -335,12 +339,20 @@ async fn read_pages<S: Store + ?Sized>(
                 state.changed_owner();
                 break 'albums;
             }
+            if store.library_catalog_revision()? != Some(revision) {
+                notes.push("album completion paused: the accepted catalog changed".into());
+                break 'albums;
+            }
             if !root_pending && part.ready() {
-                if publish_complete(store, &part, at, &mut misses, state, notes) {
+                if publish_complete(store, &part, at, receipt, revision, state, notes) {
                     break;
                 }
-                state.partial = Some(part);
-                state.advanced = advanced;
+                // A storage failure keeps verified work for retry. A newer
+                // catalog observation invalidates this pass's publication.
+                if store.library_catalog_revision()? == Some(revision) {
+                    state.partial = Some(part);
+                    state.advanced = advanced;
+                }
                 break 'albums;
             }
             if requests >= ALBUM_PAGE_BUDGET {
@@ -400,7 +412,9 @@ async fn read_pages<S: Store + ?Sized>(
                     ) {
                         // A definite disappearance replaces the old list too.
                         // A failed cache write keeps it due and makes no miss.
-                        publish_missing(store, &uri, at, &mut misses, state, notes);
+                        if !publish_missing(store, &uri, at, receipt, revision, state, notes) {
+                            break 'albums;
+                        }
                     }
                     // Malformed or rejected reads cannot replace the last
                     // completed list or establish a week-long negative cache.
@@ -411,35 +425,45 @@ async fn read_pages<S: Store + ?Sized>(
             }
         }
     }
-    if !state.requires_refresh && store.spotify_library_owner()?.as_ref() == Some(receipt) {
-        misses.save(store, at)?;
-    } else {
+    // Every accepted album commits only its own miss with its list. Replacing
+    // a pass-start miss map here could erase a newer saved-library absence.
+    if store.spotify_library_owner()?.as_ref() != Some(receipt) {
         state.changed_owner();
     }
     Ok(())
 }
 
-/// Return false only when the completed metadata must remain private for a
-/// later cache-write attempt. Owner and proof checks precede this call.
+/// Return false when metadata remains private because storage failed or the
+/// owner/catalog receipt changed. The list and its retry state commit together.
 fn publish_complete<S: Store + ?Sized>(
     store: &mut S,
     part: &PartialAlbum,
     at: i64,
-    misses: &mut AlbumMisses,
+    receipt: &SpotifyLibraryOwner,
+    revision: u64,
     state: &mut AlbumContinuation,
     notes: &mut Vec<String>,
 ) -> bool {
     let uri = &part.uri;
     let mut tracks = part.album_tracks();
     tracks.sort_by_key(|track| (track.disc_number, track.track_number));
-    match store.save_album_tracks(uri, &tracks, at) {
-        Ok(()) => {
-            if tracks.is_empty() {
-                misses.record(uri, at);
+    let publication = SpotifyAlbumPublication {
+        album_uri: uri.clone(),
+        retry_at: tracks.is_empty().then(|| at.saturating_add(crate::expand::MISS_RETRY_SECS)),
+        tracks,
+        fetched_at: at,
+    };
+    match store.publish_spotify_album(Some(receipt), revision, &publication) {
+        Ok(true) => {
+            if publication.tracks.is_empty() {
                 notes.push(format!("{uri}: no playable album tracks"));
             }
             state.completed += 1;
             true
+        }
+        Ok(false) => {
+            notes.push(format!("{uri}: album publication changed during the read"));
+            false
         }
         Err(error) => {
             notes.push(format!("{uri}: {error}"));
@@ -452,17 +476,29 @@ fn publish_missing<S: Store + ?Sized>(
     store: &mut S,
     uri: &str,
     at: i64,
-    misses: &mut AlbumMisses,
+    receipt: &SpotifyLibraryOwner,
+    revision: u64,
     state: &mut AlbumContinuation,
     notes: &mut Vec<String>,
-) {
-    match store.save_album_tracks(uri, &[], at) {
-        Ok(()) => {
-            misses.record(uri, at);
+) -> bool {
+    let publication = SpotifyAlbumPublication {
+        album_uri: uri.to_owned(),
+        tracks: Vec::new(),
+        fetched_at: at,
+        retry_at: Some(at.saturating_add(crate::expand::MISS_RETRY_SECS)),
+    };
+    match store.publish_spotify_album(Some(receipt), revision, &publication) {
+        Ok(true) => {
             state.completed += 1;
+            true
         }
-        Err(error) => notes.push(format!(
-            "{uri}: could not retire the missing album cache: {error}"
-        )),
+        Ok(false) => {
+            notes.push(format!("{uri}: album publication changed during the read"));
+            false
+        }
+        Err(error) => {
+            notes.push(format!("{uri}: could not retire the missing album cache: {error}"));
+            false
+        }
     }
 }

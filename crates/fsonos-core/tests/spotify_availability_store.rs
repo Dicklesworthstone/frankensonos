@@ -37,6 +37,7 @@ fn delta(available: &[&str], unavailable: &[&str]) -> SpotifyAvailability {
         available: available.iter().map(|uri| (*uri).into()).collect(),
         unavailable: unavailable.iter().map(|uri| (*uri).into()).collect(),
         expected_revision: None,
+        ..SpotifyAvailability::default()
     }
 }
 
@@ -757,6 +758,7 @@ fn oversized_availability_does_not_consume_a_completed_proof() {
         available: vec![String::new(); MAX_SPOTIFY_AVAILABILITY_ENTRIES + 1],
         unavailable: Vec::new(),
         expected_revision: None,
+        ..SpotifyAvailability::default()
     };
     let failure = store
         .publish_spotify_library_from_progress(

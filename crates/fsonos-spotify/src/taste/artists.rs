@@ -42,6 +42,7 @@ pub(crate) async fn read_pending_artist_samples(
         read: &mut read,
         owner: Some(&owner.owner_id),
         receipt: Some(owner),
+        cache_genres: true,
     }
     .artist_tracks(&artists.iter().collect::<Vec<_>>())
     .await;

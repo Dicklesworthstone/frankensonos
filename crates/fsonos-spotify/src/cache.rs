@@ -258,6 +258,7 @@ async fn sync_library_observed<S: Store + ?Sized>(
     // candidates are atomic, so a crash cannot label old music as the new
     // owner's cache. An unowned legacy cache needs the same fresh proof.
     let previous = store.library()?;
+    let adoption_revision = store.library_catalog_revision()?;
     let Some((receipt, changed_owner)) =
         store.adopt_spotify_library_from_progress(&owner, base.as_ref(), &saved.proof)?
     else {
@@ -269,6 +270,14 @@ async fn sync_library_observed<S: Store + ?Sized>(
         progress.base_owner = Some(receipt.owner_id.clone());
         progress.base_generation = Some(receipt.generation);
     }
+    let album_availability_revision = if changed_owner {
+        // Built-in stores advance the catalog exactly once during adoption.
+        // Derive that receipt from before adoption: sampling afterwards could
+        // silently include another process's newer album observation.
+        adoption_revision.and_then(|revision| revision.checked_add(1))
+    } else {
+        saved.catalog_revision
+    };
     // A failed or missing playlist read still needs to notice another pass's
     // publication after this full pass snapshots retained taste candidates.
     let playlist_base = store.spotify_playlist_directory(&receipt)?;
@@ -284,6 +293,7 @@ async fn sync_library_observed<S: Store + ?Sized>(
         now,
         Some(&receipt),
         artist_base.as_deref(),
+        saved.unavailable_albums.is_empty(),
     )
     .await;
     if read.unavailable_overflow {
@@ -298,13 +308,28 @@ async fn sync_library_observed<S: Store + ?Sized>(
     }
     let availability_revision = store.library_catalog_revision()?;
     let pending_denials = taste.pending_playlist_denials(availability_revision)?;
-    let availability = availability_for_read(
+    let mut availability = availability_for_read(
         &items,
         &saved.unavailable,
         &read,
         &pending_denials,
         availability_revision,
     );
+    // Retire obsolete whole-work lists in the same exact-proof transaction as
+    // this saved snapshot. Album absence does not deny independently held
+    // tracks, but an older completion cache must not restore its stale prefix.
+    if !saved.unavailable_albums.is_empty() {
+        availability.expected_revision = Some(album_availability_revision.ok_or_else(|| {
+            fsonos_core::store::StoreError::Backend(
+                "album availability cannot be published without a catalog receipt".into(),
+            )
+        })?);
+    }
+    availability.unavailable_albums = saved
+        .unavailable_albums
+        .into_iter()
+        .map(|uri| (uri, now.saturating_add(crate::expand::MISS_RETRY_SECS)))
+        .collect();
     let mut unavailable = store.spotify_unavailable_tracks()?;
     for uri in &availability.available {
         unavailable.remove(uri);
@@ -322,7 +347,20 @@ async fn sync_library_observed<S: Store + ?Sized>(
     // but neither can revoke a provider denial accepted by an earlier read.
     items.retain(|item| !unavailable.contains(&item.source_uri));
     taste.weigh(&mut items);
-    let genres = tag_genres(session, cx, store, &mut items, now).await;
+    let genres = if availability.unavailable_albums.is_empty() {
+        tag_genres(session, cx, store, &mut items, now).await
+    } else {
+        // Optional catalog writes would invalidate this pass's negative
+        // evidence. Reuse known tags; the normal genre continuation fills the
+        // remainder after the essential snapshot has committed.
+        let cached = crate::genres::cached_genres(store, &items);
+        crate::genres::apply_genres(&cached, &mut items);
+        GenreRead {
+            cached: cached.cached.len(),
+            failed: cached.failed.into_iter().collect(),
+            ..GenreRead::default()
+        }
+    };
     // Songs whose artists carry no tags get the best guess there is: what
     // the owner's playlists call them first.
     taste.name_genres(&mut items);
@@ -418,6 +456,7 @@ fn availability_for_read(
     SpotifyAvailability {
         available: available.into_iter().collect(),
         unavailable: unavailable.into_iter().collect(),
+        unavailable_albums: Vec::new(),
         expected_revision,
     }
 }

@@ -523,10 +523,26 @@ pub struct SpotifyLibraryOwner {
 pub struct SpotifyAvailability {
     pub available: Vec<String>,
     pub unavailable: Vec<String>,
+    /// Definitively unavailable albums and their retry deadlines (Unix seconds).
+    /// Accepting this evidence retires only cached whole-album expansion, never
+    /// independently available tracks. Unrelated album misses remain intact.
+    pub unavailable_albums: Vec<(String, i64)>,
     /// Original catalog receipt when this batch includes retained negative
-    /// evidence. Fresh observations need no additional receipt; other full-read
+    /// track evidence or any album absence. Fresh track observations need no
+    /// additional receipt; other full-read
     /// fences still apply. A mismatch rejects the entire publication.
     pub expected_revision: Option<u64>,
+}
+
+/// One complete album observation, published only while its account and
+/// catalog receipt still match. A missing or empty album carries a retry
+/// deadline; a playable list clears only this album's previous miss.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotifyAlbumPublication {
+    pub album_uri: String,
+    pub tracks: Vec<AlbumTrack>,
+    pub fetched_at: i64,
+    pub retry_at: Option<i64>,
 }
 
 /// An artist-discovery cursor update consumed with the accepted library.
@@ -776,6 +792,8 @@ pub trait Store {
     /// clear them, and denied rows remain ineligible for the DJ. A supplied
     /// availability revision also fences retained negative observations against
     /// newer accepted evidence, without consuming the completed read on conflict.
+    /// Accepted album absences retire cached track lists and merge retry deadlines
+    /// in this same publication, without denying independently held tracks.
     #[allow(clippy::too_many_arguments)]
     fn publish_spotify_library_from_progress(
         &mut self,
@@ -874,6 +892,24 @@ pub trait Store {
         tracks: &[AlbumTrack],
         fetched_at: i64,
     ) -> Result<(), StoreError>;
+
+    /// Accept one complete album observation only if its ownership and catalog
+    /// receipt still match. `owner: None` requires a still-unowned legacy store.
+    /// Track-list replacement and this album's miss update commit together;
+    /// unrelated misses and library tracks are unchanged. A mismatch returns
+    /// false without writes. Every accepted observation advances the catalog
+    /// receipt, even when its data is unchanged, fencing older in-flight reads.
+    /// Stores without atomic publication fail closed.
+    fn publish_spotify_album(
+        &mut self,
+        _owner: Option<&SpotifyLibraryOwner>,
+        _expected_revision: u64,
+        _publication: &SpotifyAlbumPublication,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Backend(
+            "this store does not support atomic Spotify album publication".into(),
+        ))
+    }
 
     /// `album_uri`'s cached track list, if it has one.
     fn album_tracks(&self, album_uri: &str) -> Result<Option<CachedAlbum>, StoreError>;
@@ -1297,6 +1333,52 @@ fn validate_spotify_availability(
                 "invalid Spotify availability track URI".into(),
             ));
         }
+    }
+    Ok(())
+}
+
+fn valid_spotify_album_uri(uri: &str) -> bool {
+    uri.strip_prefix("spotify:album:").is_some_and(|id| {
+        !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
+}
+
+fn validate_unavailable_albums(
+    albums: &[(String, i64)],
+    expected_revision: Option<u64>,
+) -> Result<(), StoreError> {
+    if !albums.is_empty()
+        && expected_revision.is_none_or(|revision| i64::try_from(revision).is_err())
+    {
+        return Err(StoreError::Backend(
+            "Spotify unavailable-album evidence needs its catalog receipt".into(),
+        ));
+    }
+    if albums.len() > MAX_SPOTIFY_AVAILABILITY_ENTRIES {
+        return Err(StoreError::Backend(
+            "Spotify unavailable-album evidence is too large".into(),
+        ));
+    }
+    for (uri, retry_at) in albums {
+        if *retry_at < 0 || !valid_spotify_album_uri(uri) {
+            return Err(StoreError::Backend(
+                "invalid Spotify unavailable-album evidence".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_spotify_album_publication(
+    publication: &SpotifyAlbumPublication,
+) -> Result<(), StoreError> {
+    if !valid_spotify_album_uri(&publication.album_uri)
+        || publication.retry_at.is_some_and(|at| at < 0)
+        || (publication.retry_at.is_some() != publication.tracks.is_empty())
+    {
+        return Err(StoreError::Backend(
+            "invalid Spotify album publication".into(),
+        ));
     }
     Ok(())
 }
@@ -2060,6 +2142,10 @@ impl Store for MemStore {
         validate_spotify_library_progress(&owner.owner_id, Some(expected), None)?;
         if let Some(availability) = availability {
             validate_spotify_availability(&availability.available, &availability.unavailable)?;
+            validate_unavailable_albums(
+                &availability.unavailable_albums,
+                availability.expected_revision,
+            )?;
         }
         // No validation may fail after the in-memory projections begin changing.
         for observation in contents {
@@ -2099,9 +2185,15 @@ impl Store for MemStore {
             return Ok(false);
         }
         let availability_changed = if let Some(availability) = availability {
-            let changed = self
+            let mut changed = self
                 .apply_spotify_availability(&availability.available, &availability.unavailable)?;
-            changed || spotify_available_observed(availability)
+            for (uri, retry_at) in &availability.unavailable_albums {
+                changed |= self.album_tracks.remove(uri).is_some();
+                changed |= self.album_misses.insert(uri.clone(), *retry_at) != Some(*retry_at);
+            }
+            changed
+                || spotify_available_observed(availability)
+                || !availability.unavailable_albums.is_empty()
         } else {
             false
         };
@@ -2300,6 +2392,39 @@ impl Store for MemStore {
             self.bump_library_catalog_revision();
         }
         Ok(())
+    }
+
+    fn publish_spotify_album(
+        &mut self,
+        owner: Option<&SpotifyLibraryOwner>,
+        expected_revision: u64,
+        publication: &SpotifyAlbumPublication,
+    ) -> Result<bool, StoreError> {
+        validate_spotify_album_publication(publication)?;
+        if self.spotify_library_owner.as_ref() != owner
+            || self.library_catalog_revision()? != Some(expected_revision)
+        {
+            return Ok(false);
+        }
+        let uri = &publication.album_uri;
+        if publication.tracks.is_empty() {
+            self.album_tracks.remove(uri);
+        } else {
+            let by_position = publication
+                .tracks
+                .iter()
+                .map(|track| ((track.disc_number, track.track_number), track.clone()))
+                .collect();
+            self.album_tracks
+                .insert(uri.clone(), (by_position, publication.fetched_at));
+        }
+        match publication.retry_at {
+            Some(retry_at) => self.album_misses.insert(uri.clone(), retry_at),
+            None => self.album_misses.remove(uri),
+        };
+        // A newer identical absence still supersedes an in-flight positive.
+        self.bump_library_catalog_revision();
+        Ok(true)
     }
 
     fn album_tracks(&self, album_uri: &str) -> Result<Option<CachedAlbum>, StoreError> {

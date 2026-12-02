@@ -10,8 +10,8 @@
 use super::{
     Action, ActionFilter, AlbumTrack, ArtistGenresBatch, AuthEntry, CachedAlbum, CachedPlayer,
     CachedPlaylist, DjSession, Feedback, FeedbackKey, LibraryEntry, LibraryOrigin, LoggedAction,
-    PlayName, PlayRecord, SpotifyArtistDiscoveryFence, SpotifyAvailability, SpotifyLibraryOwner,
-    SpotifyPlaylistPublication, SpotifyPlaylistPublicationFence, SpotifyPlaylistPublicationItem,
+    PlayName, PlayRecord, SpotifyAlbumPublication, SpotifyArtistDiscoveryFence, SpotifyAvailability,
+    SpotifyLibraryOwner, SpotifyPlaylistPublication, SpotifyPlaylistPublicationFence, SpotifyPlaylistPublicationItem,
     Store, StoreError, StoredScene, StoredSchedule,
 };
 use fsonos_proto::didl::SpotifyRenderParams;
@@ -901,6 +901,77 @@ fn write_spotify_availability(
     }
     let retired = retire_unavailable_library(connection)?;
     Ok(!added.is_empty() || !removed.is_empty() || retired > 0)
+}
+
+fn album_track_rows(
+    album_uri: &str,
+    tracks: &[AlbumTrack],
+    fetched_at: i64,
+) -> Vec<Vec<SqliteValue>> {
+    tracks
+        .iter()
+        .map(|track| {
+            vec![
+                album_uri.into(),
+                i64::from(track.disc_number).into(),
+                i64::from(track.track_number).into(),
+                track.source_uri.as_str().into(),
+                track.title.as_str().into(),
+                opt_value(track.duration_secs.map(i64::from)),
+                fetched_at.into(),
+                opt_value(track.explicit.map(i64::from)),
+            ]
+        })
+        .collect()
+}
+
+/// The caller holds the publication transaction and advances the catalog clock.
+fn write_album_tracks(
+    connection: &AsyncConnection,
+    album_uri: &str,
+    rows: &[Vec<SqliteValue>],
+) -> Result<bool, FrankenError> {
+    let removed = connection.execute_with_params_sync(
+        "DELETE FROM album_tracks WHERE album_uri = ?1",
+        &[album_uri.into()],
+    )?;
+    if !rows.is_empty() {
+        connection.execute_many_with_params_in_transaction_sync(
+            "INSERT OR REPLACE INTO album_tracks \
+             (album_uri, disc_number, track_number, source_uri, title, duration_secs, \
+              fetched_at, explicit) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rows,
+        )?;
+    }
+    Ok(removed > 0 || !rows.is_empty())
+}
+
+/// Change only this album's deadline, preserving concurrent unrelated misses.
+fn write_album_miss(
+    connection: &AsyncConnection,
+    album_uri: &str,
+    retry_at: Option<i64>,
+) -> Result<bool, FrankenError> {
+    let Some(retry_at) = retry_at else {
+        return connection
+            .execute_with_params_sync(
+                "DELETE FROM album_misses WHERE album_uri = ?1",
+                &[album_uri.into()],
+            )
+            .map(|removed| removed > 0);
+    };
+    let unchanged = connection.query_with_params_sync(
+        "SELECT album_uri FROM album_misses WHERE album_uri = ?1 AND retry_at = ?2",
+        &[album_uri.into(), retry_at.into()],
+    )?;
+    if !unchanged.is_empty() {
+        return Ok(false);
+    }
+    connection.execute_with_params_sync(
+        "INSERT OR REPLACE INTO album_misses (album_uri, retry_at) VALUES (?1, ?2)",
+        &[album_uri.into(), retry_at.into()],
+    )?;
+    Ok(true)
 }
 
 fn playlist_rows(playlists: &[(String, String)]) -> Vec<Vec<SqliteValue>> {
@@ -1831,6 +1902,10 @@ impl Store for SqliteStore {
                 &availability.available,
                 &availability.unavailable,
             )?;
+            super::validate_unavailable_albums(
+                &availability.unavailable_albums,
+                availability.expected_revision,
+            )?;
         }
         if let Some(fence) = artist_fence {
             super::validate_spotify_artist_discovery(
@@ -1877,12 +1952,18 @@ impl Store for SqliteStore {
                 return Ok(false);
             }
             let mut changed = if let Some(availability) = availability {
-                let changed = write_spotify_availability(
+                let mut changed = write_spotify_availability(
                     connection,
                     &availability.available,
                     &availability.unavailable,
                 )?;
-                changed || super::spotify_available_observed(availability)
+                for (uri, retry_at) in &availability.unavailable_albums {
+                    changed |= write_album_tracks(connection, uri, &[])?;
+                    changed |= write_album_miss(connection, uri, Some(*retry_at))?;
+                }
+                changed
+                    || super::spotify_available_observed(availability)
+                    || !availability.unavailable_albums.is_empty()
             } else {
                 false
             };
@@ -2171,39 +2252,38 @@ impl Store for SqliteStore {
         tracks: &[AlbumTrack],
         fetched_at: i64,
     ) -> Result<(), StoreError> {
-        let rows: Vec<Vec<SqliteValue>> = tracks
-            .iter()
-            .map(|t| {
-                vec![
-                    album_uri.into(),
-                    i64::from(t.disc_number).into(),
-                    i64::from(t.track_number).into(),
-                    t.source_uri.as_str().into(),
-                    t.title.as_str().into(),
-                    opt_value(t.duration_secs.map(i64::from)),
-                    fetched_at.into(),
-                    opt_value(t.explicit.map(i64::from)),
-                ]
-            })
-            .collect();
-        self.in_transaction(|c| {
-            let removed = c.execute_with_params_sync(
-                "DELETE FROM album_tracks WHERE album_uri = ?1",
-                &[album_uri.into()],
-            )?;
-            if rows.is_empty() {
-                if removed > 0 {
-                    bump_library_catalog_revision(c)?;
-                }
-                return Ok(());
+        let rows = album_track_rows(album_uri, tracks, fetched_at);
+        self.in_transaction(|connection| {
+            if write_album_tracks(connection, album_uri, &rows)? {
+                bump_library_catalog_revision(connection)?;
             }
-            c.execute_many_with_params_in_transaction_sync(
-                "INSERT OR REPLACE INTO album_tracks \
-                 (album_uri, disc_number, track_number, source_uri, title, duration_secs, \
-                  fetched_at, explicit) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                &rows,
-            )?;
-            bump_library_catalog_revision(c)
+            Ok(())
+        })
+    }
+
+    fn publish_spotify_album(
+        &mut self,
+        owner: Option<&SpotifyLibraryOwner>,
+        expected_revision: u64,
+        publication: &SpotifyAlbumPublication,
+    ) -> Result<bool, StoreError> {
+        super::validate_spotify_album_publication(publication)?;
+        let rows = album_track_rows(
+            &publication.album_uri,
+            &publication.tracks,
+            publication.fetched_at,
+        );
+        self.in_immediate_transaction(|connection| {
+            if read_spotify_owner(connection)?.as_ref() != owner
+                || !catalog_revision_matches(connection, expected_revision)?
+            {
+                return Ok(false);
+            }
+            write_album_tracks(connection, &publication.album_uri, &rows)?;
+            write_album_miss(connection, &publication.album_uri, publication.retry_at)?;
+            // A newer identical absence still supersedes an in-flight positive.
+            bump_library_catalog_revision(connection)?;
+            Ok(true)
         })
     }
 

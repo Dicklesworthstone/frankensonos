@@ -144,6 +144,37 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn unavailable_hydration_discards_the_album_prefix_but_preserves_its_liked_copy() {
+        for status in [404, 410] {
+            let mut read = LibraryRead::default();
+            assert!(!read.ingest_unavailable_album(status).unwrap());
+            let next = Endpoints::default().album_tracks(ALBUM, 1);
+            ingest(&mut read, &saved(Some(page(&[1], 0, Some(next.clone())))));
+            assert!(!read.ingest_unavailable_album(status).unwrap());
+            let mut liked = track(1);
+            liked["album"] = json!({ "name": "Independently liked album" });
+            ingest(&mut read, &json!({
+                "items": [{ "track": liked }], "offset": 0, "total": 1, "next": null
+            }));
+            assert_eq!(read.next_url(), Some(next.as_str()));
+            let before = serde_json::to_value(&read).unwrap();
+            for transient in [401, 403, 408, 429, 500, 503] {
+                assert!(!read.ingest_unavailable_album(transient).unwrap());
+                assert_eq!(serde_json::to_value(&read).unwrap(), before);
+            }
+            assert!(read.ingest_unavailable_album(status).unwrap());
+            assert!(read.next_url().is_none());
+            assert_eq!(read.pages_read(), 3);
+            let items = read.into_items();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].source_uri, "spotify:track:RecoveryTrack1");
+            assert_eq!(items[0].origin, Origin::LikedTrack);
+            assert_eq!(items[0].album.as_deref(), Some("Independently liked album"));
+        }
+    }
+
     #[test]
     fn album_content_flags_must_be_booleans_before_a_page_is_accepted() {
         for explicit in [

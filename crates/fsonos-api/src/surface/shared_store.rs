@@ -362,6 +362,16 @@ impl Store for SharedStore<'_> {
         self.lock().save_album_tracks(album_uri, tracks, fetched_at)
     }
 
+    fn publish_spotify_album(
+        &mut self,
+        owner: Option<&SpotifyLibraryOwner>,
+        expected_revision: u64,
+        publication: &fsonos_core::store::SpotifyAlbumPublication,
+    ) -> Result<bool, StoreError> {
+        self.lock()
+            .publish_spotify_album(owner, expected_revision, publication)
+    }
+
     fn album_tracks(&self, album_uri: &str) -> Result<Option<CachedAlbum>, StoreError> {
         self.lock().album_tracks(album_uri)
     }

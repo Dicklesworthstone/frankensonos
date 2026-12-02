@@ -465,3 +465,94 @@ fn changed_hydration_totals_restart_instead_of_wedging_the_old_continuation() {
         "malformed data remains an error"
     );
 }
+
+fn unavailable_album() -> LibraryProgress {
+    let mut progress = fresh();
+    progress.ingest(&bytes(&json!({
+        "items": [{ "album": {
+            "id": "ProgressAlbum", "uri": "spotify:album:ProgressAlbum",
+            "name": "Saved Album", "total_tracks": 2,
+            "tracks": {
+                "items": [track(0)], "offset": 0, "total": 2,
+                "next": Endpoints::default().album_tracks("ProgressAlbum", 1)
+            }
+        }}], "offset": 0, "total": 1, "next": null
+    }))).unwrap();
+    progress.ingest(&bytes(&liked(0, 1))).unwrap();
+    assert!(progress.ingest_unavailable_album(404).unwrap());
+    progress
+}
+
+#[test]
+fn unavailable_album_proofs_survive_restart_and_detect_recovered_music() {
+    let progress = unavailable_album();
+    let mut resumed = restored(&progress);
+    resumed.claim().unwrap();
+    assert_eq!((resumed.pages(), resumed.tracks()), (3, 2));
+    assert!(!resumed.finish(), "absence must also be revalidated");
+    assert_eq!(resumed.matches_unavailable_album(0, 404), None);
+    assert_eq!(resumed.matches_unavailable_album(1, 410), None);
+    for status in [404, 410] {
+        assert_eq!(resumed.matches_unavailable_album(2, status), Some(true));
+    }
+    assert_eq!(resumed.matches_unavailable_album(2, 503), None);
+    let recovered = bytes(&json!({
+        "items": [track(1)], "offset": 1, "total": 2, "next": null
+    }));
+    assert!(!resumed.matches(2, &recovered).unwrap());
+    for index in 0..3 {
+        assert_eq!(resumed.next_check(), Some(index));
+        resumed.checked();
+    }
+    assert!(resumed.finish());
+    let (items, unavailable) = restored(&resumed).into_observation();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].origin, Origin::LikedTrack);
+    assert!(unavailable.is_empty(), "album absence never denies a track URI");
+}
+
+#[test]
+fn unavailable_albums_cannot_be_invented_or_detached_from_their_page_proof() {
+    let snapshot = serde_json::to_value(unavailable_album()).unwrap();
+    for mutation in 0..5 {
+        let mut changed = snapshot.clone();
+        match mutation {
+            0 => changed["read"]["unavailable_albums"] = json!([]),
+            1 => changed["read"]["unavailable_albums"] = json!(["spotify:album:Invented"]),
+            2 => changed["proofs"][2]["album_unavailable"] = json!(false),
+            3 => changed["proofs"][0]["album_unavailable"] = json!(true),
+            _ => changed["proofs"][2]["raw_count"] = json!(1),
+        }
+        assert!(LibraryProgress::restore(
+            &changed.to_string(), OWNER, &Endpoints::default(), NOW
+        ).is_none(), "mutation {mutation}");
+    }
+    // Additive checkpoint fields do not discard an existing large scan.
+    let mut older = serde_json::to_value(prefix()).unwrap();
+    older["read"].as_object_mut().unwrap().remove("unavailable_albums");
+    for proof in older["proofs"].as_array_mut().unwrap() {
+        proof.as_object_mut().unwrap().remove("album_unavailable");
+    }
+    assert!(LibraryProgress::restore(
+        &older.to_string(), OWNER, &Endpoints::default(), NOW
+    ).is_some());
+}
+
+#[test]
+fn a_new_catalog_rechecks_absence_even_after_partial_verification() {
+    let mut progress = unavailable_album();
+    progress.observe_catalog(Some(7));
+    progress.claim().unwrap();
+    for _ in 0..3 {
+        progress.checked();
+    }
+    let mut resumed = restored(&progress);
+    resumed.observe_catalog(Some(7));
+    assert_eq!(resumed.next_check(), None);
+    assert_eq!(resumed.catalog_revision(), Some(7));
+    resumed.observe_catalog(Some(8));
+    assert_eq!(resumed.next_check(), Some(0));
+    assert_eq!(resumed.catalog_revision(), Some(8));
+    assert!(!resumed.finish());
+    assert_eq!(restored(&resumed).next_check(), Some(0));
+}

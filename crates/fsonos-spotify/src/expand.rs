@@ -25,7 +25,9 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use asupersync::Cx;
-use fsonos_core::store::{AlbumTrack, CachedAlbum, Store, StoreError};
+use fsonos_core::store::{
+    AlbumTrack, CachedAlbum, SpotifyAlbumPublication, SpotifyLibraryOwner, Store, StoreError,
+};
 use fsonos_types::Track;
 
 use crate::SpotifyError;
@@ -261,6 +263,17 @@ async fn album_list<S: Store + ?Sized>(
             return None;
         }
     };
+    let revision = match store.library_catalog_revision() {
+        Ok(Some(revision)) => revision,
+        Ok(None) => {
+            report.halted = Some("album publication cannot be fenced by this store".into());
+            return None;
+        }
+        Err(error) => {
+            report.halted = Some(format!("album catalog could not be read: {error}"));
+            return None;
+        }
+    };
     let previous = match store.album_tracks(album_uri) {
         Ok(Some(cached)) if album_recheck_at(&cached, now) > now => {
             return Some(cached.tracks);
@@ -291,21 +304,39 @@ async fn album_list<S: Store + ?Sized>(
             return None;
         }
     }
-    match read {
-        Ok(tracks) if tracks.is_empty() => {
-            report.fail(album_uri, "no playable tracks");
-            match store.save_album_tracks(album_uri, &[], now) {
-                Ok(()) => misses.record(album_uri, now),
-                Err(error) => report.fail(album_uri, error),
-            }
-            None
+    match store.library_catalog_revision() {
+        Ok(Some(current)) if current == revision => {}
+        Ok(_) => {
+            report.halted = Some("the accepted album catalog changed during revalidation".into());
+            return None;
         }
+        Err(error) => {
+            report.halted = Some(format!("album catalog could not be verified: {error}"));
+            return None;
+        }
+    }
+    match read {
         Ok(tracks) => {
-            report.fetched += 1;
-            if let Err(e) = store.save_album_tracks(album_uri, &tracks, now) {
-                report.fail(album_uri, SpotifyError::from(e));
-            }
-            Some(tracks)
+            let retry_at = if tracks.is_empty() {
+                report.fail(album_uri, "no playable tracks");
+                Some(now.saturating_add(MISS_RETRY_SECS))
+            } else {
+                report.fetched += 1;
+                None
+            };
+            publish_album(
+                store,
+                owner.as_ref(),
+                revision,
+                SpotifyAlbumPublication {
+                    album_uri: album_uri.to_owned(),
+                    tracks,
+                    fetched_at: now,
+                    retry_at,
+                },
+                misses,
+                report,
+            )
         }
         Err(e) if halts(&e) => {
             report.halted = Some(e.to_string());
@@ -317,17 +348,62 @@ async fn album_list<S: Store + ?Sized>(
             },
         ) => {
             report.fail(album_uri, e);
-            match store.save_album_tracks(album_uri, &[], now) {
-                Ok(()) => misses.record(album_uri, now),
-                Err(error) => report.fail(album_uri, error),
-            }
-            None
+            publish_album(
+                store,
+                owner.as_ref(),
+                revision,
+                SpotifyAlbumPublication {
+                    album_uri: album_uri.to_owned(),
+                    tracks: Vec::new(),
+                    fetched_at: now,
+                    retry_at: Some(now.saturating_add(MISS_RETRY_SECS)),
+                },
+                misses,
+                report,
+            )
         }
         Err(e) => {
             // Malformed or rejected requests do not prove unavailability.
             // Preserve any completed list without claiming it was refreshed.
             report.fail(album_uri, e);
             previous
+        }
+    }
+}
+
+/// Keep the catalog list and its one-album retry observation atomic. A stale
+/// response cannot undo a newer library refresh's accepted absence.
+fn publish_album<S: Store + ?Sized>(
+    store: &mut S,
+    owner: Option<&SpotifyLibraryOwner>,
+    revision: u64,
+    publication: SpotifyAlbumPublication,
+    misses: &mut AlbumMisses,
+    report: &mut Expansion,
+) -> Option<Vec<AlbumTrack>> {
+    let uri = &publication.album_uri;
+    match store.publish_spotify_album(owner, revision, &publication) {
+        Ok(true) => {
+            if publication.retry_at.is_some() {
+                misses.record(uri, publication.fetched_at);
+                None
+            } else {
+                misses.retry_at.remove(uri);
+                Some(publication.tracks)
+            }
+        }
+        Ok(false) => {
+            report.halted = Some("the Spotify account or album catalog changed during publication".into());
+            None
+        }
+        Err(error) => {
+            report.fail(uri, error);
+            // A failed cache write may still serve this freshly validated
+            // list in memory, provided the accepted catalog has not changed.
+            (!publication.tracks.is_empty()
+                && store.spotify_library_owner().is_ok_and(|current| current.as_ref() == owner)
+                && store.library_catalog_revision().is_ok_and(|current| current == Some(revision)))
+                .then_some(publication.tracks)
         }
     }
 }

@@ -264,8 +264,15 @@ impl Session {
     pub async fn read_library(&mut self, cx: &Cx) -> Result<Vec<LibraryItem>, SpotifyError> {
         let mut read = LibraryRead::new(&self.endpoints);
         while let Some(url) = read.next_url().map(str::to_owned) {
-            let body = self.get(cx, &url).await?;
-            read.ingest(&body)?;
+            match self.get(cx, &url).await {
+                Ok(body) => read.ingest(&body)?,
+                Err(error @ SpotifyError::Api { status, .. }) => {
+                    if !read.ingest_unavailable_album(status)? {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(read.into_items())
     }

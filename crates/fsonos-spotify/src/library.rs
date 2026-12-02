@@ -243,6 +243,8 @@ pub use fsonos_types::text::ARTIST_SEPARATOR;
 /// links when known totals require more entries. Continuations must cover
 /// contiguous raw positions on the same Web API collection; a changed total
 /// fails the read instead of retiring music from an incomplete snapshot.
+/// A definitively removed album can be accepted with
+/// [`Self::ingest_unavailable_album`] so its stale save cannot block other music.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LibraryRead {
     #[serde(skip)]
@@ -253,6 +255,10 @@ pub struct LibraryRead {
     // Keep explicit provider denials beside playable rows until the complete
     // account-bound read publishes. Absence alone is never a denial.
     unavailable: Vec<String>,
+    // Keep raw page rows for checkpoint verification, but do not publish any
+    // saved-album prefix after its hydration endpoint reports 404 or 410.
+    #[serde(default)]
+    unavailable_albums: HashSet<String>,
     pages: usize,
 }
 
@@ -292,6 +298,7 @@ impl LibraryRead {
             requested: HashSet::new(),
             items: Vec::new(),
             unavailable: Vec::new(),
+            unavailable_albums: HashSet::new(),
             pages: 0,
         };
         read.queue(Fetch::SavedAlbums(endpoints.saved_albums(0), None));
@@ -310,6 +317,26 @@ impl LibraryRead {
     /// so a corrected response can be ingested without skipping any music.
     pub fn ingest(&mut self, body: &[u8]) -> Result<(), SpotifyError> {
         self.ingest_atomic(body)
+    }
+
+    /// Accept a 404 or 410 from the outstanding album-tracks request. A
+    /// removed album contributes no saved tracks, including any earlier
+    /// embedded or hydrated prefix; independently liked tracks remain valid.
+    /// Returns `false` without advancing for every other status or route.
+    pub fn ingest_unavailable_album(&mut self, status: u16) -> Result<bool, SpotifyError> {
+        if !matches!(status, 404 | 410) {
+            return Ok(false);
+        }
+        let Some(Fetch::AlbumTracks(_, album, _, _)) = self.pending.front() else {
+            return Ok(false);
+        };
+        if self.pages >= intake::PAGE_BUDGET {
+            return Err(intake::invalid("library read exceeded its page budget"));
+        }
+        self.unavailable_albums.insert(album.uri.clone());
+        self.pending.pop_front();
+        self.pages += 1;
+        Ok(true)
     }
 
     /// Decode one page into a private staging reader.
@@ -379,7 +406,20 @@ impl LibraryRead {
     /// [`crate::classical::CandidatePool::build`]).
     #[must_use]
     pub fn into_items(self) -> Vec<LibraryItem> {
-        self.items
+        self.into_observation().0
+    }
+
+    fn into_observation(mut self) -> (Vec<LibraryItem>, Vec<String>) {
+        if !self.unavailable_albums.is_empty() {
+            self.items.retain(|item| {
+                item.origin != Origin::SavedAlbum
+                    || item
+                        .album_uri
+                        .as_ref()
+                        .is_none_or(|album| !self.unavailable_albums.contains(album))
+            });
+        }
+        (self.items, self.unavailable)
     }
 
     fn follow(

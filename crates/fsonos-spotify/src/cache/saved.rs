@@ -21,6 +21,8 @@ const CHECKPOINT_EVERY: usize = 16;
 pub(super) struct SavedLibrary {
     pub(super) items: Vec<LibraryItem>,
     pub(super) unavailable: Vec<String>,
+    pub(super) unavailable_albums: Vec<String>,
+    pub(super) catalog_revision: Option<u64>,
     pub(super) proof: String,
 }
 
@@ -98,11 +100,13 @@ pub(super) async fn read<S: Store + ?Sized>(
         ));
     }
     let at = now();
+    let catalog_revision = store.library_catalog_revision()?;
     let mut expected = store.spotify_library_progress(owner, base)?;
     let mut progress = expected
         .as_deref()
         .and_then(|encoded| LibraryProgress::restore(encoded, owner, session.endpoints(), at))
         .unwrap_or_else(|| LibraryProgress::new(owner, session.endpoints(), at));
+    progress.observe_catalog(catalog_revision);
     progress.claim()?;
     // Claim before HTTP: another full sync cannot consume the same completed
     // evidence while this pass is validating or enriching it.
@@ -117,6 +121,7 @@ pub(super) async fn read<S: Store + ?Sized>(
         used += 1;
         if !progress.matches(index, &body)? {
             progress = LibraryProgress::new(owner, session.endpoints(), at);
+            progress.observe_catalog(catalog_revision);
             progress.claim()?;
             save(store, owner, base, &mut expected, &progress, report)?;
             break;
@@ -132,30 +137,31 @@ pub(super) async fn read<S: Store + ?Sized>(
                 None => break,
             },
         };
-        let body = match session.get_brief(cx, &url).await {
-            Ok(body) => body,
-            Err(error) => {
-                save(store, owner, base, &mut expected, &progress, report)?;
-                return Err(error);
-            }
-        };
+        let response = session.get_brief(cx, &url).await;
         used += 1;
-        let accepted = match check {
-            Some(index) => progress.matches(index, &body).map(|same| {
-                if same {
-                    progress.checked();
-                }
-                same
-            }),
-            None if progress.collection_changed(&body) => Ok(false),
-            None => progress.ingest(&body).map(|()| true),
+        let accepted = match (check, response) {
+            (Some(index), Ok(body)) => progress.matches(index, &body),
+            (None, Ok(body)) if progress.collection_changed(&body) => Ok(false),
+            (None, Ok(body)) => progress.ingest(&body).map(|()| true),
+            (Some(index), Err(error @ SpotifyError::Api { status, .. })) => progress
+                .matches_unavailable_album(index, status)
+                .ok_or(error),
+            (None, Err(error @ SpotifyError::Api { status, .. })) => progress
+                .ingest_unavailable_album(status)
+                .and_then(|accepted| if accepted { Ok(true) } else { Err(error) }),
+            (_, Err(error)) => Err(error),
         };
         match accepted {
-            Ok(true) => {}
+            Ok(true) => {
+                if check.is_some() {
+                    progress.checked();
+                }
+            }
             Ok(false) => {
                 // Changed counts or a same-total middle-page replacement
                 // cannot prove a complete library. Start a fresh private read.
                 progress = LibraryProgress::new(owner, session.endpoints(), at);
+                progress.observe_catalog(catalog_revision);
                 progress.claim()?;
                 save(store, owner, base, &mut expected, &progress, report)?;
                 // An inconsistent live collection can return the same changed
@@ -184,10 +190,14 @@ pub(super) async fn read<S: Store + ?Sized>(
             tracks: progress.tracks(),
         });
     }
+    let unavailable_albums = progress.unavailable_albums();
+    let catalog_revision = progress.catalog_revision();
     let (items, unavailable) = progress.into_observation();
     Ok(SavedLibrary {
         items,
         unavailable,
+        unavailable_albums,
+        catalog_revision,
         proof: expected.ok_or_else(changed)?,
     })
 }

@@ -304,12 +304,16 @@ pub async fn read_taste<S: Store + ?Sized>(
     saved: &[LibraryItem],
     now: i64,
 ) -> (Taste, TasteRead) {
-    read_taste_for_owner(session, cx, store, saved, now, None, None).await
+    read_taste_for_owner(session, cx, store, saved, now, None, None, true).await
 }
 
 /// A full sync has already proved its account before reading saved music.
 /// Reuse that identity for playlist admission instead of making an optional
 /// second identity read decide which account's candidates may be retained.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "full reads can defer optional catalog writes while publishing negative evidence"
+)]
 pub(crate) async fn read_taste_for_owner<S: Store + ?Sized>(
     session: &mut Session,
     cx: &Cx,
@@ -318,6 +322,7 @@ pub(crate) async fn read_taste_for_owner<S: Store + ?Sized>(
     now: i64,
     owner: Option<&SpotifyLibraryOwner>,
     artist_base: Option<&str>,
+    cache_genres: bool,
 ) -> (Taste, TasteRead) {
     let started = Instant::now();
     let mut taste = Taste::default();
@@ -354,6 +359,7 @@ pub(crate) async fn read_taste_for_owner<S: Store + ?Sized>(
         read: &mut read,
         owner: owner.map(|owner| owner.owner_id.as_str()),
         receipt: owner,
+        cache_genres,
     };
     // The followed and top artists, for their tracks below.
     let mut artists: Vec<Artist> = Vec::new();
@@ -370,7 +376,9 @@ pub(crate) async fn read_taste_for_owner<S: Store + ?Sized>(
     if top {
         let url = reader.session.endpoints().top("artists");
         for artist in reader.page::<Artist>(&url, "top artists", MAX_PAGES).await {
-            remember_genres(store, &artist, now, reader.read);
+            if reader.cache_genres {
+                remember_genres(store, &artist, now, reader.read);
+            }
             taste.artist(&artist, ARTIST_PM);
             reader.read.top_artists += 1;
             artists.push(artist);
@@ -506,6 +514,8 @@ struct Reader<'a> {
     owner: Option<&'a str>,
     /// The full sync's adoption receipt fences private progress across I/O.
     receipt: Option<&'a SpotifyLibraryOwner>,
+    /// Optional genre writes wait until accepted negative album evidence commits.
+    cache_genres: bool,
 }
 
 impl Reader<'_> {

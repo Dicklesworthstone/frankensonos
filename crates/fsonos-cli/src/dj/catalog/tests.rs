@@ -154,6 +154,7 @@ impl Store for ObservedStore {
         fn delete_dj_session(&mut self, coordinator: &str) -> Result<(), StoreError>;
         fn feedback( &self, key: FeedbackKey<'_>, window: Range<i64>, ) -> Result<Vec<Feedback>, StoreError>;
         fn save_album_tracks( &mut self, album_uri: &str, tracks: &[AlbumTrack], fetched_at: i64, ) -> Result<(), StoreError>;
+        fn publish_spotify_album(&mut self, owner: Option<&SpotifyLibraryOwner>, expected_revision: u64, publication: &fsonos_core::store::SpotifyAlbumPublication) -> Result<bool, StoreError>;
         fn album_tracks(&self, album_uri: &str) -> Result<Option<CachedAlbum>, StoreError>;
         fn save_album_misses(&mut self, misses: &[(String, i64)]) -> Result<(), StoreError>;
         fn album_misses(&self) -> Result<Vec<(String, i64)>, StoreError>;

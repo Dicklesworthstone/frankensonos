@@ -652,3 +652,6 @@ fn a_new_account_keeps_the_old_owner_and_personal_caches_until_complete() {
 
 #[path = "saved_library_observation_tests.rs"]
 mod observation;
+
+#[path = "saved_album_availability_tests.rs"]
+mod album_availability;

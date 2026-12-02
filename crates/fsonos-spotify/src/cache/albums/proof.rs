@@ -36,6 +36,8 @@ pub(super) struct PartialAlbum {
     checked: usize,
     #[serde(default)]
     retained_bytes: usize,
+    #[serde(default)]
+    catalog_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +124,18 @@ impl PartialAlbum {
             verification_required: false,
             checked: 0,
             retained_bytes,
+            catalog_revision: None,
         }
+    }
+
+    /// A newer accepted catalog invalidates verification completed in older
+    /// passes. Keep the bounded raw prefix, but recheck every retained page.
+    pub(super) fn observe_catalog(&mut self, revision: u64) {
+        if self.catalog_revision != Some(revision) {
+            self.checked = 0;
+            self.verification_required = !self.proofs.is_empty();
+        }
+        self.catalog_revision = Some(revision);
     }
 
     /// The private payload must agree with its proofs before any cursor is

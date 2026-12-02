@@ -52,6 +52,10 @@ pub(crate) struct LibraryProgress {
     api: String,
     started_at: i64,
     nonce: String,
+    // Negative album evidence must not outlive an independently accepted
+    // catalog change, even when page verification spans several passes.
+    #[serde(default)]
+    catalog_revision: Option<u64>,
     read: LibraryRead,
     proofs: Vec<PageProof>,
     verification_required: bool,
@@ -62,6 +66,11 @@ pub(crate) struct LibraryProgress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PageProof {
     fetch: Fetch,
+    // Definite 404/410 album hydration is complete evidence of an unavailable
+    // album, not an empty successful page. Older checkpoints contain no such
+    // observations and keep their original successful-page fingerprints.
+    #[serde(default)]
+    album_unavailable: bool,
     spawned: Vec<Fetch>,
     item_start: usize,
     item_count: usize,
@@ -133,6 +142,15 @@ fn fingerprint(
     Ok(sha256(&meaningful))
 }
 
+fn unavailable_fingerprint(
+    endpoints: &Endpoints,
+    fetch: &Fetch,
+) -> Result<[u8; 32], SpotifyError> {
+    let meaningful = serde_json::to_vec(&("unavailable album", fetch.canonical(endpoints)?))
+        .map_err(|error| invalid(&format!("unavailable album proof: {error}")))?;
+    Ok(sha256(&meaningful))
+}
+
 // An inherited count changing is evidence of a new collection, not a
 // permanently malformed continuation of the old one. Other decode failures
 // still leave the accepted prefix available for a corrected retry.
@@ -200,6 +218,7 @@ impl LibraryProgress {
             api: endpoints.api.clone(),
             started_at: now,
             nonce: String::new(),
+            catalog_revision: None,
             read: LibraryRead::new(endpoints),
             proofs: Vec::new(),
             verification_required: false,
@@ -220,6 +239,19 @@ impl LibraryProgress {
         let mut progress: Self = serde_json::from_str(encoded).ok()?;
         progress.read.endpoints = endpoints.clone();
         progress.valid(owner_id, endpoints, now).then_some(progress)
+    }
+
+    pub(crate) fn observe_catalog(&mut self, revision: Option<u64>) {
+        if !self.read.unavailable_albums.is_empty() && self.catalog_revision != revision {
+            self.verification_required = true;
+            self.checked = 0;
+            self.ready = false;
+        }
+        self.catalog_revision = revision;
+    }
+
+    pub(crate) fn catalog_revision(&self) -> Option<u64> {
+        self.catalog_revision
     }
 
     /// A fresh nonce fences even competing consumers of a completed read.
@@ -339,6 +371,7 @@ impl LibraryProgress {
         )?;
         self.proofs.push(PageProof {
             fetch,
+            album_unavailable: false,
             spawned,
             item_start,
             item_count: items.len(),
@@ -353,11 +386,40 @@ impl LibraryProgress {
         Ok(())
     }
 
+    /// Retain definite album absence with the same durable queue transition
+    /// as a successful page. It must be observed again after a resumed scan.
+    pub(crate) fn ingest_unavailable_album(&mut self, status: u16) -> Result<bool, SpotifyError> {
+        if !matches!(status, 404 | 410) {
+            return Ok(false);
+        }
+        let Some(fetch @ Fetch::AlbumTracks(..)) = self.read.pending.front().cloned() else {
+            return Ok(false);
+        };
+        let digest = unavailable_fingerprint(&self.read.endpoints, &fetch)?;
+        let total = fetch.total();
+        self.read.ingest_unavailable_album(status)?;
+        self.proofs.push(PageProof {
+            fetch,
+            album_unavailable: true,
+            spawned: Vec::new(),
+            item_start: self.read.items.len(),
+            item_count: 0,
+            unavailable_start: self.read.unavailable.len(),
+            unavailable_count: 0,
+            raw_count: 0,
+            total,
+            digest,
+        });
+        self.checked = 0;
+        self.ready = false;
+        Ok(true)
+    }
+
     /// Compare only metadata used by intake, preserving raw coverage. Unknown
     /// response fields and JSON object key order are deliberately irrelevant.
     pub(crate) fn matches(&self, index: usize, body: &[u8]) -> Result<bool, SpotifyError> {
         let proof = &self.proofs[index];
-        if changed_total(proof.total, body) {
+        if proof.album_unavailable || changed_total(proof.total, body) {
             return Ok(false);
         }
         let mut page = Self::new(&self.owner_id, &self.read.endpoints, self.started_at);
@@ -369,6 +431,14 @@ impl LibraryProgress {
             && observed.item_count == proof.item_count
             && page.read.items
                 == self.read.items[proof.item_start..proof.item_start + proof.item_count])
+    }
+
+    /// `None` means this error cannot prove album absence. A changed
+    /// availability observation restarts intake just like a changed page.
+    pub(crate) fn matches_unavailable_album(&self, index: usize, status: u16) -> Option<bool> {
+        let proof = &self.proofs[index];
+        (matches!(status, 404 | 410) && matches!(proof.fetch, Fetch::AlbumTracks(..)))
+            .then_some(proof.album_unavailable)
     }
 
     pub(crate) fn next_check(&self) -> Option<usize> {
@@ -390,8 +460,14 @@ impl LibraryProgress {
         true
     }
 
+    pub(crate) fn unavailable_albums(&self) -> Vec<String> {
+        let mut albums: Vec<_> = self.read.unavailable_albums.iter().cloned().collect();
+        albums.sort_unstable();
+        albums
+    }
+
     pub(crate) fn into_observation(self) -> (Vec<LibraryItem>, Vec<String>) {
-        (self.read.items, self.read.unavailable)
+        self.read.into_observation()
     }
 
     fn valid(&self, owner: &str, endpoints: &Endpoints, now: i64) -> bool {
@@ -457,6 +533,23 @@ impl LibraryProgress {
             if next_unavailable > self.read.unavailable.len() {
                 return false;
             }
+            if proof.album_unavailable {
+                let Fetch::AlbumTracks(_, album, _, _) = &proof.fetch else {
+                    return false;
+                };
+                if proof.raw_count != 0
+                    || proof.item_count != 0
+                    || proof.unavailable_count != 0
+                    || !proof.spawned.is_empty()
+                    || proof.total != proof.fetch.total()
+                    || !unavailable_fingerprint(endpoints, &proof.fetch)
+                        .is_ok_and(|digest| digest == proof.digest)
+                {
+                    return false;
+                }
+                replay.unavailable_albums.insert(album.uri.clone());
+                continue;
+            }
             if !fingerprint(
                 endpoints,
                 proof.raw_count,
@@ -507,6 +600,7 @@ impl LibraryProgress {
             && unavailable_start == self.read.unavailable.len()
             && replay.pending == self.read.pending
             && replay.requested == self.read.requested
+            && replay.unavailable_albums == self.read.unavailable_albums
             && self
                 .read
                 .pending

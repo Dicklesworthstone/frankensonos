@@ -66,6 +66,7 @@ pub(crate) async fn read_pending_playlists<S: Store + ?Sized>(
             read: &mut read,
             owner: None,
             receipt: Some(owner),
+            cache_genres: true,
         };
         let (tracks, listed) = reader
             .playlist_tracks(

@@ -143,6 +143,7 @@ pub(crate) async fn read_pending_followed<S: Store + ?Sized>(
             read: &mut read,
             owner: None,
             receipt: Some(owner),
+            cache_genres: true,
         };
         for artist in reader
             .followed(store, &mut taste.followed, now, Mode::Pending)
@@ -294,6 +295,9 @@ impl Reader<'_> {
     }
 
     fn remember_followed<S: Store + ?Sized>(&mut self, store: &mut S, page: &Page, now: i64) {
+        if !self.cache_genres {
+            return;
+        }
         for row in &page.items {
             remember_genres(store, &row.artist(), now, self.read);
         }

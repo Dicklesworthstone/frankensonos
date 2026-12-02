@@ -117,6 +117,7 @@ impl LibraryRead {
             requested: HashSet::new(),
             items: Vec::new(),
             unavailable: Vec::new(),
+            unavailable_albums: HashSet::new(),
             pages: 0,
         };
         staged.ingest_page(fetch, body)?;
