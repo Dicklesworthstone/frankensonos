@@ -206,6 +206,11 @@ private actor BroadcastTransport: DaemonTransport {
     var elapsed: UInt32 = 10
     var topologyReads = 0
     var changeOnFinalTopology = false
+    var audienceReads: [String: Int] = [:]
+    var replacedPlayers = Set<String>()
+    var finalAudienceReplacement: String?
+    var expiredAudience = false
+    var badAudience: String?
     var loseReply = false, malformedReply = false, partialReply = false
     var blocked = false
     private var holdPath: String?
@@ -215,6 +220,10 @@ private actor BroadcastTransport: DaemonTransport {
     func change(_ field: String) { changedField = field }
     func advance() { elapsed = 20 }
     func alterFinalTopology() { changeOnFinalTopology = true }
+    func replacePlayer(_ address: String) { replacedPlayers.insert(address) }
+    func replacePlayerBeforeDispatch(_ address: String) { finalAudienceReplacement = address }
+    func expireAudience(_ expired: Bool = true) { expiredAudience = expired }
+    func invalidateAudience(_ field: String) { badAudience = field }
     func lose() { loseReply = true }
     func malformed() { malformedReply = true }
     func partial() { partialReply = true }
@@ -225,13 +234,23 @@ private actor BroadcastTransport: DaemonTransport {
         requests.append(request)
         let path = request.url!.path.removingPercentEncoding ?? request.url!.path
         if holdPath == path { holdPath = nil; blocked = true; await withCheckedContinuation { gate = $0 } }
-        if path == "/announce" {
+        if path == "/announce" || path == "/announcements" {
             if loseReply { throw URLError(.networkConnectionLost) }
             if malformedReply { return HTTPReply(data: Data("{}".utf8), status: 200) }
             let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(request.httpBody))
             guard case .array(let targets)? = body["rooms"] else { throw ContractError.invalid("Missing test recipients") }
-            let rooms = targets.compactMap { value -> String? in
-                guard case .string(let room) = value else { return nil }; return room.components(separatedBy: "@")[0]
+            let qualified = targets.compactMap { value -> String? in
+                guard case .string(let room) = value else { return nil }; return room
+            }
+            let rooms = qualified.map { $0.components(separatedBy: "@")[0] }
+            if path == "/announcements" {
+                return try json([
+                    "id": announcementJobTestID, "done": "Announcement queued",
+                    "kind": body["text"] != nil ? "speech" : body["wav_base64"] != nil ? "wav" : "chime",
+                    "rooms": qualified, "phase": "queued", "created_at": 100,
+                    "cancel_requested": false, "can_cancel": true,
+                    "progress": [["household": topology[0].household, "lead": rooms[0], "rooms": rooms, "phase": "queued"]]
+                ])
             }
             return try json(["done": "Announcement finished", "clean": !partialReply, "households": [
                 ["lead": "fixture-lead", "rooms": rooms, "levels": rooms.map { ["room": $0, "volume": 0] as [String: Any] },
@@ -247,6 +266,30 @@ private actor BroadcastTransport: DaemonTransport {
             }
             let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
             return HTTPReply(data: try encoder.encode(topology), status: 200)
+        }
+        if path == "/rooms/resolve" {
+            if badAudience == "unavailable" { throw URLError(.cannotConnectToHost) }
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+            let target = try #require(query?.first(where: { $0.name == "target" })?.value)
+            audienceReads[target, default: 0] += 1
+            if audienceReads[target] == 3, let finalAudienceReplacement {
+                replacedPlayers.insert(finalAudienceReplacement)
+            }
+            let group = try #require(topology.first { $0.rooms.contains { $0.address == target } })
+            let coordinator = player(group.id.address)
+            let members = group.members.map { name in
+                ["household": group.household, "room": name,
+                 "player": player(RoomID(household: group.household, room: name).address), "coordinator": coordinator]
+            }
+            let selected = members.filter { RoomID(household: $0["household"]!, room: $0["room"]!).address == target }
+            let revision = String(repeating: expiredAudience ? "e" : target.hasPrefix("B@") ? "b" : "c", count: 64)
+            return try json([
+                "target": badAudience == "target" ? "Other@S2" : target, "matched": "room",
+                "revision": badAudience == "revision" ? "invalid" : revision,
+                "rooms": selected,
+                "groups": [["household": group.household, "coordinator": coordinator, "coordinator_room": group.coordinatorRoom,
+                            "members": badAudience == "members" ? selected : members]]
+            ])
         }
         if path.hasSuffix("/state") {
             let address = String(path.dropFirst("/zones/".count).dropLast("/state".count))
@@ -265,6 +308,7 @@ private actor BroadcastTransport: DaemonTransport {
         throw ContractError.invalid("Unexpected test request: \(path)")
     }
     nonisolated func events(_ request: URLRequest) -> AsyncThrowingStream<EventSignal, Error> { AsyncThrowingStream { $0.finish() } }
+    private func player(_ address: String) -> String { (replacedPlayers.contains(address) ? "replacement:" : "player:") + address }
     private func json(_ object: Any) throws -> HTTPReply { HTTPReply(data: try JSONSerialization.data(withJSONObject: object), status: 200) }
 }
 private func broadcastClient(_ transport: BroadcastTransport) throws -> DaemonClient {
@@ -293,11 +337,90 @@ private func broadcastWait(_ transport: BroadcastTransport) async throws {
         let writes = await transport.writes()
         #expect(writes.count == 1 && writes[0].url?.path == "/announce")
         let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(writes.first?.httpBody))
-        #expect(body == ["rooms": .array([.string("B@\(home)"), .string("C@\(home)")]), "volume": .integer(0), "text": .string("Dinner is ready")])
+        #expect(body == ["rooms": .array([.string("B@\(home)"), .string("C@\(home)")]), "volume": .integer(0), "text": .string("Dinner is ready"),
+                         "expected_revisions": .object(["B@\(home)": .string(String(repeating: "b", count: 64)),
+                                                        "C@\(home)": .string(String(repeating: "c", count: 64))])])
         let reads = await transport.requests.filter { $0.url?.path.hasSuffix("/state") == true }
         #expect(reads.count == 8)
         for name in ["A", "B", "C", "D"] { #expect(reads.filter { $0.url?.path.contains("/\(name)@\(home)/") == true }.count == 2) }
         #expect(await transport.topologyReads == 3)
+    }
+
+    @Test(arguments: [false, true])
+    func everySourceCarriesPhysicalProofThroughImmediateAndBackgroundAdmission(background: Bool) async throws {
+        for source in [Announcement.Source.speech("Dinner is ready"), .chime(.rise), .wav(try broadcastWav())] {
+            let transport = BroadcastTransport(), chosen = try broadcast(source: source)
+            let session = try CommandReviewSession(client: broadcastClient(transport))
+            let command = background ? NativeCommand.announceJob(chosen) : .announce(chosen)
+            let review = try await session.prepare(command, in: chosen.group)
+            #expect(await transport.writes().isEmpty)
+            let result = try await session.execute(review)
+            #expect(background ? result.announcementJob != nil : !result.partial)
+            let writes = await transport.writes()
+            #expect(writes.count == 1 && writes[0].url?.path == (background ? "/announcements" : "/announce"))
+            let body = try JSONDecoder().decode([String: JSONValue].self, from: #require(writes.first?.httpBody))
+            #expect(body["expected_revisions"] == .object([
+                "B@S2": .string(String(repeating: "b", count: 64)), "C@S2": .string(String(repeating: "c", count: 64))
+            ]))
+            #expect(await transport.audienceReads == ["B@S2": 3, "C@S2": 3])
+        }
+    }
+
+    @Test(arguments: ["B@S2", "D@S2"], [false, true])
+    func sameNamedReplacementOfRecipientOrAffectedMemberInvalidatesReview(address: String, background: Bool) async throws {
+        let transport = BroadcastTransport(), chosen = try broadcast()
+        let session = try CommandReviewSession(client: broadcastClient(transport))
+        let command = background ? NativeCommand.announceJob(chosen) : .announce(chosen)
+        let review = try await session.prepare(command, in: chosen.group)
+        // Keep names, grouping, and even the test revision unchanged. The physical
+        // player proof must independently reject the replacement.
+        await transport.replacePlayer(address)
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        #expect(await transport.writes().isEmpty)
+    }
+
+    @Test func finalAudienceReadStopsPhysicalReplacementAfterConfirmationReads() async throws {
+        let transport = BroadcastTransport(), chosen = try broadcast()
+        let session = try CommandReviewSession(client: broadcastClient(transport))
+        let review = try await session.prepare(.announce(chosen), in: chosen.group)
+        await transport.replacePlayerBeforeDispatch("D@S2")
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        #expect(await transport.audienceReads["C@S2"] == 3)
+        #expect(await transport.writes().isEmpty)
+    }
+
+    @Test func changedRevisionConsumesReviewEvenWhenTheOriginalAudienceReturns() async throws {
+        let transport = BroadcastTransport(), chosen = try broadcast()
+        let session = try CommandReviewSession(client: broadcastClient(transport))
+        let review = try await session.prepare(.announce(chosen), in: chosen.group)
+        await transport.expireAudience()
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        await transport.expireAudience(false)
+        await #expect(throws: ContractError.self) { try await session.execute(review) }
+        #expect(await transport.writes().isEmpty)
+        let fresh = try await session.prepare(.announce(chosen), in: chosen.group)
+        #expect(try await session.execute(fresh).partial == false)
+        #expect(await transport.writes().count == 1)
+    }
+
+    @Test(arguments: ["target", "revision", "members", "unavailable"], [false, true])
+    func invalidOrUnavailablePhysicalProofCannotBeReviewedOrSent(field: String, afterReview: Bool) async throws {
+        let transport = BroadcastTransport(), chosen = try broadcast()
+        let session = try CommandReviewSession(client: broadcastClient(transport))
+        let review = afterReview ? try await session.prepare(.announce(chosen), in: chosen.group) : nil
+        await transport.invalidateAudience(field)
+        if let review { await #expect(throws: (any Error).self) { try await session.execute(review) } }
+        else { await #expect(throws: (any Error).self) { try await session.prepare(.announce(chosen), in: chosen.group) } }
+        #expect(await transport.writes().isEmpty)
+    }
+
+    @Test func unreviewedAnnouncementsCannotBypassPhysicalAudienceAdmission() async throws {
+        let transport = BroadcastTransport(), chosen = try broadcast(), client = try broadcastClient(transport)
+        for command in [NativeCommand.announce(chosen), .announceJob(chosen)] {
+            await #expect(throws: ContractError.self) { try await client.perform(command, in: chosen.group) }
+        }
+        #expect(await transport.requests.isEmpty)
     }
 
     @Test(arguments: [false, true])

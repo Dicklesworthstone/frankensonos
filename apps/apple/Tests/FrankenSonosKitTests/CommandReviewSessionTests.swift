@@ -96,7 +96,7 @@ actor ReviewTransport: DaemonTransport {
             let target = try #require(query?.first(where: { $0.name == "target" })?.value)
             let everywhere = target == "everywhere"
             var rooms: [[String: String]] = []
-            let groups: [[String: Any]] = zones().filter { everywhere || $0.id.address == target }.map { group in
+            let groups: [[String: Any]] = zones().filter { everywhere || $0.rooms.contains { $0.address == target } }.map { group in
                 let members = group.members.map { name in
                     ["household": group.household, "room": name,
                      "player": RoomID(household: group.household, room: name).address,

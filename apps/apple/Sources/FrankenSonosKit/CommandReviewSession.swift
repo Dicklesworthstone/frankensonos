@@ -186,9 +186,17 @@ fileprivate struct CommandObservation: Sendable {
     let playlistTargets: SonosPlaylistTargetObservation?
     let queueCopySource: SonosPlaylistAudience?
     var wholeHousePause: WholeHousePause?
+    var announcement: Announcement?
 
     func boundCommand(_ command: NativeCommand) throws -> NativeCommand {
         if let wholeHousePause { return .pauseEverywhere(wholeHousePause) }
+        if let announcement {
+            switch command {
+            case .announce: return .announce(announcement)
+            case .announceJob: return .announceJob(announcement)
+            default: break
+            }
+        }
         if case .cachedTracks(let selection) = command {
             if selection.target != nil {
                 guard let playlistTargets else { throw ContractError.invalid("Review every destination before sending selected tracks.") }
@@ -272,6 +280,10 @@ fileprivate struct CommandObservation: Sendable {
                 sourceQueue: nil, playlistTargets: nil, queueCopySource: nil, wholeHousePause: reviewed)
         }
         try command.validateTopology(reviewed: zone, current: zones)
+        let announcement: Announcement?
+        if let selected = command.announcement {
+            announcement = try await selected.reviewed(using: client, zones: zones)
+        } else { announcement = nil }
         let playlistTargets: SonosPlaylistTargetObservation?
         let queueCopySource: SonosPlaylistAudience?
         if case .sonosPlaylistTracks(let selection) = command, selection.target != nil {
@@ -367,13 +379,20 @@ fileprivate struct CommandObservation: Sendable {
         let sourceQueue = command.needsSourceQueueReview ? try await SourceQueueReview.read(client, in: zone) : nil
         try Task.checkCancellation()
         let result = Self(house: house, dj: dj, favorite: favorite, scene: scene, sleepTimer: sleepTimer,
-                          sourceQueue: sourceQueue, playlistTargets: playlistTargets, queueCopySource: queueCopySource)
+                          sourceQueue: sourceQueue, playlistTargets: playlistTargets, queueCopySource: queueCopySource,
+                          announcement: announcement)
         let state = try result.state(for: command, in: zone)
         try command.validate(before: state, current: state)
         return result
     }
 
     func validate(_ current: Self, command: NativeCommand, zone: Zone) throws {
+        if command.isAnnouncement {
+            guard let announcement, let after = current.announcement,
+                  announcement.sameAudience(as: after) else {
+                throw ContractError.invalid("The announcement's physical audience changed. Review the rooms again.")
+            }
+        }
         try command.validate(before: state(for: command, in: zone), current: current.state(for: command, in: zone))
         if case .cachedTracks(let selection) = command, selection.target != nil {
             guard let playlistTargets, let after = current.playlistTargets else {

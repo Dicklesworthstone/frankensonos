@@ -247,6 +247,9 @@ public struct DaemonClient: Sendable {
         if case .cachedTracks(let selection) = command, !selection.isBound {
             throw ContractError.invalid("Review these selected tracks and their destination queue before sending.")
         }
+        if let announcement = command.announcement, announcement.audiences == nil {
+            throw ContractError.invalid("Review the announcement's physical rooms before sending.")
+        }
         if case .pauseEverywhere(let pause) = command {
             guard pause.audience != nil else { throw ContractError.invalid("Review the rooms before pausing everywhere.") }
             _ = try await pause.reviewed(using: self, zones: zones())
@@ -256,7 +259,11 @@ public struct DaemonClient: Sendable {
         // before the write; failures here are definite because nothing has
         // been sent yet. The daemon remains authoritative for the final race.
         if command.requiresFreshTopology {
-            try command.validateTopology(reviewed: zone, current: try await zones())
+            let current = try await zones()
+            try command.validateTopology(reviewed: zone, current: current)
+            if let announcement = command.announcement {
+                _ = try await announcement.reviewed(using: self, zones: current)
+            }
         }
         var request = URLRequest(url: try endpoint.resource(payload.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: payload.timeout)
         request.httpMethod = "POST"

@@ -21,6 +21,9 @@ public struct Announcement: Equatable, Sendable {
     /// Complete original groups touched by the explicitly selected recipients.
     /// Unselected members matter because temporary grouping/restoration can affect them.
     public let affectedGroups: [Zone]
+    /// Per-room physical identity proofs retained by the shared command review.
+    /// Display names and group layout alone cannot detect replacement speakers.
+    private(set) var audiences: [SonosPlaylistAudience]? = nil
 
     public init(source: Source, rooms: [String], volume: Int = 35, in group: Zone) throws {
         try self.init(source: source, rooms: rooms, volume: volume, in: group, among: [group])
@@ -85,6 +88,43 @@ public struct Announcement: Equatable, Sendable {
         }
     }
 
+    /// Read each explicit room's physical audience before review and again
+    /// before dispatch. The retained revisions also fence the final server race.
+    func reviewed(using client: DaemonClient, zones: [Zone]) async throws -> Self {
+        try validateTopology(zones)
+        var observed: [SonosPlaylistAudience] = []
+        for room in rooms {
+            try Task.checkCancellation()
+            let target = RoomID(household: group.household, room: room).address
+            let audience = try await client.get(SonosPlaylistAudience.self, ["rooms", "resolve"], query: [
+                URLQueryItem(name: "target", value: target)
+            ])
+            try Task.checkCancellation()
+            _ = try audience.zones(for: group, target: target, in: zones)
+            guard audience.rooms.count == 1, let selected = audience.rooms.first,
+                  selected.room.utf8.elementsEqual(room.utf8),
+                  selected.household.utf8.elementsEqual(group.household.utf8) else {
+                throw ContractError.invalid("An announcement target no longer identifies the selected physical room. Choose the rooms and review again.")
+            }
+            observed.append(audience)
+        }
+        guard Set(observed.map(\.target)).count == rooms.count else {
+            throw ContractError.invalid("The announcement's room addresses are ambiguous. Choose distinct rooms and review again.")
+        }
+        var current = self
+        current.audiences = observed
+        if audiences != nil, !sameAudience(as: current) {
+            throw ContractError.invalid("An announcement recipient's physical speakers changed. Choose the rooms and review again.")
+        }
+        return current
+    }
+
+    func sameAudience(as other: Self) -> Bool {
+        guard let audiences, let current = other.audiences,
+              audiences.count == rooms.count, current.count == audiences.count else { return false }
+        return zip(audiences, current).allSatisfy { $0.matches($1) }
+    }
+
     /// CommandReviewSession reads all these groups before review and again
     /// before confirmation. An unrelated household is never made a dependency.
     func affectedZones(in current: [Zone]) -> [Zone] {
@@ -124,6 +164,10 @@ public struct Announcement: Equatable, Sendable {
             "rooms": .array(rooms.map { .string(RoomID(household: group.household, room: $0).address) }),
             "volume": .integer(Int64(volume)),
         ]
+        if let audiences {
+            body["expected_revisions"] = .object(Dictionary(uniqueKeysWithValues:
+                audiences.map { ($0.target, .string($0.revision)) }))
+        }
         switch source {
         case .speech(let text): body["text"] = .string(text)
         case .chime(let chime): body["chime"] = .string(chime.rawValue)
