@@ -1,0 +1,30 @@
+.dashboard-diagnostics { width:min(820px,calc(100vw - 32px)); max-height:calc(100dvh - 40px); overflow-y:auto; }
+.dashboard-diagnostics>header { align-items:flex-start; gap:20px; }
+.dashboard-diagnostics h2 { margin-top:8px; }
+.diagnostics-intro { margin:0 0 24px; color:var(--muted); font-size:13px; line-height:1.8; }
+.dashboard-diagnostics .scenes { padding:0; margin:16px 0; }
+.dashboard-diagnostics .source-player { border:1px solid var(--line-strong); border-radius:12px; overflow:hidden; }
+.dashboard-diagnostics summary { cursor:pointer; min-height:44px; padding:15px 18px; font-size:13px; font-weight:550; overflow-wrap:anywhere; }
+.dashboard-diagnostics .source-player[open]>summary { background:var(--raised); border-bottom:1px solid var(--line); }
+.dashboard-diagnostics .source-player>div { padding:18px; }
+.dashboard-diagnostics p { font-size:12px; line-height:1.8; overflow-wrap:anywhere; }
+.dashboard-diagnostics .by,.dashboard-diagnostics .diagnostics-summary,.dashboard-diagnostics .policy-summary { color:var(--muted); }
+.dashboard-diagnostics .row { display:flex; flex-wrap:wrap; gap:10px; margin:18px 0; }
+.dashboard-diagnostics .row button { border:1px solid var(--line-strong); border-radius:8px; padding:10px 14px; min-height:44px; font-size:12px; }
+.dashboard-diagnostics .row button:first-child { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+.dashboard-diagnostics .diagnostics-fields { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:18px 0; }
+.dashboard-diagnostics label { display:grid; gap:8px; font-size:12px; min-width:0; }
+.dashboard-diagnostics select,.dashboard-diagnostics input { width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid var(--line-strong); border-radius:8px; background:var(--panel); color:var(--text); font:inherit; }
+.dashboard-diagnostics .diagnostics-check { margin:10px 0; border:1px solid var(--line); border-radius:9px; border-inline-start:3px solid var(--muted); }
+.dashboard-diagnostics .diagnostics-check>p,.dashboard-diagnostics .diagnostics-check>h4,.dashboard-diagnostics .diagnostics-check>details { margin:12px 16px; }
+.dashboard-diagnostics .diagnostics-check>details { background:var(--raised); border-radius:7px; }
+.dashboard-diagnostics .diagnostics-check>details p { padding:0 12px 12px; white-space:pre-wrap; font-family:monospace; }
+.dashboard-diagnostics .diagnostics-fail { border-inline-start-color:#e68f8f; }
+.dashboard-diagnostics .diagnostics-warn { border-inline-start-color:#d7ae72; }
+.dashboard-diagnostics .diagnostics-pass { border-inline-start-color:var(--accent); }
+.dashboard-diagnostics h3 { font-size:14px; margin:22px 0 8px; }
+.dashboard-diagnostics h4 { font-size:12px; }
+.dashboard-diagnostics .policy-facts>details { border-top:1px solid var(--line); margin-top:16px; }
+.dashboard-diagnostics .policy-facts>details>p { margin:8px 16px; }
+.dashboard-diagnostics .diagnostics-preview { color:var(--muted); border-top:1px solid var(--line); padding-top:16px; }
+@media(max-width:600px) { .dashboard-diagnostics .diagnostics-fields { grid-template-columns:1fr; } .dashboard-diagnostics .row button { flex:1; } .dashboard-diagnostics>header h2 { font-size:25px; } }

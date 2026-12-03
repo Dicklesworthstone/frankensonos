@@ -149,6 +149,48 @@ test('abort before sending and mid-body cancellation never start a second diagno
   stalled.resolve({ done: true }); await tick(); assert.equal(timers.tasks.size, 0);
 });
 
+for (const event of ['close', 'dispose']) test(`${event} keeps an abort-aware request excluded after reopening and never adopts its late report`, async () => {
+  const timers = clock(), pending = deferred(), signals = [];
+  const read = D.reader({ ...timers, fetcher: (_, { signal }) => {
+    signals.push(signal);
+    if (signals.length > 1) return Promise.resolve(json(report([row('fresh')])));
+    signal.addEventListener('abort', () => pending.reject(new Error('Transport aborted')), { once: true });
+    return pending.promise;
+  } });
+  const original = D.model({ read }); original.open();
+  const first = original.run(); original[event]();
+  assert.equal(await first, false);
+  assert.equal(signals[0].aborted, false, 'Closing a view must not disconnect a still-running daemon check.');
+  assert.equal(timers.tasks.size, 1, 'The physical request keeps its original deadline.');
+  const reopened = event === 'close' ? original : D.model({ read }); reopened.open();
+  assert.equal(await reopened.run(), false); assert.match(reopened.state.message, /still settling/);
+  assert.equal(signals.length, 1);
+  pending.resolve(json(report([row('old')]))); await tick();
+  assert.equal(original.state.report, null); assert.equal(reopened.state.report, null);
+  assert.equal(reopened.state.receivedAt, null); assert.equal(timers.tasks.size, 0);
+  assert.equal(signals.length, 1, 'Completing a detached request must not automatically rerun it.');
+  assert.equal(await reopened.run(), true); assert.equal(signals.length, 2);
+  assert.equal(reopened.state.report.checks[0].id, 'fresh');
+});
+
+test('a detached diagnostic request still aborts at its original deadline', async () => {
+  const timers = clock(), pending = deferred(); let signal, calls = 0;
+  const read = D.reader({ ...timers, fetcher: (_, options) => {
+    calls++; signal = options.signal;
+    signal.addEventListener('abort', () => pending.reject(new Error('Transport aborted')), { once: true });
+    return pending.promise;
+  } });
+  const view = new AbortController(), first = read(view.signal);
+  const [timer, deadline] = [...timers.tasks.entries()][0];
+  view.abort(); await assert.rejects(first, /canceled/);
+  assert.equal(timers.tasks.get(timer), deadline); assert.equal(deadline.delay, D.TIMEOUT);
+  assert.equal(signal.aborted, false);
+  await assert.rejects(read(), /still settling/); assert.equal(calls, 1);
+  deadline.fn(); await tick();
+  assert.equal(signal.aborted, true); assert.equal(timers.tasks.size, 0);
+  assert.equal(calls, 1, 'The deadline must not trigger another request.');
+});
+
 test('both declared and streaming size limits cancel oversized replies', async () => {
   for (const declared of [true, false]) {
     let canceled = false;

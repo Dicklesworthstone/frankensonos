@@ -52,8 +52,10 @@ const DiagnosticsRemote = (() => {
   }
 
   // Doctor can legitimately outlast a normal state GET. Use a fixed endpoint,
-  // one bounded response and no automatic retry of this expensive read. An
-  // ignored abort never frees the underlying flight for a duplicate request.
+  // one bounded response and no automatic retry of this expensive read. View
+  // cancellation detaches the result but retains the request and its deadline:
+  // disconnecting cannot cancel daemon checks, so reopening must not duplicate them.
+  // An ignored deadline abort also keeps the underlying request excluded.
   function reader({ fetcher = (...args) => fetch(...args), schedule = setTimeout, cancel = clearTimeout } = {}) {
     let busy = false;
     return async function read(signal) {
@@ -64,7 +66,7 @@ const DiagnosticsRemote = (() => {
       let rejectStopped, timer;
       const stopped = new Promise((_, reject) => { rejectStopped = reject; });
       const stop = message => { rejectStopped(new Error(message)); controller.abort(); };
-      const abort = () => stop('The diagnostic read was canceled. Checks on the daemon may still finish.');
+      const abort = () => rejectStopped(new Error('The diagnostic read was canceled. Checks on the daemon may still finish.'));
       signal?.addEventListener('abort', abort, { once: true });
       timer = schedule(() => stop('No complete diagnostic report arrived before the deadline. Checks may still be running; no playback command was sent.'), TIMEOUT);
       const operation = async () => {
@@ -99,6 +101,8 @@ const DiagnosticsRemote = (() => {
           }
           return result;
         } finally {
+          // The deadline belongs to the physical request, even after its view closes.
+          cancel(timer);
           // Releasing a response reader need not wait for a stalled producer.
           controller.abort();
           if (stream) { void stream.cancel().catch(() => {}); stream.releaseLock(); }
@@ -106,7 +110,7 @@ const DiagnosticsRemote = (() => {
         }
       };
       try { return await Promise.race([operation(), stopped]); }
-      finally { cancel(timer); signal?.removeEventListener('abort', abort); }
+      finally { signal?.removeEventListener('abort', abort); }
     };
   }
 
@@ -184,7 +188,7 @@ const DiagnosticsRemote = (() => {
       }
     }
     details.append(el('div', { class: 'diagnostics-body' },
-      el('p', { text: 'Run the daemon’s read-only setup checks for its speakers, library and connection. These inspect the daemon’s host, not this phone’s network. Remedies are instructions to review, never buttons that execute them.' }),
+      el('p', { text: 'Run the daemon’s read-only setup checks for its speakers, library and connection. These inspect the daemon’s host, not this browser’s network. Remedies are instructions to review, never buttons that execute them.' }),
       el('p', { class: 'by', text: 'A recent report may be reused by the daemon. A returned report is not a listening test or proof that every service was checked.' }),
       el('div', { class: 'row' }, run, close), status, summary,
       el('div', { class: 'diagnostics-fields' }, el('label', {}, 'Show results', filter), el('label', {}, 'Find in the report', search)), results));

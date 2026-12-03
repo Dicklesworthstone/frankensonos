@@ -71,6 +71,35 @@ volume, retaining native policy and action logging.
 
 Collection search can read the cached library before any speaker is reachable. Clear **Include selected household’s Sonos favorites** to search the cache alone while a group is selected. A cached result stays available when a group comes online. Confirming playback checks the original search scope and the selected group.
 
+## Diagnose missing rooms, silence and volume limits
+
+Open **House health** in the sidebar, or **Diagnose missing rooms or silence**
+beside **Find speakers**. This works before any room is discovered. Expanding
+a panel does not run checks: choose **Run diagnostics** to ask the daemon for
+its read-only setup report, or **Read house policy** to explain the limits
+that apply to the current browser caller.
+
+The diagnostic report includes pass, warning, failure and skipped counts,
+per-check timing, concrete remedies and expandable evidence. Filter by result
+or search for a room, Spotify, callbacks or Tailscale. Skipped checks remain
+skipped. The report's timestamp identifies the observation; closing the view
+marks retained results as previous observations. Suggested remedies are text
+for you to review, never commands executed by the browser.
+
+House policy reads are independent of diagnostic checks. They show caller
+identity, whether that caller is capped, default and room-specific volume
+limits, quiet-hours status from the house clock, and explicit allow/deny rules.
+Use the existing policy editor to change saved settings. A policy observation
+does not grant permission for a later command.
+
+Reports are fetched only on request and never trigger speaker commands. The
+shared reader retains an in-flight diagnostic check when its view is closed,
+so reopening cannot immediately dispatch the same expensive check again.
+Hiding the dashboard or entering immersive mode closes the dialog, cancels
+view adoption and preserves existing reports as stale. A delayed response
+cannot reopen the dialog or overwrite its retained report. The design preview
+shows the controls but sends no diagnostic or policy requests.
+
 ## Find a previous listen
 
 Under **In recent rotation**, expand **Recently played · find music again** to
@@ -649,6 +678,7 @@ Run the local suites:
 node --test scripts/test-dashboard-session.cjs scripts/test-dashboard-queue.cjs scripts/test-dashboard-workspace.cjs
 node --test scripts/test-dashboard-sleep.cjs scripts/test-remote-timers.cjs scripts/test-dashboard-volume.cjs scripts/test-dashboard-equalizer.cjs
 node --test scripts/test-dashboard-scenes.cjs scripts/test-dashboard-http.cjs
+node --test scripts/test-dashboard-diagnostics.cjs scripts/test-remote-diagnostics.cjs
 node --test scripts/test-dashboard-direction.cjs scripts/test-remote-dj-steering.cjs
 node --test scripts/test-dashboard-source.cjs scripts/test-remote-source-player.cjs
 node --test scripts/test-dashboard-playlist-save.cjs scripts/test-dashboard-playlist-save-panel.cjs
