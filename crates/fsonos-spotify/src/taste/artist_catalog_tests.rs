@@ -56,6 +56,207 @@ fn catalog(server: &Server, artist_id: &str, artist_name: &str, album_id: &str) 
     );
 }
 
+fn catalog_page(items: Vec<Value>, offset: u32, total: u32) -> Value {
+    json!({
+        "items": items, "offset": offset, "limit": 50, "total": total,
+        "next": "https://example.invalid/never-request-this-link"
+    })
+}
+
+fn unavailable_songs(start: usize, count: usize) -> Vec<Value> {
+    (start..start + count)
+        .map(|number| {
+            let mut track = song(number, ARTIST, NAME);
+            track["is_playable"] = false.into();
+            track
+        })
+        .collect()
+}
+
+#[test]
+fn continued_catalog_samples_reach_full_and_background_taste_in_provider_order() {
+    for background in [false, true] {
+        let server = Server::new();
+        followed(&server, vec![artist(ARTIST, NAME)]);
+        catalog(&server, ARTIST, NAME, ALBUM);
+        let mut first = unavailable_songs(1, 50);
+        first[48] = song(49, "SomeoneElse", "Another Artist");
+        first[49] = song(50, ARTIST, NAME);
+        let mut first = catalog_page(first, 0, 53);
+        if !background {
+            first["next"] = Value::Null;
+        }
+        server.set(&format!("/v1/albums/{ALBUM}/tracks?offset=0"), first);
+        server.set(
+            &format!("/v1/albums/{ALBUM}/tracks?offset=50"),
+            catalog_page(
+                vec![
+                    song(50, ARTIST, NAME),
+                    song(51, ARTIST, NAME),
+                    song(52, ARTIST, NAME),
+                ],
+                50,
+                53,
+            ),
+        );
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, "user-follow-read");
+            let mut store = MemStore::default();
+            let (tracks, read) = if background {
+                store.adopt_spotify_library_owner("test-owner").unwrap();
+                let owner = store.spotify_library_owner().unwrap().unwrap();
+                let artists = [serde_json::from_value::<Artist>(artist(ARTIST, NAME)).unwrap()];
+                let (samples, read) =
+                    crate::taste::read_pending_artist_samples(&mut session, &cx, &owner, &artists)
+                        .await;
+                assert_eq!(samples.successful, [ARTIST]);
+                assert!(samples.unread_ids.is_empty());
+                (samples.tracks, read)
+            } else {
+                let (taste, read) = read_taste(&mut session, &cx, &mut store, &[], 0).await;
+                assert!(taste.artists_unread.is_empty());
+                (taste.tracks, read)
+            };
+            assert_eq!(read.artist_tracks, 3);
+            assert_eq!(
+                tracks
+                    .iter()
+                    .map(|track| track.track_number)
+                    .collect::<Vec<_>>(),
+                [Some(50), Some(51), Some(52)],
+            );
+            assert!(read.unavailable.contains("spotify:track:CatalogTrack1"));
+            assert!(read.available.contains("spotify:track:CatalogTrack52"));
+        });
+        let calls = server.calls("/v1/albums/");
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(parameter(&calls[0], "offset").unwrap(), "0");
+        assert_eq!(parameter(&calls[1], "offset").unwrap(), "50");
+        assert!(calls.iter().all(|call| call.contains("limit=50")
+            && call.contains("market=from_token")
+            && path(call) == format!("/v1/albums/{ALBUM}/tracks")));
+    }
+}
+
+#[test]
+fn catalog_continuation_reserves_later_albums_within_four_track_pages() {
+    let server = Server::new();
+    followed(&server, vec![artist(ARTIST, NAME)]);
+    server.set(
+        &format!("/v1/artists/{ARTIST}/albums"),
+        page(
+            (1..=4)
+                .map(|number| album(&format!("FairAlbum{number}"), ARTIST, NAME))
+                .collect(),
+            0,
+            None,
+        ),
+    );
+    for offset in [0, 50, 100] {
+        server.set(
+            &format!("/v1/albums/FairAlbum1/tracks?offset={offset}"),
+            catalog_page(unavailable_songs(offset as usize + 1, 50), offset, 150),
+        );
+    }
+    server.set(
+        "/v1/albums/FairAlbum2/tracks",
+        catalog_page(vec![song(151, ARTIST, NAME)], 0, 1),
+    );
+    server.set(
+        "/v1/albums/FairAlbum3/tracks",
+        catalog_page(vec![song(152, ARTIST, NAME), song(153, ARTIST, NAME)], 0, 2),
+    );
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, "user-follow-read");
+        let (taste, read) = read_taste(&mut session, &cx, &mut MemStore::default(), &[], 0).await;
+        assert_eq!(read.artist_tracks, 3);
+        assert!(taste.artists_unread.is_empty());
+        assert_eq!(
+            taste
+                .tracks
+                .iter()
+                .map(|track| track.track_number)
+                .collect::<Vec<_>>(),
+            [Some(151), Some(152), Some(153)],
+        );
+    });
+    let calls = server.calls("/v1/albums/");
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[1].contains("FairAlbum1") && calls[1].contains("offset=50"));
+    assert!(calls[2].contains("FairAlbum2") && calls[3].contains("FairAlbum3"));
+    assert!(server.calls("/v1/albums/FairAlbum4").is_empty());
+}
+
+#[test]
+fn invalid_or_failed_catalog_continuations_keep_previous_music_without_partial_samples() {
+    for defect in [
+        "offset",
+        "missing offset",
+        "total",
+        "limit",
+        "oversized",
+        "empty",
+        "refusal",
+    ] {
+        let server = Server::new();
+        followed(&server, vec![artist(ARTIST, NAME)]);
+        catalog(&server, ARTIST, NAME, ALBUM);
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut store = MemStore::default();
+            let mut session = server.session(&cx, "user-follow-read");
+            sync_library_detailed(&mut session, &cx, &mut store)
+                .await
+                .unwrap();
+            let before = store.library().unwrap();
+            assert_eq!(before.len(), 3);
+            server.set(
+                &format!("/v1/albums/{ALBUM}/tracks?offset=0"),
+                catalog_page(vec![song(99, ARTIST, NAME)], 0, 3),
+            );
+            let mut second =
+                catalog_page(vec![song(100, ARTIST, NAME), song(101, ARTIST, NAME)], 1, 3);
+            match defect {
+                "offset" => second["offset"] = json!(0),
+                "missing offset" => {
+                    second.as_object_mut().unwrap().remove("offset");
+                }
+                "total" => second["total"] = json!(4),
+                "limit" => second["limit"] = json!(1),
+                "oversized" => second["items"] = json!(vec![song(100, ARTIST, NAME); 51]),
+                "empty" => second["items"] = json!([]),
+                "refusal" => {
+                    server
+                        .state
+                        .lock()
+                        .unwrap()
+                        .refused
+                        .insert(format!("/v1/albums/{ALBUM}/tracks?offset=1"), 404);
+                }
+                _ => unreachable!(),
+            }
+            server.set(&format!("/v1/albums/{ALBUM}/tracks?offset=1"), second);
+            let mut session = server.session(&cx, "user-follow-read");
+            let result = sync_library_detailed(&mut session, &cx, &mut store)
+                .await
+                .unwrap();
+            assert_eq!(store.library().unwrap(), before, "{defect}");
+            assert_eq!(result.library.retired, 0, "{defect}");
+            assert!(!result.notes.is_empty(), "{defect}");
+            assert_eq!(
+                result.artist_samples.pending, 1,
+                "artist must remain retryable: {defect}"
+            );
+            assert_eq!(result.artist_samples.completed, 0, "{defect}");
+        });
+        let calls = server.calls("/v1/albums/");
+        assert_eq!(calls.len(), 3, "{defect}: {calls:?}");
+        assert_eq!(parameter(&calls[2], "offset").unwrap(), "1");
+    }
+}
+
 #[test]
 fn unavailable_top_tracks_use_catalog_for_the_pass_with_full_metadata_and_taste() {
     for status in [403, 404] {
@@ -181,7 +382,7 @@ fn catalog_sampling_deduplicates_and_skips_unplayable_local_and_other_artists_tr
 }
 
 #[test]
-fn catalog_reads_at_most_three_unique_credited_albums_without_following_pages() {
+fn catalog_reads_at_most_three_unique_credited_albums_without_paging_the_directory() {
     let server = Server::new();
     followed(&server, vec![artist(ARTIST, NAME)]);
     let mut wrong_uri = album("WrongUri", ARTIST, NAME);

@@ -11,6 +11,14 @@ distinct playable tracks. The existing artist top-tracks endpoint is preferred;
 a 403/404 uses the bounded album-catalog fallback. Sampling does not crawl an
 entire discography, control Spotify playback, or request new write permissions.
 
+The fallback reads one album-directory page and samples at most three distinct
+albums credited to the artist. It shares a budget of four 50-track pages across
+those albums, reserving a page for each later album. When early tracks are
+unavailable or credited only to other artists, it can continue within an album
+using validated raw offsets. Duplicate and filtered tracks do not move that
+cursor. Invalid or failed continuation pages retain the previous sample instead
+of publishing a partial replacement.
+
 ## What continues
 
 The cohort uses stable artist IDs, so artists with the same display name remain

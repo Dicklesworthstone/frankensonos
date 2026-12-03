@@ -12,11 +12,56 @@ use asupersync::Cx;
 use fsonos_core::store::SpotifyLibraryOwner;
 use std::collections::HashSet;
 
-/// One directory page, then at most three first track pages, per artist.
-/// Never follow catalog pagination: this is a small taste sample. Whole
-/// classical works are completed later through the normal album cache.
+/// One directory page and a bounded track sample, never a full discography.
+/// Whole classical works are completed later through the normal album cache.
 const CATALOG_ALBUM_LIMIT: u32 = 10;
 const MAX_CATALOG_ALBUMS: usize = 3;
+/// At most 200 raw rows across the three albums. Later eligible albums retain
+/// one page each, so an unavailable opening cannot consume their opportunity.
+const MAX_CATALOG_TRACK_PAGES: usize = 4;
+
+#[derive(serde::Deserialize)]
+struct CatalogTracks {
+    items: Vec<SimplifiedTrack>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    total: Option<u32>,
+    next: Option<String>,
+}
+
+impl CatalogTracks {
+    fn continuation(
+        &self,
+        offset: u32,
+        previous_total: Option<u32>,
+    ) -> Result<(Option<u32>, Option<u32>), SpotifyError> {
+        let count = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        let end = offset.checked_add(count).ok_or_else(|| {
+            SpotifyError::Decode("artist track sample page offset overflow".into())
+        })?;
+        let total = self.total.or(previous_total);
+        if self.offset.is_some_and(|reported| reported != offset)
+            || (offset > 0 && self.offset.is_none())
+            || self.limit.is_some_and(|limit| limit != PAGE_LIMIT)
+            || count > PAGE_LIMIT
+            || matches!((previous_total, self.total), (Some(before), Some(after)) if before != after)
+            || total.is_some_and(|total| end > total)
+        {
+            return Err(SpotifyError::Decode(
+                "invalid artist track sample page counters".into(),
+            ));
+        }
+        let more = total.map_or(self.next.is_some(), |total| end < total);
+        if more && count == 0 {
+            return Err(SpotifyError::Decode(
+                "artist track sample continuation made no progress".into(),
+            ));
+        }
+        // Only raw row coverage chooses the next position. Returned URLs are
+        // never requested, and an omitted counter stays unknown on old pages.
+        Ok((total, more.then_some(end)))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ArtistSamples {
@@ -172,49 +217,57 @@ impl Reader<'_> {
         let mut tracks = Vec::new();
         let mut seen_tracks = HashSet::new();
         let mut seen_albums = HashSet::new();
-        let albums = albums
+        let albums: Vec<_> = albums
             .items
             .iter()
             .filter(|album| catalog_album(album, artist_id))
             .filter(|album| seen_albums.insert(album.id.as_str()))
-            .take(MAX_CATALOG_ALBUMS);
-        for album in albums {
-            let url = self.session.endpoints().album_tracks(&album.id, 0);
-            let body = self.session.get_brief(self.cx, &url).await?;
-            let page: Paging<SimplifiedTrack> = decode(&body, "artist album tracks")?;
-            if page.offset != 0 || page.items.len() > PAGE_LIMIT as usize {
-                return Err(SpotifyError::Decode(
-                    "invalid artist track sample page".into(),
-                ));
-            }
-            for track in &page.items {
-                self.unavailable(crate::client::unavailable_uri(
-                    &track.uri,
-                    track.is_local,
-                    track.is_playable,
-                    track.restrictions.as_ref(),
-                    None,
-                ));
-                // A shared release can contain another artist's solo tracks.
-                // Only the followed/top artist's actual credits add taste.
-                if !track
-                    .artists
-                    .iter()
-                    .any(|artist| artist.id.as_deref() == Some(artist_id))
-                {
-                    continue;
-                }
-                if let Some(mut item) = album.library_item(track)
-                    && valid_taste_track(&item)
-                    && seen_tracks.insert(item.source_uri.clone())
-                {
-                    item.origin = Origin::Taste;
-                    self.available(&item.source_uri);
-                    tracks.push(item);
-                    if tracks.len() == ARTIST_TRACKS {
-                        return Ok(tracks);
+            .take(MAX_CATALOG_ALBUMS)
+            .collect();
+        let mut pages_read = 0;
+        for (index, album) in albums.iter().enumerate() {
+            let reserved = albums.len() - index - 1;
+            let allowance = MAX_CATALOG_TRACK_PAGES - pages_read - reserved;
+            let mut offset = 0;
+            let mut total = None;
+            for _ in 0..allowance {
+                let url = self.session.endpoints().album_tracks(&album.id, offset);
+                let body = self.session.get_brief(self.cx, &url).await?;
+                let page: CatalogTracks = decode(&body, "artist album tracks")?;
+                let (observed_total, next) = page.continuation(offset, total)?;
+                total = observed_total;
+                pages_read += 1;
+                for track in &page.items {
+                    self.unavailable(crate::client::unavailable_uri(
+                        &track.uri,
+                        track.is_local,
+                        track.is_playable,
+                        track.restrictions.as_ref(),
+                        None,
+                    ));
+                    // A shared release can contain another artist's solo tracks.
+                    // Only the followed/top artist's actual credits add taste.
+                    if !track
+                        .artists
+                        .iter()
+                        .any(|artist| artist.id.as_deref() == Some(artist_id))
+                    {
+                        continue;
+                    }
+                    if let Some(mut item) = album.library_item(track)
+                        && valid_taste_track(&item)
+                        && seen_tracks.insert(item.source_uri.clone())
+                    {
+                        item.origin = Origin::Taste;
+                        self.available(&item.source_uri);
+                        tracks.push(item);
+                        if tracks.len() == ARTIST_TRACKS {
+                            return Ok(tracks);
+                        }
                     }
                 }
+                let Some(next) = next else { break };
+                offset = next;
             }
         }
         if tracks.is_empty() {
