@@ -28,6 +28,14 @@ room invalidates that review rather than being silently included.
 S1 and S2 rooms cannot share a group. Cross-household joins are refused by
 the panel and the existing API. Already-satisfied group actions send nothing.
 
+The daemon, MCP, and direct CLI read the selected rooms' current speaker
+topology before deciding whether a join or separation is already satisfied.
+A stale cache cannot suppress a needed command. Joins follow the named
+destination room's current group; separations retain the originally selected
+physical rooms, including bonded pairs. For an all-room separation, members
+leave before their leader so the leader can keep playing. Newly discovered
+rooms cannot expand that selection. Undo records the current before-state.
+
 ## Move music, or replay it in another household
 
 **Review music move** uses the existing same-household move action. The

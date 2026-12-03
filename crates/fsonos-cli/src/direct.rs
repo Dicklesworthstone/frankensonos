@@ -176,6 +176,18 @@ impl Direct {
         self.surface.control_set(&Client::Cli, tool, plan)
     }
 
+    /// Group from the requested rooms' current topology, including no-ops.
+    pub fn group(&self, request: &fsonos_api::GroupRequest) -> Result<OutcomeDto, Failure> {
+        self.households()?;
+        self.surface.group(&Client::Cli, request)
+    }
+
+    /// Ungroup the original selected rooms in their current membership order.
+    pub fn ungroup(&self, request: &fsonos_api::ZoneRequest) -> Result<OutcomeDto, Failure> {
+        self.households()?;
+        self.surface.ungroup(&Client::Cli, request)
+    }
+
     /// Announce `req` as the CLI, the players fetching the clip from
     /// `announcements`' listener.
     pub fn announce(

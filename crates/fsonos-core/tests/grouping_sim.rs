@@ -182,10 +182,13 @@ fn group_and_ungroup_rooms_through_the_simulator() {
         .map(|q| resolve_room(&houses, q).unwrap())
         .collect();
     let out = grouping::ungroup(&lan, &houses, &rooms);
-    assert_eq!(out.moved, names(&["Den", "Office"]));
+    assert_eq!(out.moved, names(&["Den"]));
     assert_eq!(
         out.skipped,
-        [("Kitchen".to_string(), Skipped::AlreadyAlone)]
+        [
+            ("Office".to_string(), Skipped::AlreadyAlone),
+            ("Kitchen".to_string(), Skipped::AlreadyAlone),
+        ]
     );
     let houses = snapshot(&sim, &lan);
     assert_eq!(groups(&houses).len(), 4);
@@ -256,6 +259,73 @@ fn playing_group(generation: u8) -> (SimHandle, Vec<HouseholdState>) {
     let mut house = HouseholdState::default();
     house.apply_topology(&get_zone_group_state(&lan, leader.ip).unwrap());
     (sim, vec![house])
+}
+
+#[test]
+fn ungroup_checks_current_membership_before_claiming_an_already_alone_room() {
+    for generation in [1, 2] {
+        for selected in ["First", "Leader"] {
+            let (sim, grouped) = playing_group(generation);
+            // The same physical rooms as last observed while still standalone.
+            let mut cached = grouped.clone();
+            for room in &mut cached[0].rooms {
+                room.coordinator = room.primary.clone();
+            }
+            cached[0].groups = cached[0]
+                .rooms
+                .iter()
+                .map(|room| fsonos_types::ZoneGroup {
+                    coordinator: room.primary.clone(),
+                    members: room.players.clone(),
+                })
+                .collect();
+            let target = resolve_room(&cached, selected).unwrap();
+            let outcome = grouping::ungroup(&sim.lan(), &cached, &[target]);
+            assert!(
+                outcome.is_complete(),
+                "S{generation} {selected}: {outcome:?}"
+            );
+            assert_eq!(outcome.moved, names(&[selected]));
+            assert!(outcome.skipped.is_empty());
+            let mut current = HouseholdState::default();
+            current.apply_topology(
+                &get_zone_group_state(&sim.lan(), sim.player(selected).unwrap().ip).unwrap(),
+            );
+            let room = current
+                .rooms
+                .iter()
+                .find(|room| room.name == selected)
+                .unwrap();
+            let group = current
+                .groups
+                .iter()
+                .find(|group| group.coordinator == room.primary)
+                .unwrap();
+            assert_eq!(group.members.len(), room.players.len());
+            if selected == "Leader" {
+                assert_eq!(room.players.len(), 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn ungroup_does_not_write_when_a_cached_member_is_currently_alone() {
+    for generation in [1, 2] {
+        let (sim, cached) = playing_group(generation);
+        let target = resolve_room(&cached, "First").unwrap();
+        control::leave(&sim.lan(), &cached, &target.room.primary).unwrap();
+        let from = sim.soap_log().len();
+        let outcome = grouping::ungroup(&sim.lan(), &cached, &[target]);
+        assert!(outcome.is_complete(), "S{generation}: {outcome:?}");
+        assert!(outcome.moved.is_empty());
+        assert_eq!(outcome.skipped, [("First".into(), Skipped::AlreadyAlone)]);
+        assert!(
+            sim.soap_log()[from..]
+                .iter()
+                .all(|call| call.action == "GetZoneGroupState")
+        );
+    }
 }
 
 #[test]

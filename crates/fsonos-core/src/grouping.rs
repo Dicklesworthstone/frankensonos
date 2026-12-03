@@ -97,23 +97,11 @@ pub fn ungroup<T: Transport + ?Sized>(
             continue;
         }
         seen.push(&r.room.primary);
-        if plays_alone(r) {
-            out.skipped.push((name, Skipped::AlreadyAlone));
-            continue;
-        }
-        match control::leave(t, households, &r.room.primary) {
-            Ok(()) => out.moved.push(name),
+        match control::leave_room(t, households, r) {
+            Ok(true) => out.moved.push(name),
+            Ok(false) => out.skipped.push((name, Skipped::AlreadyAlone)),
             Err(e) => out.failed.push((name, e)),
         }
     }
     out
-}
-
-/// Whether `r`'s group holds nothing but `r`'s own players.
-fn plays_alone(r: &ControlTarget<'_>) -> bool {
-    r.household
-        .groups
-        .iter()
-        .find(|g| g.coordinator == r.room.coordinator)
-        .is_none_or(|g| g.members.iter().all(|m| r.room.players.contains(m)))
 }

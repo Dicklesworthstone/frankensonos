@@ -53,6 +53,7 @@ pub mod dj_rehearse_set;
 pub mod dj_sync;
 pub mod eq;
 pub mod favorite_management;
+mod grouping;
 mod heard;
 #[cfg(test)]
 mod history_tests;

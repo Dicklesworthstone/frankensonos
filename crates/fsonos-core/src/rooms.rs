@@ -59,7 +59,7 @@ pub struct ControlTarget<'a> {
 impl ControlTarget<'_> {
     /// A speaker can keep its old coordinator online after the named room
     /// leaves. Bind the whole logical room to the intended group.
-    pub(crate) fn require_group(
+    pub fn require_group(
         &self,
         current: &HouseholdState,
         coordinator: &PlayerId,

@@ -752,9 +752,15 @@ pub fn plan_ungroup_set<'a>(
 ) -> Result<Vec<Command>, Failure> {
     let rooms = rooms.into();
     let targets = resolve_set(&rooms, req.zone()?)?;
+    Ok(plan_ungroup_targets(&targets))
+}
+
+/// Keep the rooms resolved at admission when fresh topology introduces a new
+/// room or changes a name. Only their current grouping changes the leave order.
+pub(crate) fn plan_ungroup_targets(targets: &[ControlTarget<'_>]) -> Vec<Command> {
     let named = |room: &Room| targets.iter().any(|t| t.room.primary == room.primary);
     let (mut members, mut leads) = (Vec::new(), Vec::new());
-    for target in &targets {
+    for target in targets {
         let room = target.room;
         let mut others = target
             .household
@@ -776,13 +782,13 @@ pub fn plan_ungroup_set<'a>(
     }
     members.append(&mut leads);
     if members.is_empty() {
-        let reason = match targets.as_slice() {
+        let reason = match targets {
             [one] => format!("{} already plays on its own", one.room.name),
             _ => "each of those rooms already plays on its own".to_string(),
         };
-        return Ok(vec![Command::Nothing { reason }]);
+        return vec![Command::Nothing { reason }];
     }
-    Ok(members)
+    members
 }
 
 /// `POST /move` / the `move_playback` tool. Rooms in different households

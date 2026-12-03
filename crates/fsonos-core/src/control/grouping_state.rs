@@ -138,13 +138,25 @@ pub(super) fn prepare_leave<T: Transport + ?Sized>(
     households: &[HouseholdState],
     member: &PlayerId,
 ) -> Result<HouseholdState, CoreError> {
+    let (_, known) = household(households, member)?;
+    let current = current_topology(t, households, member)?;
+    let mut household = known.clone();
+    household.apply_topology(&current);
+    Ok(household)
+}
+
+/// Shared admission proof before folding a current grouping view. Keeping the
+/// topology available lets a room set retain independently verified endpoints.
+pub(super) fn current_topology<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    member: &PlayerId,
+) -> Result<ZoneGroupState, CoreError> {
     let (index, known) = household(households, member)?;
     let host = known.player(member).expect("household found the player").ip;
     let current = crate::topology::read_at(t, host, member)?;
     validate(households, index, &current, member, host)?;
-    let mut household = known.clone();
-    household.apply_topology(&current);
-    Ok(household)
+    Ok(current)
 }
 
 pub(super) fn uncertain(error: &ProtoError) -> bool {

@@ -86,14 +86,14 @@ impl Backend {
     /// Group using the daemon's topology and session ownership.
     pub fn group(&self, req: &GroupRequest) -> McpResult<FinalCallToolResult> {
         self.write("/group", req, || {
-            self.control("group", |h| plan::plan_group(h, req))
+            respond(|| Ok(said(self.surface.group(&self.client, req)?)))
         })
     }
 
     /// Ungroup one room or a complete target set.
     pub fn ungroup(&self, req: &ZoneRequest) -> McpResult<FinalCallToolResult> {
         self.write("/ungroup", req, || {
-            self.control_set("ungroup", |h| plan::plan_ungroup_set(h, req))
+            respond(|| Ok(said(self.surface.ungroup(&self.client, req)?)))
         })
     }
 

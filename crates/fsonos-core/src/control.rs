@@ -1144,6 +1144,48 @@ pub fn leave<T: Transport + ?Sized>(
     leave_checked(t, households, member, |_| Ok(()))
 }
 
+/// Read the coherent current household at a retained room endpoint before
+/// planning a group edit. The endpoint must still identify `member`; a
+/// topology from a different known household cannot replace this one.
+pub fn grouping_topology<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    member: &PlayerId,
+) -> Result<ZoneGroupState, CoreError> {
+    grouping_state::current_topology(t, households, member)
+}
+
+/// Leave only if the complete logical room is currently grouped. Cached
+/// isolation is not evidence of a no-op, and earlier members of an ungroup
+/// set may already have left this room playing alone.
+pub(crate) fn leave_room<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    room: &ControlTarget<'_>,
+) -> Result<bool, CoreError> {
+    let member = &room.room.primary;
+    let current = grouping_state::prepare_leave(t, households, member)?;
+    let coordinator = current
+        .coordinator_of(member)
+        .ok_or_else(|| CoreError::TargetChanged("the room disappeared while ungrouping".into()))?;
+    room.require_group(&current, coordinator)?;
+    let alone = current
+        .groups
+        .iter()
+        .find(|group| group.coordinator == *coordinator)
+        .is_some_and(|group| {
+            group
+                .members
+                .iter()
+                .all(|id| room.room.players.contains(id))
+        });
+    if alone {
+        return Ok(false);
+    }
+    leave_prepared(t, &current, member)?;
+    Ok(true)
+}
+
 /// A move checks both rooms in the same fresh household used to choose the
 /// departure action, before any delegation or self-join can be sent.
 pub(crate) fn leave_checked<T: Transport + ?Sized>(
@@ -1154,7 +1196,15 @@ pub(crate) fn leave_checked<T: Transport + ?Sized>(
 ) -> Result<(), CoreError> {
     let current = grouping_state::prepare_leave(t, households, member)?;
     guard(&current)?;
-    let households = std::slice::from_ref(&current);
+    leave_prepared(t, &current, member)
+}
+
+fn leave_prepared<T: Transport + ?Sized>(
+    t: &T,
+    current: &HouseholdState,
+    member: &PlayerId,
+) -> Result<(), CoreError> {
+    let households = std::slice::from_ref(current);
     let host = addr(households, member)?;
     let mut lost_departure = None;
     let delegated = match heir_of(households, member) {

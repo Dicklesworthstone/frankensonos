@@ -129,8 +129,7 @@ use crate::failure::{ErrorCode, Failure};
 use crate::identity::Identity;
 use crate::log::{ActionDto, ActionsQuery, UndoDto, UndoRequest};
 use crate::plan::{
-    self, Command, DjAction, Rooms, TransportAction, plan_group, plan_mute_set, plan_play_set,
-    plan_ungroup_set, plan_volume_set,
+    self, Command, DjAction, Rooms, TransportAction, plan_mute_set, plan_play_set, plan_volume_set,
 };
 use crate::reads::{FavoriteDto, HitDto, PlayDto, RoomDto, ZoneStateDto};
 use crate::request::{
@@ -701,15 +700,17 @@ fn controls(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             Op::post("/mute", "mute", CONTROL, "Mute or unmute a room"),
             |h, r: &MuteRequest| plan_mute_set(h, r),
         ),
-        cx.control(
-            Op::post(
+        cx.route(
+            &Op::post(
                 "/group",
                 "group",
                 CONTROL,
                 "Move a room into another room's group",
             ),
-            |h, r: &GroupRequest| plan_group(h, r),
-        ),
+            |s, c, req| answer(body::<GroupRequest>(req).and_then(|request| s.group(c, &request))),
+        )
+        .request_schema::<GroupRequest>(true)
+        .response_schema::<OutcomeDto>(200, "What was done"),
         cx.control(
             Op::post(
                 "/seek",
@@ -719,15 +720,17 @@ fn controls(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             ),
             |h, r: &crate::request::SeekRequest| plan::plan_seek(h, r),
         ),
-        cx.control_set(
-            Op::post(
+        cx.route(
+            &Op::post(
                 "/ungroup",
                 "ungroup",
                 CONTROL,
                 "Take a room, or every room of a set, out of its group",
             ),
-            |h, r: &ZoneRequest| plan_ungroup_set(h, r),
-        ),
+            |s, c, req| answer(body::<ZoneRequest>(req).and_then(|request| s.ungroup(c, &request))),
+        )
+        .request_schema::<ZoneRequest>(true)
+        .response_schema::<OutcomeDto>(200, "What was done"),
     ];
     for (path, id, summary, action) in [
         (

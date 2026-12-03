@@ -904,6 +904,11 @@ fn run_control(global: &config::GlobalArgs, control: &Command) -> anyhow::Result
     }
     let tool = tool_name(control);
     let outcome = match control {
+        Command::Group { zone, to } => direct.group(&GroupRequest {
+            zone: zone.clone(),
+            to: to.clone(),
+        })?,
+        Command::Ungroup { zone } => direct.ungroup(&ZoneRequest { zone: zone.clone() })?,
         Command::Volume {
             zone,
             level,
