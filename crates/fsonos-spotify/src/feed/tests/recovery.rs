@@ -6,6 +6,8 @@ use fsonos_core::playback::PlaybackObservation;
 use fsonos_proto::control as transport;
 use std::cell::RefCell;
 
+mod endpoint;
+
 fn sample(rig: &Rig) -> PlayerPlayback {
     let observation = PlaybackObservation {
         transport: transport::get_transport_info(&rig.lan, rig.host()).unwrap(),

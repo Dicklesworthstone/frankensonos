@@ -3,11 +3,11 @@
 //! checked between stages; a failed or ambiguous write relinquishes feeding.
 
 use fsonos_core::playback::PlayerPlayback;
+use fsonos_core::topology::read_at;
 use fsonos_proto::content::{BrowseSnapshot, QUEUE, browse_range_snapshot};
 use fsonos_proto::control as soap;
 use fsonos_proto::didl::spotify_track_id;
 use fsonos_proto::play_mode::get_play_mode;
-use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{PlayMode, PlayerId, TransportState};
 use serde::{Deserialize, Serialize};
@@ -118,7 +118,7 @@ impl Group {
         at: &Speakers<'_, T>,
     ) -> Result<Option<Self>, FeedError> {
         let host = host_of(at)?;
-        let topology = get_zone_group_state(at.transport, host)?;
+        let topology = read_at(at.transport, host, at.coordinator)?;
         let mut groups = topology
             .groups
             .iter()

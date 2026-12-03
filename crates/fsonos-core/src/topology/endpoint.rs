@@ -75,7 +75,7 @@ fn corrected(
 /// the original topology unchanged so the caller's identity check rejects it.
 /// Unavailable or ambiguous evidence remains an error. No discovery is run,
 /// no URI from the reply is followed, and no proof is reused for a later read.
-pub(crate) fn read_at<T: Transport + ?Sized>(
+pub fn read_at<T: Transport + ?Sized>(
     transport: &T,
     host: IpAddr,
     expected: &PlayerId,

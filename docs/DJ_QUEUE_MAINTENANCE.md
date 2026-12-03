@@ -143,6 +143,13 @@ budget and durable checkpoint; a failed checkpoint sends no recovery command.
 Pending selection refreshes stay pending, and the error does not become a
 listening record or preference signal.
 
+Recovery and subsequent queue feeding also accept a freshly verified coordinator
+address when discovery has found the speaker but its topology still advertises
+the old address. The shared endpoint reader checks the contacted speaker's own
+identity between matching topology reads before correcting that address. A
+different device, conflicting topology, or changed group or boot cannot
+authorize recovery. Every later stage reacquires the required evidence.
+
 When a confirmed `ERROR_OCCURRED` advances the DJ to the next queued work,
 the failed track waits 30 minutes before it can enter a new selection. Every
 recording containing that track waits as a whole; another recording of the same

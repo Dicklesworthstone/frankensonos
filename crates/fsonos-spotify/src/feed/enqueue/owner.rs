@@ -1,7 +1,8 @@
 //! Bind one append batch to its original player, boot, group and source.
 //! Runtime evidence is deliberately not part of a persistent FeedSnapshot.
 
-use fsonos_proto::topology::{ZoneGroupState, get_zone_group_state};
+use fsonos_core::topology::read_at;
+use fsonos_proto::topology::ZoneGroupState;
 use fsonos_proto::{ProtoError, Transport, soap};
 use fsonos_types::PlayerId;
 use std::net::IpAddr;
@@ -75,7 +76,7 @@ impl Owner {
         host: IpAddr,
         coordinator: &PlayerId,
     ) -> Result<Self, ProtoError> {
-        let topology = get_zone_group_state(transport, host)?;
+        let topology = read_at(transport, host, coordinator)?;
         let group = group(&topology, host, coordinator)?;
         let response = soap::call(
             transport,
