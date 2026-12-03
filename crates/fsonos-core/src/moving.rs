@@ -25,7 +25,6 @@ use crate::snapshot;
 use crate::store::{Store, StoreError};
 use crate::{CoreError, HouseholdState, control, grouping, resolve_room};
 use fsonos_proto::control as soap;
-use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{PlayerId, TransportState};
 use std::net::IpAddr;
@@ -365,16 +364,28 @@ pub fn rekey_dj_session(
 }
 
 /// The coordinator of the group `player` is in now, as the player's own
-/// topology says (the cached households may not show a move yet).
+/// topology says (the cached households may not show a move yet). A reply
+/// from another player cannot redirect the DJ or sleep timer after a move.
 pub fn coordinator_now<T: Transport + ?Sized>(
     t: &T,
     households: &[HouseholdState],
     player: &PlayerId,
 ) -> Result<PlayerId, CoreError> {
-    let zgs = get_zone_group_state(t, ip(households, player)?)?;
+    let host = ip(households, player)?;
+    let zgs = crate::topology::read_at(t, host, player)?;
+    if !crate::topology::player_at(&zgs, host, player) {
+        return Err(CoreError::TargetChanged(
+            "the requested player no longer owns this address".into(),
+        ));
+    }
     zgs.groups
         .iter()
-        .find(|g| g.coordinator == *player || g.members.iter().any(|m| m.uuid == *player))
+        .find(|g| {
+            g.members
+                .iter()
+                .flat_map(|member| std::iter::once(member).chain(&member.satellites))
+                .any(|member| member.uuid == *player)
+        })
         .map(|g| g.coordinator.clone())
         .ok_or_else(|| CoreError::UnknownPlayer(player.0.clone()))
 }
