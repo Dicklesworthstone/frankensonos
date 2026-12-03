@@ -664,6 +664,10 @@ from a genre the DJ was built around.
   Completed album lists now revalidate after seven days through the same
   eight-request continuation budget. A retained deadline wakes an otherwise
   idle reader after cache expiry or a known-miss retry, including after restart.
+  Migration 27 adds a monotonic observation receipt per album. Retained page
+  verification survives unrelated library, playlist and genre publications;
+  newer observations of that album invalidate it, including identical absences.
+  Final publication still compares the global catalog and account receipts.
   The last complete list remains usable while a refresh is partial or fails.
   A validated empty or unavailable list, or a definite 404/410 disappearance,
   retires its former expansion cache before recording the retry deadline;

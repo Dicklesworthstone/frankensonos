@@ -171,6 +171,13 @@ impl Store for SharedStore<'_> {
         self.lock().library_catalog_revision()
     }
 
+    fn spotify_album_observation_revision(
+        &self,
+        album_uri: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        self.lock().spotify_album_observation_revision(album_uri)
+    }
+
     fn spotify_library_owner(&self) -> Result<Option<SpotifyLibraryOwner>, StoreError> {
         self.lock().spotify_library_owner()
     }

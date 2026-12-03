@@ -99,6 +99,7 @@ struct State {
     misses: Vec<(String, i64)>,
     library: Vec<LibraryEntry>,
     revision: Option<u64>,
+    album_revision: Option<u64>,
     proof: Option<String>,
     unavailable: std::collections::HashSet<String>,
 }
@@ -109,6 +110,7 @@ fn state(store: &dyn Store, owner: &SpotifyLibraryOwner) -> State {
         misses: store.album_misses().unwrap(),
         library: store.library().unwrap(),
         revision: store.library_catalog_revision().unwrap(),
+        album_revision: store.spotify_album_observation_revision(ALBUM).unwrap(),
         proof: store
             .spotify_library_progress(ACCOUNT, Some(owner))
             .unwrap(),
@@ -490,4 +492,150 @@ fn repeated_absence_supersedes_in_flight_completion(store: &mut dyn Store) {
 fn both_backends_advance_the_receipt_for_repeated_identical_album_absence() {
     repeated_absence_supersedes_in_flight_completion(&mut MemStore::default());
     repeated_absence_supersedes_in_flight_completion(&mut SqliteStore::open_in_memory().unwrap());
+}
+
+fn album_receipts_are_scoped_and_never_reuse_old_observations(store: &mut dyn Store) {
+    let owner = store.adopt_spotify_library_owner(ACCOUNT).unwrap().0;
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(0)
+    );
+    store.upsert_library(&[liked()]).unwrap();
+    store
+        .save_artist_genres("Artist", &["classical".into()], 10)
+        .unwrap();
+    store
+        .save_playlists(&[("spotify:playlist:Collection".into(), "Collection".into())])
+        .unwrap();
+    store.save_album_tracks(OTHER, &tracks(), 10).unwrap();
+    store.save_album_misses(&[(OTHER.into(), 2_000)]).unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        store.spotify_album_observation_revision(OTHER).unwrap(),
+        Some(2)
+    );
+
+    store.save_album_tracks(ALBUM, &tracks(), 10).unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(1)
+    );
+    let revision = store.library_catalog_revision().unwrap().unwrap();
+    assert!(
+        store
+            .publish_spotify_album(Some(&owner), revision, &publication(None))
+            .unwrap()
+    );
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(2)
+    );
+
+    for expected in [3, 4] {
+        stage(store, &owner);
+        assert!(accept_absence(store, &owner));
+        assert_eq!(
+            store.spotify_album_observation_revision(ALBUM).unwrap(),
+            Some(expected)
+        );
+    }
+    // An unchanged low-level cache rewrite is not a fresh provider observation.
+    let revision = store.library_catalog_revision().unwrap();
+    store
+        .save_album_misses(&[(ALBUM.into(), 1_000), (OTHER.into(), 2_000)])
+        .unwrap();
+    assert_eq!(store.library_catalog_revision().unwrap(), revision);
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(4)
+    );
+
+    // Removing and restoring the same miss must not resurrect the old receipt.
+    store.save_album_misses(&[(OTHER.into(), 2_000)]).unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(5)
+    );
+    store
+        .save_album_misses(&[(ALBUM.into(), 1_000), (OTHER.into(), 2_000)])
+        .unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(6)
+    );
+    assert!(store.library_catalog_revision().unwrap() > revision);
+    assert_eq!(
+        store.spotify_album_observation_revision(OTHER).unwrap(),
+        Some(2)
+    );
+
+    store.save_album_tracks(ALBUM, &tracks(), 30).unwrap();
+    store.save_album_tracks(ALBUM, &[], 40).unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(8)
+    );
+    store.save_album_tracks(ALBUM, &[], 50).unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(8)
+    );
+}
+
+#[test]
+fn both_backends_keep_album_verification_independent_of_unrelated_catalog_writes() {
+    album_receipts_are_scoped_and_never_reuse_old_observations(&mut MemStore::default());
+    album_receipts_are_scoped_and_never_reuse_old_observations(
+        &mut SqliteStore::open_in_memory().unwrap(),
+    );
+}
+
+#[test]
+fn sqlite_album_receipt_exhaustion_survives_restart_without_blocking_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("album-receipt-exhausted.db");
+    let mut store = SqliteStore::open(&file).unwrap();
+    store.save_album_tracks(ALBUM, &tracks(), 10).unwrap();
+    let mut raw = fsqlite::AsyncConnection::open_sync(file.to_string_lossy()).unwrap();
+    raw.execute_with_params_sync(
+        "UPDATE spotify_album_observation_clock SET revision = ?1 WHERE album_uri = ?2",
+        &[(i64::MAX - 1).into(), ALBUM.into()],
+    )
+    .unwrap();
+    store.save_album_tracks(ALBUM, &tracks(), 20).unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        Some(i64::MAX.unsigned_abs())
+    );
+    store.save_album_tracks(ALBUM, &[], 30).unwrap();
+    assert_eq!(
+        store.spotify_album_observation_revision(ALBUM).unwrap(),
+        None
+    );
+    raw.close_sync().unwrap();
+    store.close().unwrap();
+
+    let mut reopened = SqliteStore::open(&file).unwrap();
+    assert_eq!(
+        reopened.spotify_album_observation_revision(ALBUM).unwrap(),
+        None
+    );
+    reopened.save_album_tracks(ALBUM, &tracks(), 40).unwrap();
+    assert_eq!(
+        reopened.spotify_album_observation_revision(ALBUM).unwrap(),
+        None
+    );
+    assert_eq!(
+        reopened.album_tracks(ALBUM).unwrap().unwrap().tracks,
+        tracks()
+    );
+    reopened.save_album_tracks(OTHER, &tracks(), 40).unwrap();
+    assert_eq!(
+        reopened.spotify_album_observation_revision(OTHER).unwrap(),
+        Some(1)
+    );
+    reopened.close().unwrap();
 }

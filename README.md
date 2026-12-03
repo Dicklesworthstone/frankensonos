@@ -899,9 +899,11 @@ Whole-work album completion also retains private page proofs across interruption
 Each pass still uses at most eight catalog requests, including root checks and
 verification. A resumed album is published only after its retained pages are
 rechecked; changed metadata or coverage discards the partial scan and gives later
-albums a turn. Verification progress survives restarts, and checkpoints older
-than seven days start again. Small albums read in one uninterrupted pass do not
-need an extra scan.
+albums a turn. Verification progress survives restarts and unrelated library,
+playlist and genre updates. A newer observation of the same album, including a
+repeated unavailable result, invalidates that album's earlier verification.
+Checkpoints older than seven days start again. Small albums read in one
+uninterrupted pass do not need an extra scan.
 
 Large libraries continue artist genre enrichment in background passes of up to
 50 artists. Progress survives restarts, failed artists yield to later ones,

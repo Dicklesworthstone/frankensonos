@@ -300,10 +300,10 @@ fn a_retained_empty_attempt_can_still_finish_in_one_fresh_pass() {
 }
 
 #[test]
-fn a_new_catalog_invalidates_verified_middle_pages_across_passes() {
+fn a_new_album_observation_invalidates_verified_middle_pages_across_passes() {
     let endpoints = Endpoints::default();
     let mut part = reopened(&read(10, 10), NOW + 10);
-    part.observe_catalog(7);
+    part.observe_album(7);
     for index in 0..6 {
         assert!(
             part.verify(index, &page(u32::try_from(index).unwrap(), 10), &endpoints)
@@ -311,10 +311,10 @@ fn a_new_catalog_invalidates_verified_middle_pages_across_passes() {
         );
     }
     let mut stable = reopened(&part, NOW + 20);
-    stable.observe_catalog(7);
+    stable.observe_album(7);
     assert_eq!(stable.verification_index(), Some(6));
     let mut changed = reopened(&stable, NOW + 30);
-    changed.observe_catalog(8);
+    changed.observe_album(8);
     assert_eq!(changed.verification_index(), Some(0));
     assert!(!changed.ready());
     assert!(changed.verify(0, &page(0, 10), &endpoints).unwrap());
@@ -325,4 +325,80 @@ fn a_new_catalog_invalidates_verified_middle_pages_across_passes() {
             .verify(2, &serde_json::to_vec(&replacement).unwrap(), &endpoints)
             .unwrap()
     );
+}
+
+#[test]
+fn legacy_global_receipts_reverify_once_before_adopting_an_album_receipt() {
+    let endpoints = Endpoints::default();
+    let mut part = reopened(&read(10, 10), NOW + 10);
+    part.observe_album(7);
+    for index in 0..6 {
+        assert!(
+            part.verify(index, &page(u32::try_from(index).unwrap(), 10), &endpoints)
+                .unwrap()
+        );
+    }
+    let mut document = serde_json::to_value(&part).unwrap();
+    document
+        .as_object_mut()
+        .unwrap()
+        .remove("album_observation_revision");
+    document["catalog_revision"] = json!(7);
+    let mut legacy: PartialAlbum = serde_json::from_value(document).unwrap();
+    assert!(legacy.resume(NOW + 20));
+    assert_eq!(legacy.verification_index(), Some(6));
+    legacy.observe_album(7);
+    assert_eq!(
+        legacy.verification_index(),
+        Some(0),
+        "equal numeric values do not make an old global receipt album evidence"
+    );
+    assert_eq!(legacy.album_tracks(), part.album_tracks());
+    assert!(legacy.verify(0, &page(0, 10), &endpoints).unwrap());
+    let mut resumed = reopened(&legacy, NOW + 30);
+    resumed.observe_album(7);
+    assert_eq!(resumed.verification_index(), Some(1));
+}
+
+#[test]
+fn unrelated_publication_deferral_retains_only_an_established_verified_prefix() {
+    let endpoints = Endpoints::default();
+    for verified in [6, 10] {
+        let mut part = reopened(&read(10, 10), NOW + 10);
+        for index in 0..verified {
+            assert!(
+                part.verify(index, &page(u32::try_from(index).unwrap(), 10), &endpoints)
+                    .unwrap()
+            );
+        }
+        let retained = if verified == 10 { 9 } else { verified };
+        part.defer_verified_publication();
+        assert_eq!(part.verification_index(), Some(retained));
+        let mut resumed = reopened(&part, NOW + 20);
+        assert_eq!(resumed.verification_index(), Some(retained));
+        assert!(resumed.verify(0, &page(0, 10), &endpoints).unwrap());
+        assert_eq!(resumed.verification_index(), Some(retained));
+        for index in retained..10 {
+            assert!(
+                resumed
+                    .verify(index, &page(u32::try_from(index).unwrap(), 10), &endpoints)
+                    .unwrap()
+            );
+        }
+        assert!(resumed.ready());
+    }
+
+    let mut fresh = read(10, 10);
+    fresh.defer_verified_publication();
+    assert!(fresh.ready());
+    assert_eq!(
+        reopened(&fresh, NOW + 10).verification_index(),
+        Some(0),
+        "a fresh complete read has no retained verification pass to reuse"
+    );
+    let mut unfinished = reopened(&read(8, 10), NOW + 10);
+    assert!(unfinished.verify(0, &page(0, 10), &endpoints).unwrap());
+    let before = unfinished.clone();
+    unfinished.defer_verified_publication();
+    assert_eq!(unfinished, before);
 }

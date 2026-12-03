@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn corrected_page(server: &Server, offset: u32, total: u32) {
+pub(super) fn corrected_page(server: &Server, offset: u32, total: u32) {
     let mut corrected = movement(ALBUM, offset + 1);
     corrected["explicit"] = json!(true);
     corrected["duration_ms"] = json!(510_000);

@@ -37,7 +37,10 @@ pub(super) struct PartialAlbum {
     #[serde(default)]
     retained_bytes: usize,
     #[serde(default)]
-    catalog_revision: Option<u64>,
+    // Global catalog revisions also advance for unrelated songs, playlists and
+    // artist genres. Only a newer observation of this album supersedes its
+    // verified pages. Old checkpoints have no scoped receipt and reverify once.
+    album_observation_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,18 +127,31 @@ impl PartialAlbum {
             verification_required: false,
             checked: 0,
             retained_bytes,
-            catalog_revision: None,
+            album_observation_revision: None,
         }
     }
 
-    /// A newer accepted catalog invalidates verification completed in older
-    /// passes. Keep the bounded raw prefix, but recheck every retained page.
-    pub(super) fn observe_catalog(&mut self, revision: u64) {
-        if self.catalog_revision != Some(revision) {
+    /// A newer accepted observation of this album invalidates verification
+    /// completed in older passes. Unrelated catalog publications leave the
+    /// verified prefix intact, so a large album can finish across bounded reads.
+    pub(super) fn observe_album(&mut self, revision: u64) {
+        if self.album_observation_revision != Some(revision) {
             self.checked = 0;
             self.verification_required = !self.proofs.is_empty();
         }
-        self.catalog_revision = Some(revision);
+        self.album_observation_revision = Some(revision);
+    }
+
+    /// An unrelated publication can win the global CAS after this album's
+    /// verification finished. Keep its verified prefix, but require the last
+    /// page again along with the usual resumed root check. Otherwise `resume`
+    /// would restart every verified page just because publication was deferred.
+    /// Fresh complete reads without a verification pass retain their existing
+    /// full recheck requirement; ordinary storage errors never call this helper.
+    pub(super) fn defer_verified_publication(&mut self) {
+        if self.complete && self.verification_required && self.checked == self.pages {
+            self.checked = self.checked.saturating_sub(1);
+        }
     }
 
     /// The private payload must agree with its proofs before any cursor is

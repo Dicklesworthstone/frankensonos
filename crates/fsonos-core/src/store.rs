@@ -685,6 +685,20 @@ pub trait Store {
         Ok(None)
     }
 
+    /// Monotonic receipt for this album's cached tracks and retry deadline.
+    /// Unrelated catalog writes do not change a supported scoped receipt, so
+    /// a bounded album read can retain verified pages across library refreshes.
+    /// Every accepted album observation advances it, even when unchanged, and
+    /// also advances the public catalog revision in the same transaction.
+    /// None permanently disables reuse after exhaustion. The default keeps
+    /// custom stores conservative by using their whole-catalog receipt.
+    fn spotify_album_observation_revision(
+        &self,
+        _album_uri: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        self.library_catalog_revision()
+    }
+
     /// The Spotify account whose library and personal taste this cache holds.
     /// A legacy cache has no proved owner until its first complete library read.
     fn spotify_library_owner(&self) -> Result<Option<SpotifyLibraryOwner>, StoreError>;
@@ -1663,6 +1677,7 @@ pub struct MemStore {
     dj_sessions: BTreeMap<String, DjSession>,
     feedback: Vec<Feedback>,
     album_tracks: BTreeMap<String, (TracksByPosition, i64)>,
+    album_observation_revisions: BTreeMap<String, u64>,
     artist_genres: BTreeMap<String, (Vec<String>, i64)>,
     album_misses: BTreeMap<String, i64>,
     playlists: Vec<(String, String)>,
@@ -1689,6 +1704,14 @@ impl MemStore {
     fn bump_library_catalog_revision(&mut self) {
         // Values beyond SQLite's signed range permanently disable reuse.
         self.catalog_revision = self.catalog_revision.saturating_add(1);
+    }
+
+    fn bump_album_observation_revision(&mut self, album_uri: &str) {
+        let revision = self
+            .album_observation_revisions
+            .entry(album_uri.to_string())
+            .or_default();
+        *revision = revision.saturating_add(1);
     }
 
     fn apply_spotify_availability(
@@ -1957,6 +1980,18 @@ impl Store for MemStore {
             .map(|_| self.catalog_revision))
     }
 
+    fn spotify_album_observation_revision(
+        &self,
+        album_uri: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        let revision = self
+            .album_observation_revisions
+            .get(album_uri)
+            .copied()
+            .unwrap_or_default();
+        Ok(i64::try_from(revision).ok().map(|_| revision))
+    }
+
     fn spotify_library_owner(&self) -> Result<Option<SpotifyLibraryOwner>, StoreError> {
         Ok(self.spotify_library_owner.clone())
     }
@@ -2199,6 +2234,7 @@ impl Store for MemStore {
             for (uri, retry_at) in &availability.unavailable_albums {
                 changed |= self.album_tracks.remove(uri).is_some();
                 changed |= self.album_misses.insert(uri.clone(), *retry_at) != Some(*retry_at);
+                self.bump_album_observation_revision(uri);
             }
             changed
                 || spotify_available_observed(availability)
@@ -2398,6 +2434,7 @@ impl Store for MemStore {
             true
         };
         if changed {
+            self.bump_album_observation_revision(album_uri);
             self.bump_library_catalog_revision();
         }
         Ok(())
@@ -2432,6 +2469,7 @@ impl Store for MemStore {
             None => self.album_misses.remove(uri),
         };
         // A newer identical absence still supersedes an in-flight positive.
+        self.bump_album_observation_revision(uri);
         self.bump_library_catalog_revision();
         Ok(true)
     }
@@ -2470,7 +2508,23 @@ impl Store for MemStore {
     }
 
     fn save_album_misses(&mut self, misses: &[(String, i64)]) -> Result<(), StoreError> {
-        self.album_misses = misses.iter().cloned().collect();
+        let next: BTreeMap<_, _> = misses.iter().cloned().collect();
+        let mut changed = self
+            .album_misses
+            .keys()
+            .chain(next.keys())
+            .filter(|uri| self.album_misses.get(*uri) != next.get(*uri))
+            .cloned()
+            .collect::<Vec<_>>();
+        changed.sort_unstable();
+        changed.dedup();
+        for uri in &changed {
+            self.bump_album_observation_revision(uri);
+        }
+        self.album_misses = next;
+        if !changed.is_empty() {
+            self.bump_library_catalog_revision();
+        }
         Ok(())
     }
 
@@ -2888,6 +2942,39 @@ impl Store for MemStore {
 #[cfg(test)]
 mod catalog_revision_tests {
     use super::*;
+
+    #[test]
+    fn an_exhausted_album_receipt_does_not_reappear_after_cache_removal() {
+        let album = "spotify:album:Exhausted";
+        let mut store = MemStore {
+            album_observation_revisions: BTreeMap::from([(
+                album.into(),
+                i64::MAX.unsigned_abs() - 1,
+            )]),
+            ..MemStore::default()
+        };
+        store.save_album_misses(&[(album.into(), 10)]).unwrap();
+        assert_eq!(
+            store.spotify_album_observation_revision(album).unwrap(),
+            Some(i64::MAX.unsigned_abs())
+        );
+        store.save_album_misses(&[]).unwrap();
+        assert_eq!(
+            store.spotify_album_observation_revision(album).unwrap(),
+            None
+        );
+        store.save_album_misses(&[(album.into(), 10)]).unwrap();
+        assert_eq!(
+            store.spotify_album_observation_revision(album).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .spotify_album_observation_revision("spotify:album:Other")
+                .unwrap(),
+            Some(0)
+        );
+    }
 
     #[test]
     fn an_exhausted_catalog_clock_never_reuses_an_old_token_or_blocks_writes() {

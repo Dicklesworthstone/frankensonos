@@ -114,6 +114,33 @@ impl AlbumContinuation {
         self.recheck_at = None;
         self.advanced = 0;
     }
+
+    /// Keep only pages already accepted under this album observation. A failed
+    /// global fence never admits the pending HTTP response or a publication.
+    /// Account or album changes discard the prefix; an unrelated publication
+    /// can resume it under a new global fence on the next bounded pass.
+    fn retain_current_partial<S: Store + ?Sized>(
+        &mut self,
+        store: &S,
+        receipt: &SpotifyLibraryOwner,
+        album_revision: u64,
+        part: PartialAlbum,
+        advanced: usize,
+    ) -> Result<(), SpotifyError> {
+        if store.spotify_library_owner()?.as_ref() != Some(receipt) {
+            self.changed_owner();
+            return Ok(());
+        }
+        let unchanged =
+            store.spotify_album_observation_revision(&part.uri)? == Some(album_revision);
+        if store.spotify_library_owner()?.as_ref() != Some(receipt) {
+            self.changed_owner();
+        } else if unchanged {
+            self.partial = Some(part);
+            self.advanced = advanced;
+        }
+        Ok(())
+    }
 }
 
 fn now() -> i64 {
@@ -322,13 +349,17 @@ async fn read_pages<S: Store + ?Sized>(
             notes.push("album completion paused: catalog publication cannot be fenced".into());
             break;
         };
+        let Some(album_revision) = store.spotify_album_observation_revision(&uri)? else {
+            notes.push("album completion paused: album observation cannot be fenced".into());
+            break;
+        };
         state.cursor = Some(uri.clone());
         let mut part = state
             .partial
             .take()
             .filter(|part| part.uri == uri)
             .unwrap_or_else(|| PartialAlbum::new(uri.clone(), at));
-        part.observe_catalog(revision);
+        part.observe_album(album_revision);
         // One root check per resumed pass leaves seven requests for forward
         // intake or verification. Persisted verification never starts over
         // merely because this pass used its request allowance.
@@ -339,20 +370,25 @@ async fn read_pages<S: Store + ?Sized>(
                 state.changed_owner();
                 break 'albums;
             }
-            if store.library_catalog_revision()? != Some(revision) {
+            if store.library_catalog_revision()? != Some(revision)
+                || store.spotify_album_observation_revision(&uri)? != Some(album_revision)
+            {
                 notes.push("album completion paused: the accepted catalog changed".into());
+                part.defer_verified_publication();
+                state.retain_current_partial(store, receipt, album_revision, part, advanced)?;
                 break 'albums;
             }
             if !root_pending && part.ready() {
                 if publish_complete(store, &part, at, receipt, revision, state, notes) {
                     break;
                 }
-                // A storage failure keeps verified work for retry. A newer
-                // catalog observation invalidates this pass's publication.
-                if store.library_catalog_revision()? == Some(revision) {
-                    state.partial = Some(part);
-                    state.advanced = advanced;
+                // A storage failure keeps the existing full-ready recheck.
+                // An unrelated global CAS winner may retain verified middle
+                // pages, but still needs fresh root and final-page checks.
+                if store.library_catalog_revision()? != Some(revision) {
+                    part.defer_verified_publication();
                 }
+                state.retain_current_partial(store, receipt, album_revision, part, advanced)?;
                 break 'albums;
             }
             if requests >= ALBUM_PAGE_BUDGET {
@@ -375,6 +411,16 @@ async fn read_pages<S: Store + ?Sized>(
             let result = session.get_brief(cx, &url).await;
             if store.spotify_library_owner()?.as_ref() != Some(receipt) {
                 state.changed_owner();
+                break 'albums;
+            }
+            if store.library_catalog_revision()? != Some(revision)
+                || store.spotify_album_observation_revision(&uri)? != Some(album_revision)
+            {
+                notes.push("album completion paused: the accepted catalog changed".into());
+                // This response belongs to the rejected pass. Retain only the
+                // earlier accepted pages; the next pass rechecks its root.
+                part.defer_verified_publication();
+                state.retain_current_partial(store, receipt, album_revision, part, advanced)?;
                 break 'albums;
             }
             let previous = (part.offset, part.verified_positions());

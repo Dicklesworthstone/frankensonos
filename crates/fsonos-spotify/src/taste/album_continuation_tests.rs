@@ -9,6 +9,8 @@ use fsonos_core::store::SqliteStore;
 
 #[path = "album_budget_tests.rs"]
 mod budget;
+#[path = "album_observation_tests.rs"]
+mod observation;
 #[path = "album_proof_tests.rs"]
 mod proof;
 #[path = "album_refresh_tests.rs"]
