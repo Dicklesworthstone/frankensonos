@@ -45,7 +45,7 @@ use super::{Surface, room_view};
 use crate::dj::DjDirectionDto;
 use crate::execute::OutcomeDto;
 use crate::failure::{ErrorCode, Failure, NoteCode};
-use crate::plan::{self, resolve};
+use crate::plan;
 use crate::request::{DjStartRequest, VolumeChange, VolumeRequest, ZoneRequest, zone_name};
 
 mod announcements;
@@ -1294,20 +1294,6 @@ impl Surface {
         Ok(())
     }
 
-    /// The group `zone` plays in.
-    fn zone_of(&self, client: &Client, zone: &str) -> Result<(Vec<HouseholdState>, Zone), Failure> {
-        let households = self.households()?;
-        let aliases = self.aliases();
-        let coordinator = resolve(room_view(&households, aliases.as_ref(), client), zone)
-            .map_err(|f| self.explain(f))?
-            .coordinator
-            .id
-            .clone();
-        let zone = Zone::of(&households, &coordinator)
-            .ok_or_else(|| Failure::new(ErrorCode::Internal, "the group's coordinator is gone"))?;
-        Ok((households, zone))
-    }
-
     /// Set, extend or cancel the sleep timer of the group `req.zone` plays
     /// in (`set_sleep_timer`).
     pub fn set_sleep_timer(
@@ -1315,48 +1301,10 @@ impl Surface {
         client: &Client,
         req: &SleepRequest,
     ) -> Result<SleepTimerDto, Failure> {
-        if req.expected_revision.is_some() {
-            return match self.change_sleep_timers(client, req, true)? {
-                SleepOutcome::Single(timer) => Ok(timer),
-                SleepOutcome::Groups(_) => unreachable!("single-group request was checked"),
-            };
+        match self.change_sleep_timers(client, req, true)? {
+            SleepOutcome::Single(timer) => Ok(timer),
+            SleepOutcome::Groups(_) => unreachable!("single-group request was checked"),
         }
-        self.authorize_write(client, "set_sleep_timer")?;
-        let change = req.change()?;
-        let (households, zone) = self.zone_of(client, req.zone()?)?;
-        // A household-wide reply does not prove this endpoint still owns the
-        // selected coordinator. Check before superseding saved recovery or
-        // reading/changing a native timer on an unrelated room.
-        fsonos_core::control::require_coordinator(&*self.transport, zone.ip, &zone.coordinator)
-            .map_err(Failure::from)
-            .inspect_err(|failure| self.notice(failure))?;
-        let now = self.clock.now();
-        let result = match &self.sleep {
-            Some(sleep) => Self::sleep_in_daemon(
-                &*self.transport,
-                sleep,
-                &households,
-                &zone,
-                change,
-                now,
-                client,
-            ),
-            None => Self::sleep_on_speaker(&*self.transport, &zone, change, now),
-        };
-        if let Err(f) = &result {
-            self.notice(f);
-        }
-        if let Some(sleep) = &self.sleep {
-            sleep.save();
-        }
-        let intent = format!("set_sleep_timer: {}'s group {change}", zone.room);
-        // Cancelling a timer there is none of changes nothing.
-        let kept = result
-            .as_ref()
-            .is_ok_and(|d| d.changed)
-            .then_some("sleep timer");
-        self.log_kept_write(client, intent, &result, |d| d.done.clone(), kept);
-        result
     }
 
     /// Adopt saved timers whose original coordinators still run their matching
@@ -1995,51 +1943,6 @@ impl Surface {
         over: Duration,
     ) -> Result<OutcomeDto, Failure> {
         self.fade_bedtime_groups(client, tool, room, over, None)
-    }
-
-    /// The original unreviewed one-group path retains its response and reads.
-    fn fade_one_group(
-        &self,
-        client: &Client,
-        tool: &str,
-        room: &str,
-        over: Duration,
-    ) -> Result<OutcomeDto, Failure> {
-        self.authorize_write(client, tool)?;
-        let (households, zone) = self.zone_of(client, room)?;
-        let own;
-        let fader = if let Some(sleep) = &self.sleep {
-            &sleep.fader
-        } else {
-            own = Fader::default();
-            &own
-        };
-        let watch = crate::heal::Observed::new(&*self.transport);
-        let result = fader
-            .fade_out_and_pause(&watch, &households, &zone.coordinator, over)
-            .map_err(Failure::from)
-            .map(|outcome| OutcomeDto {
-                batch: None,
-                done: match outcome {
-                    FadeOutcome::Reached => format!(
-                        "faded {}'s group out over {} and paused it",
-                        zone.room,
-                        span(over)
-                    ),
-                    FadeOutcome::Superseded { .. } => format!(
-                        "stopped fading {}'s group: its volume was changed meanwhile",
-                        zone.room
-                    ),
-                },
-                changed: true,
-                volume: None,
-                notes: Vec::new(),
-            });
-        let intent = format!("pause: {}'s group after a {} fade", zone.room, span(over));
-        // One that failed after it wrote may have moved the volumes, or paused.
-        let kept = (result.is_ok() || watch.wrote()).then_some("fade-out");
-        self.log_kept_write(client, intent, &result, |o| o.done.clone(), kept);
-        result
     }
 
     /// Ramp every room `req` names to its volume over its fade (the

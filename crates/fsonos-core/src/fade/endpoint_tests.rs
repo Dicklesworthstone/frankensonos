@@ -127,7 +127,7 @@ impl Operation {
             Self::Sleep => {
                 let claimed = fader.claim(std::slice::from_ref(target));
                 fader
-                    .sleep_fade_until(t, houses, &claimed, Instant::now(), |_, _, _| Ok(()))
+                    .sleep_fade_until(t, houses, &claimed, Instant::now(), |_, _, next| Ok(next))
                     .map(drop)
             }
             Self::Device => fader.ramp_at_device_speed(t, houses, target, 30).map(drop),

@@ -228,19 +228,17 @@ impl Surface {
                 "set_sleep_timer requires one group; use set_sleep_timers for a room set",
             ));
         }
-        if groups.len() == 1 && req.expected_revision.is_none() {
-            let mut pinned = req.clone();
-            pinned.zone.clone_from(&groups[0].zone.coordinator.0);
-            return self
-                .set_sleep_timer(client, &pinned)
-                .map(SleepOutcome::Single);
-        }
         let now = self.clock.now();
         let results = together(&groups, |group| {
             let audience = AudienceTransport::new(self, &households, &group.zone.coordinator);
             let result = (|| {
                 self.guard(client).authorize("set_sleep_timer", false)?;
                 audience.check()?;
+                fsonos_core::control::require_coordinator(
+                    &audience,
+                    group.zone.ip,
+                    &group.zone.coordinator,
+                )?;
                 match &self.sleep {
                     Some(sleep) => Self::sleep_in_daemon(
                         &audience,
@@ -355,9 +353,6 @@ impl Surface {
             revision,
         )
         .map_err(|failure| self.explain(failure))?;
-        if prepared.groups.len() == 1 && revision.is_none() {
-            return self.fade_one_group(client, tool, &prepared.groups[0].zone.coordinator.0, over);
-        }
         self.fade_prepared_groups(client, tool, prepared, over)
     }
 

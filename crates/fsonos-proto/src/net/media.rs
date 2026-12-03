@@ -32,13 +32,10 @@ pub(super) fn serve(files: &MediaFiles, request: &Request) -> Response {
         _ => "application/octet-stream",
     };
     let head = matches!(request.method, Method::Head);
-    let range = match requested_range(request, length) {
-        Ok(range) => range,
-        Err(()) => {
-            return Response::new(416, "Range Not Satisfiable", Vec::new())
-                .with_header("Accept-Ranges", "bytes")
-                .with_header("Content-Range", format!("bytes */{length}"));
-        }
+    let Ok(range) = requested_range(request, length) else {
+        return Response::new(416, "Range Not Satisfiable", Vec::new())
+            .with_header("Accept-Ranges", "bytes")
+            .with_header("Content-Range", format!("bytes */{length}"));
     };
     let selected = range.clone().unwrap_or(0..length);
     let count = selected.end - selected.start;

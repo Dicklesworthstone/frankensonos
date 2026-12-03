@@ -271,6 +271,68 @@ fn same_group_alias_keeps_the_scalar_response_and_a_reviewed_request_is_supporte
 }
 
 #[test]
+fn single_group_bedtime_controls_refuse_the_requested_rooms_abandoned_group() {
+    for generation in [1, 2] {
+        for daemon in [false, true] {
+            for operation in ["timer", "timers", "fade"] {
+                let house = House::new();
+                let member = format!("Member@S{generation}");
+                let lead = format!("Lead@S{generation}");
+                let guest = format!("Guest@S{generation}");
+                house.play(&lead);
+                house.play(&guest);
+                let surface = house.surface(daemon);
+                // The retained inventory still puts Member under Lead. Lead
+                // remains a valid coordinator after Member joins Guest, so
+                // merely checking Lead's identity cannot protect this request.
+                soap::join_group(
+                    &house.sim.lan(),
+                    house.target(&member).player.ip,
+                    &house.target(&guest).coordinator.id,
+                )
+                .unwrap();
+                let before = house.sim.soap_log().len();
+                let failure = match operation {
+                    "timer" => surface
+                        .set_sleep_timer(&Client::Cli, &request(&member))
+                        .unwrap_err(),
+                    "timers" => surface
+                        .set_sleep_timers(&Client::Cli, &request(&member))
+                        .unwrap_err(),
+                    _ => surface
+                        .fade_out(
+                            &Client::Cli,
+                            &FadePauseRequest {
+                                zone: member,
+                                fade_secs: 1,
+                                expected_revision: None,
+                            },
+                        )
+                        .unwrap_err(),
+                };
+                assert_eq!(failure.code, ErrorCode::NotCoordinator, "{failure:?}");
+                assert!(house.writes(before).is_empty(), "{operation}");
+                for zone in [&lead, &guest] {
+                    assert!(house.native_timer(zone).is_none());
+                    assert_eq!(
+                        soap::get_transport_info(
+                            &house.sim.lan(),
+                            house.target(zone).coordinator.ip,
+                        )
+                        .unwrap()
+                        .state,
+                        TransportState::Playing
+                    );
+                }
+                let logged = actions(&surface);
+                assert_eq!(logged.len(), 1);
+                assert!(barrier(&logged[0]).is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn extension_keeps_missing_timers_as_explicit_failures_including_an_all_failed_receipt() {
     for daemon in [false, true] {
         let house = House::new();
@@ -409,6 +471,7 @@ struct LostWrite {
     host: IpAddr,
     verb: &'static str,
     lost: AtomicBool,
+    unreadable_timer: bool,
 }
 
 impl Transport for LostWrite {
@@ -419,6 +482,16 @@ impl Transport for LostWrite {
         action: &str,
         body: &str,
     ) -> Result<String, ProtoError> {
+        if host == self.host
+            && self.unreadable_timer
+            && self.lost.load(Ordering::SeqCst)
+            && action.contains("#GetRemainingSleepTimerDuration")
+        {
+            return Err(ProtoError::Network {
+                target: "synthetic-bedtime-player".into(),
+                detail: "timer read-back is unavailable after its lost reply".into(),
+            });
+        }
         let reply = self.lan.soap_post(host, path, action, body)?;
         if host == self.host
             && action
@@ -444,6 +517,7 @@ fn a_lost_timer_reply_is_accounted_without_replaying_it_or_losing_the_undo_barri
             host: house.target("Lead@S1").coordinator.ip,
             verb: "ConfigureSleepTimer",
             lost: AtomicBool::new(false),
+            unreadable_timer: false,
         }),
         false,
     );
@@ -466,6 +540,89 @@ fn a_lost_timer_reply_is_accounted_without_replaying_it_or_losing_the_undo_barri
     assert_eq!(logged.len(), 1);
     assert_eq!(barrier(&logged[0]).as_deref(), Some("sleep timer"));
     assert!(logged[0].action.result.contains("OUTCOME_UNCERTAIN"));
+}
+
+#[test]
+fn single_group_lost_timer_changes_are_uncertain_and_keep_the_undo_barrier() {
+    for generation in [1, 2] {
+        for daemon in [false, true] {
+            for direct in [false, true] {
+                for cancel in [false, true] {
+                    let house = House::new();
+                    let lead = format!("Lead@S{generation}");
+                    let member = format!("Member@S{generation}");
+                    let host = house.target(&lead).coordinator.ip;
+                    soap::configure_sleep_timer(&house.sim.lan(), host, Some(900)).unwrap();
+                    let surface = house.over(
+                        Box::new(LostWrite {
+                            lan: house.sim.lan(),
+                            host,
+                            verb: "ConfigureSleepTimer",
+                            lost: AtomicBool::new(false),
+                            unreadable_timer: true,
+                        }),
+                        daemon,
+                    );
+                    let req = SleepRequest {
+                        zone: member,
+                        duration: (!cancel).then(|| "15m".into()),
+                        extend: !cancel,
+                        cancel,
+                        expected_revision: None,
+                    };
+                    let before = house.sim.soap_log().len();
+                    let failure = if direct {
+                        surface.set_sleep_timer(&Client::Cli, &req).unwrap_err()
+                    } else {
+                        surface.set_sleep_timers(&Client::Cli, &req).unwrap_err()
+                    };
+                    assert_eq!(failure.code, ErrorCode::OutcomeUncertain, "{failure:?}");
+                    assert!(!failure.retryable());
+                    let writes = house.writes(before);
+                    assert_eq!(
+                        writes.len(),
+                        1,
+                        "an accepted timer change is never replayed"
+                    );
+                    assert_eq!(writes[0].action, "ConfigureSleepTimer");
+                    let timer = house.native_timer(&lead);
+                    if cancel {
+                        assert!(timer.is_none());
+                    } else {
+                        assert_eq!(timer, Some(if daemon { 2100 } else { 1800 }));
+                    }
+                    let logged = actions(&surface);
+                    assert_eq!(logged.len(), 1);
+                    assert_eq!(barrier(&logged[0]).as_deref(), Some("sleep timer"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_inactive_single_group_fade_preserves_the_scalar_receipt_without_writes() {
+    for generation in [1, 2] {
+        let house = House::new();
+        let surface = house.surface(true);
+        let before = house.sim.soap_log().len();
+        let outcome = surface
+            .fade_out(
+                &Client::Cli,
+                &FadePauseRequest {
+                    zone: format!("Member@S{generation}"),
+                    fade_secs: 1,
+                    expected_revision: None,
+                },
+            )
+            .unwrap();
+        assert!(outcome.complete() && !outcome.changed);
+        assert!(outcome.batch.is_none());
+        assert!(house.writes(before).is_empty());
+        let logged = actions(&surface);
+        assert_eq!(logged.len(), 1);
+        assert!(barrier(&logged[0]).is_none());
+    }
 }
 
 #[test]
@@ -535,6 +692,7 @@ fn a_lost_group_pause_keeps_other_fades_and_one_uncertain_receipt_without_replay
             host: house.target("Lead@S1").coordinator.ip,
             verb: "Pause",
             lost: AtomicBool::new(false),
+            unreadable_timer: false,
         }),
         true,
     );
