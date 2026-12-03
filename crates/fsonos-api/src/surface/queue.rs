@@ -37,6 +37,7 @@ pub use mode::{MODE_READ, MODE_WRITE, PlayModeDto, PlayModeRequest, PlayModeSetD
 mod playback;
 mod search;
 mod snapshot;
+mod topology;
 pub use playback::{PLAY, QueuePlayRequest};
 pub use search::{MAX_SEARCH_RESULTS, QueueSearchDto, QueueSearchRequest, SEARCH_PAGE_READS};
 

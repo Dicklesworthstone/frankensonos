@@ -7,7 +7,7 @@ use fsonos_core::actions;
 use fsonos_core::policy::Client;
 use fsonos_core::{CoreError, HouseholdState, control};
 use fsonos_proto::content::BrowsePage;
-use fsonos_proto::topology::{ZoneGroupInfo, get_zone_group_state};
+use fsonos_proto::topology::ZoneGroupInfo;
 use fsonos_types::PlayerId;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -251,20 +251,19 @@ impl Surface {
         let target = resolve(room_view(&households, aliases.as_ref(), client), zone)
             .map_err(|failure| self.explain(failure))?;
         let member = target.player.id.clone();
-        let topology = get_zone_group_state(&*self.transport, target.player.ip)
-            .map_err(|error| Failure::from(CoreError::from(error)))?;
-        fsonos_core::topology::validate_response(&topology, &member)?;
+        let (topology, group) = super::topology::read(&*self.transport, target.household, &member)?;
         let household = households
             .iter_mut()
             .find(|house| house.player(&member).is_some())
             .ok_or_else(|| Failure::new(ErrorCode::NotReady, "the room left its household"))?;
         household.apply_topology(&topology);
         let target = resolve(room_view(&households, aliases.as_ref(), client), &member.0)?;
-        let group = topology
-            .groups
-            .into_iter()
-            .find(|group| group.coordinator == target.coordinator.id)
-            .ok_or_else(|| Failure::new(ErrorCode::NotCoordinator, "the room's group changed"))?;
+        if group.coordinator != target.coordinator.id {
+            return Err(Failure::new(
+                ErrorCode::NotCoordinator,
+                "the room's group changed",
+            ));
+        }
         Ok((households, group))
     }
 
@@ -273,16 +272,7 @@ impl Surface {
         host: IpAddr,
         group: &ZoneGroupInfo,
     ) -> Result<(), Failure> {
-        let fresh = get_zone_group_state(&*self.transport, host)
-            .map_err(|error| Failure::from(CoreError::from(error)))?;
-        fsonos_core::topology::validate_response(&fresh, &group.coordinator)?;
-        if !fresh.groups.contains(group) {
-            return Err(
-                Failure::new(ErrorCode::NotCoordinator, "the room's group changed")
-                    .with_hint("Read the room's current queue before selecting a position."),
-            );
-        }
-        Ok(())
+        super::topology::confirm(&*self.transport, host, group)
     }
 
     /// Preflight every capped room before writing any levels. An unreadable

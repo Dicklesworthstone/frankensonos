@@ -40,6 +40,14 @@ reports an uncertain partial result and stops the remaining writes; read the
 current playback before choosing another action. Existing shuffle and repeat
 settings are preserved.
 
+Queue reads, searches, playback and range edits retain independently verified
+speaker addresses when discovery is ahead of the topology's advertised
+Locations. Selecting a grouped member also verifies its current coordinator;
+the member's response cannot replace a discovered working address with an old
+one. Address disagreements are resolved with bounded reads of the affected
+group. Later checks retain those admitted endpoints and stop if a required
+identity is unavailable or the group changes.
+
 An accepted queue selection cancels an older sleep fade or announcement
 continuation, so the older operation cannot pause or resume over the track you
 just chose. If an older pause is already in progress, playback waits for it and
