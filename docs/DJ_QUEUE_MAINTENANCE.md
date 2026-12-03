@@ -135,6 +135,14 @@ cargo test --locked -p fsonos-api --lib surface::dj_follow
 
 ## Renderer failures do not cycle back into new picks
 
+Automatic renderer recovery can advance to an intact, already queued work even
+when feedback cannot be read, a saved mood is missing, or the selection plan
+cannot be rebuilt. Those inputs still block new selections. Recovery retains
+the initiating client's current limits, complete queue and group checks, retry
+budget and durable checkpoint; a failed checkpoint sends no recovery command.
+Pending selection refreshes stay pending, and the error does not become a
+listening record or preference signal.
+
 When a confirmed `ERROR_OCCURRED` advances the DJ to the next queued work,
 the failed track waits 30 minutes before it can enter a new selection. Every
 recording containing that track waits as a whole; another recording of the same

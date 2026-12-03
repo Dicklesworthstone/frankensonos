@@ -260,6 +260,57 @@ fn unavailable_checkpoint_defers_the_daemon_without_changing_playback() {
     }
 }
 
+#[test]
+fn unavailable_steering_does_not_block_owned_recovery_or_bypass_its_checkpoint() {
+    for s2 in [false, true] {
+        for checkpoint_available in [false, true] {
+            let rig = Rig::new(s2);
+            let mut dj = rig.start();
+            let path = rig.path();
+            let lan = rig.sim.lan();
+            let queue = browse_snapshot(&lan, rig.host, QUEUE).unwrap();
+            let mut store = MemStore::default();
+            let session = fsonos_core::store::DjSession {
+                coordinator: rig.coordinator.0.clone(),
+                mood: Some("removed-mood".into()),
+                constraints: None,
+                expires: i64::MAX,
+            };
+            store.save_dj_session(&session).unwrap();
+            assert!(
+                dj.state()
+                    .context(&store, &rig.coordinator, &clock())
+                    .is_err()
+            );
+            if !checkpoint_available {
+                dj.feeds_file = Some(rig.directory.path().to_path_buf());
+            }
+            rig.sim.playback_error("Den").unwrap();
+            let event = rig.playback();
+            let observed = Observed::new(&lan, &path);
+            dj.on_playback(rig.at(&observed), &mut store, &event, &clock());
+            let after = rig.playback();
+            if checkpoint_available {
+                assert_eq!(*observed.writes.borrow(), ["Seek", "Play"]);
+                assert_eq!(after.queue_position, Some(2));
+                assert_eq!(after.transport, Some(TransportState::Playing));
+                assert_eq!(after.transport_status.as_deref(), Some("OK"));
+                assert_eq!(rig.saved()["feeds"][0]["recovery"]["in_flight"], false);
+            } else {
+                assert!(observed.writes.borrow().is_empty());
+                assert_eq!(after.queue_position, event.queue_position);
+                assert_eq!(after.transport, Some(TransportState::Stopped));
+                assert!(dj.state().problems[&rig.coordinator].contains("could not be saved"));
+            }
+            assert_eq!(browse_snapshot(&lan, rig.host, QUEUE).unwrap(), queue);
+            assert_eq!(store.dj_session(&rig.coordinator.0).unwrap(), Some(session));
+            assert!(store.recent_plays(None, 100).unwrap().is_empty());
+            assert!(store.feedback_between(0..i64::MAX).unwrap().is_empty());
+            rig.sim.shutdown();
+        }
+    }
+}
+
 struct NoIo;
 
 impl Transport for NoIo {

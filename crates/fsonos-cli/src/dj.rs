@@ -1475,31 +1475,33 @@ impl DjEngine for SpotifyDj {
             // Do this before backoff so its duration never counts as listening.
             return;
         }
-        if playback.transport_status.as_deref() == Some("ERROR_OCCURRED")
-            && let Some(listening) = state.listening.get_mut(at.coordinator)
-        {
+        let recovering = playback.transport_status.as_deref() == Some("ERROR_OCCURRED");
+        if recovering && let Some(listening) = state.listening.get_mut(at.coordinator) {
             // A renderer fault is not a preference. Interrupt before retry
             // backoff can defer this observation and make a later skip look heard.
             listening.interrupt();
         }
-        // Keep a failed rebuild pending even after consuming the library's
-        // freshness notification. A repaired plan can unblock a failed feed.
-        self.take_library_fresh(&mut state);
-        let checked_at = Instant::now();
-        state.check_plan_inputs(self.moods_file.as_ref(), checked_at);
-        if let Err(f) = state.check_catalog(store) {
-            tracing::warn!(detail = %f.detail, "the DJ cannot verify its library; new selections wait");
-        }
-        if state.reload_due(checked_at)
-            && let Err(f) = state.reload(store, self.moods_file.as_ref(), clock.now().timestamp())
-        {
-            tracing::warn!(detail = %f.detail, "the DJ's selection plan could not be rebuilt; retry pending");
-        }
-        if !state.feedback_ready(store, clock.now().timestamp(), checked_at) {
-            if let Some(listening) = state.listening.get_mut(at.coordinator) {
-                listening.interrupt();
+        if !recovering {
+            // Keep a failed rebuild pending even after consuming the library's
+            // freshness notification. A repaired plan can unblock a failed feed.
+            self.take_library_fresh(&mut state);
+            let checked_at = Instant::now();
+            state.check_plan_inputs(self.moods_file.as_ref(), checked_at);
+            if let Err(f) = state.check_catalog(store) {
+                tracing::warn!(detail = %f.detail, "the DJ cannot verify its library; new selections wait");
             }
-            return;
+            if state.reload_due(checked_at)
+                && let Err(f) =
+                    state.reload(store, self.moods_file.as_ref(), clock.now().timestamp())
+            {
+                tracing::warn!(detail = %f.detail, "the DJ's selection plan could not be rebuilt; retry pending");
+            }
+            if !state.feedback_ready(store, clock.now().timestamp(), checked_at) {
+                if let Some(listening) = state.listening.get_mut(at.coordinator) {
+                    listening.interrupt();
+                }
+                return;
+            }
         }
         if state
             .refill_retries
@@ -1508,36 +1510,48 @@ impl DjEngine for SpotifyDj {
         {
             return;
         }
-        // A missing mood, malformed session or failed store read must not
-        // discard the owner's constraints. Leave queued playback untouched;
-        // selection resumes after a valid read or the session's normal expiry.
-        let cx = match state.context(store, at.coordinator, clock) {
-            Ok(context) => context,
-            Err(error) => {
-                let retry = retry::Retry::failed(
-                    state.refill_retries.get(at.coordinator),
-                    playback,
-                    Instant::now(),
-                );
-                tracing::warn!(
-                    detail = %error.detail,
-                    retry_in_s = retry.delay().as_secs(),
-                    "the DJ defers new selections until its steering can be read"
-                );
-                state.problems.insert(
-                    at.coordinator.clone(),
-                    format!(
-                        "{}; retrying in {} s",
-                        steering_problem(&error),
-                        retry.delay().as_secs()
-                    ),
-                );
-                state.refill_retries.insert(at.coordinator.clone(), retry);
-                if let Some(listening) = state.listening.get_mut(at.coordinator) {
-                    // Missing events cannot count as uninterrupted listening.
-                    listening.interrupt();
+        let cx = if recovering {
+            // Renderer recovery only advances to an intact, already owned work.
+            // The feed's error branch cannot select, append or teach taste, so
+            // unreadable selection inputs must not strand that queued music.
+            // Keep the ordinary speaker proofs, retry budget and checkpoint below.
+            let now = clock.now();
+            Context {
+                steer: None,
+                now: now.timestamp(),
+                local_hour: u8::try_from(now.hour()).unwrap_or(0),
+            }
+        } else {
+            // A missing mood, malformed session or failed store read must not
+            // discard the owner's constraints for any new selection.
+            match state.context(store, at.coordinator, clock) {
+                Ok(context) => context,
+                Err(error) => {
+                    let retry = retry::Retry::failed(
+                        state.refill_retries.get(at.coordinator),
+                        playback,
+                        Instant::now(),
+                    );
+                    tracing::warn!(
+                        detail = %error.detail,
+                        retry_in_s = retry.delay().as_secs(),
+                        "the DJ defers new selections until its steering can be read"
+                    );
+                    state.problems.insert(
+                        at.coordinator.clone(),
+                        format!(
+                            "{}; retrying in {} s",
+                            steering_problem(&error),
+                            retry.delay().as_secs()
+                        ),
+                    );
+                    state.refill_retries.insert(at.coordinator.clone(), retry);
+                    if let Some(listening) = state.listening.get_mut(at.coordinator) {
+                        // Missing events cannot count as uninterrupted listening.
+                        listening.interrupt();
+                    }
+                    return;
                 }
-                return;
             }
         };
         if !continuation::prepare(self, &mut state, at.coordinator, playback) {
@@ -1546,7 +1560,7 @@ impl DjEngine for SpotifyDj {
         // Only renderer-error recovery needs a full saved revision here.
         // Its hook runs after live validation and before the first mutation.
         let mut checkpoint = self.feeds_file.as_deref().and_then(|path| {
-            (playback.transport_status.as_deref() == Some("ERROR_OCCURRED")).then(|| {
+            recovering.then(|| {
                 saved::RecoveryCheckpoint::new(path, &state.feeds, &state.handover, &state.starters)
             })
         });

@@ -217,6 +217,108 @@ fn feedback_failure_defers_warm_and_cold_selection_and_recovers_without_losing_d
 }
 
 #[test]
+fn unreadable_feedback_allows_only_checkpointed_recovery_of_the_next_owned_work() {
+    for s1 in [true, false] {
+        let house = House::new(s1);
+        let lan = house.sim.lan();
+        let at = house.at(&lan);
+        let clock = clock();
+        let mut store = store(&clock);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(crate::dj::saved::FEEDS_FILE);
+        let dj = SpotifyDj::new(None).with_saved_feeds(Some(path.clone()));
+        dj.act_as(
+            at,
+            &mut store,
+            DjAction::Start,
+            &clock,
+            &fsonos_core::policy::Client::Cli,
+        )
+        .unwrap();
+        let next = dj.state().feeds[&house.coordinator]
+            .snapshot()
+            .unwrap()
+            .queued[1]
+            .first()
+            .unwrap();
+        let host = house.sim.player("Den").unwrap().ip;
+        let queue =
+            fsonos_proto::content::browse_snapshot(&lan, host, fsonos_proto::content::QUEUE)
+                .unwrap();
+        let plays = store.recent_plays(None, 100).unwrap();
+        let signals = store.inner.borrow().feedback_between(0..i64::MAX).unwrap();
+        store.fail_feedback.set(true);
+        assert!(dj.act(at, &mut store, DjAction::Skip, &clock).is_err());
+        assert!(dj.state().feedback_failure.is_some());
+        // Neither prerequisite can supply a permissive new selection. Recovery
+        // must consume only the already queued work, without clearing either.
+        store
+            .save_dj_session(&fsonos_core::store::DjSession {
+                coordinator: house.coordinator.0.clone(),
+                mood: Some("removed-mood".into()),
+                constraints: None,
+                expires: i64::MAX,
+            })
+            .unwrap();
+        house.sim.playback_error("Den").unwrap();
+        let event = house.playback();
+        let reads = store.feedback_reads.get();
+        let marker = house.sim.soap_log().len();
+        dj.on_playback(at, &mut store, &event, &clock);
+
+        let writes: Vec<_> = house.sim.soap_log()[marker..]
+            .iter()
+            .filter(|call| call.action != "Browse" && !call.action.starts_with("Get"))
+            .map(|call| call.action.clone())
+            .collect();
+        assert_eq!(writes, ["Seek", "Play"]);
+        assert_eq!(store.feedback_reads.get(), reads);
+        assert_eq!(store.recent_plays(None, 100).unwrap(), plays);
+        assert_eq!(
+            store.inner.borrow().feedback_between(0..i64::MAX).unwrap(),
+            signals
+        );
+        assert_eq!(
+            fsonos_proto::content::browse_snapshot(&lan, host, fsonos_proto::content::QUEUE)
+                .unwrap(),
+            queue
+        );
+        let current = house.playback();
+        assert_eq!(current.queue_position, Some(next));
+        assert_eq!(
+            current.transport,
+            Some(fsonos_types::TransportState::Playing)
+        );
+        assert_eq!(current.transport_status.as_deref(), Some("OK"));
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["feeds"][0]["recovery"]["in_flight"], false);
+        assert_eq!(
+            saved["feeds"][0]["recovery"]["attempts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(dj.state().feedback_failure.is_some());
+        let marker = house.sim.soap_log().len();
+        dj.on_playback(at, &mut store, &current, &clock);
+        assert_eq!(
+            house.sim.soap_log().len(),
+            marker,
+            "ordinary feeding still waits"
+        );
+        assert!(
+            dj.state()
+                .context(&store, &house.coordinator, &clock)
+                .is_err()
+        );
+        assert!(dj.state().feedback_failure.is_some());
+        house.sim.shutdown();
+    }
+}
+
+#[test]
 fn a_saved_dislike_stays_successful_when_only_its_model_readback_fails() {
     let house = House::new(false);
     let lan = house.sim.lan();
