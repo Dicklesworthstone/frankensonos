@@ -354,7 +354,7 @@ pub(super) fn recover(
                 let client =
                     super::super::client_of(fade.timer.client.as_deref().unwrap_or("unknown"));
                 let cap = |player: &PlayerId, requested| {
-                    super::super::sleep_volume(surface, households, &client, player, requested)
+                    super::super::limit_fade_volume(surface, households, &client, player, requested)
                 };
                 // Publish retirement before a fallback clear or restoration.
                 checkpoint

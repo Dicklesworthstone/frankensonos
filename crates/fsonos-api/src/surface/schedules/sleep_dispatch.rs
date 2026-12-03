@@ -107,7 +107,7 @@ fn start_with(
             let timer = guard.ticket.timer();
             let client = super::client_of(timer.client.as_deref().unwrap_or("unknown"));
             let cap = |player: &fsonos_types::PlayerId, requested| {
-                super::sleep_volume(&surface, &households, &client, player, requested)
+                super::limit_fade_volume(&surface, &households, &client, player, requested)
             };
             if super::recovery::fades::blocks_dispatch(&guard.sleep, timer) {
                 return;

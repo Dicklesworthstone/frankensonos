@@ -393,11 +393,20 @@ impl Surface {
                         "the group's playback state is unknown; no fade was sent",
                     ));
                 }
-                let outcome = fader.fade_out_and_pause(
+                let outcome = fader.fade_out_and_pause_capped(
                     &audience,
                     &prepared.households,
                     &group.zone.coordinator,
                     over,
+                    &|player, requested| {
+                        super::limit_fade_volume(
+                            self,
+                            &prepared.households,
+                            client,
+                            player,
+                            requested,
+                        )
+                    },
                 )?;
                 Ok(OutcomeDto {
                     done: match outcome {

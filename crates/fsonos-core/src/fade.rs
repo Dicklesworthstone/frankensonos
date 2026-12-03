@@ -40,6 +40,8 @@ use timing::Timing;
 mod device_ramp_tests;
 #[cfg(test)]
 mod endpoint_tests;
+#[cfg(test)]
+mod pause_policy_tests;
 
 /// Time between the steps of a fade.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_millis(250);
@@ -538,6 +540,21 @@ impl Fader {
         coordinator: &PlayerId,
         over: Duration,
     ) -> Result<FadeOutcome, CoreError> {
+        self.fade_out_and_pause_capped(t, households, coordinator, over, &|_, level| Ok(level))
+    }
+
+    /// Fade out and pause while evaluating current limits before each volume
+    /// write, including restoration after success, interruption or failure.
+    /// A cap can only lower a requested level; relaxing it mid-fade never raises
+    /// a room above its previous fade step. Newer manual levels still win.
+    pub fn fade_out_and_pause_capped<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        coordinator: &PlayerId,
+        over: Duration,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
+    ) -> Result<FadeOutcome, CoreError> {
         let _running = self.running();
         let household = households
             .iter()
@@ -556,8 +573,17 @@ impl Fader {
             .collect::<Result<Vec<_>, CoreError>>()?;
         // Restore rooms this fade still owns, including after a failed step
         // or pause. A newer volume must never be overwritten by old recovery.
-        let put_back = || self.restore(t, households, &before);
-        let outcome = match self.stepped(t, households, &claimed, 0, timing) {
+        let put_back = || self.restore_capped(t, households, &before, cap);
+        let outcome = match self.stepped_with_checkpoint(
+            t,
+            households,
+            &claimed,
+            0,
+            timing,
+            |player, previous, next| {
+                cap(player, next.min(previous)).map(|level| level.min(previous))
+            },
+        ) {
             Ok(outcome) => outcome,
             Err(e) => {
                 let _ = put_back();
@@ -585,15 +611,6 @@ impl Fader {
     /// Recover every room still owned by this fade, reporting the first
     /// failure after trying the rest. Supersession and each restore share the
     /// step lock: a newer level either comes afterwards or prevents the write.
-    pub(crate) fn restore<T: Transport + ?Sized>(
-        &self,
-        t: &T,
-        households: &[HouseholdState],
-        before: &[(PlayerId, u64, u8)],
-    ) -> Result<(), CoreError> {
-        self.restore_capped(t, households, before, &|_, level| Ok(level))
-    }
-
     pub(crate) fn restore_capped<T: Transport + ?Sized>(
         &self,
         t: &T,

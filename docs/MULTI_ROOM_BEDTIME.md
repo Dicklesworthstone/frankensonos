@@ -25,17 +25,25 @@ timer is an unchanged success. Reading a target lists the running timers in
 its groups; `fsonos sleep` without a target lists all running timers.
 
 A daemon timer fades the group during its final two minutes, pauses playback,
-and restores the rooms' original volumes. The speaker's own timer provides
-the existing backstop. `--direct`, or a CLI/MCP command without a daemon, sets
+and restores the rooms' volumes within their current limits. The speaker's own
+timer provides the existing backstop. `--direct`, or a CLI/MCP command without a daemon, sets
 the speaker's native timer and does not provide the daemon's timed fade.
 Restart and interrupted-fade behavior are described in
 [Sleep recovery](SLEEP_RECOVERY.md).
 
+Sleep fades and faded pauses retain the initiating caller for current room,
+client and quiet-hour volume limits. Each descending step and restoration
+rechecks those limits, including after an interrupted fade or a refused pause.
+Scheduled fades use the routine's original creator. A policy edit or quiet-hour
+boundary during playback therefore also limits restoration; a newer manual
+volume intent remains in control of its room. The local CLI keeps its default
+uncapped behavior unless policy explicitly caps it.
+
 An immediate faded pause supports 1–60 seconds. A scheduled pause can fade for
 up to 600 seconds. A sleep timer or extension supports up to 23 hours, and the
 resulting extended timer must remain within that limit. Selected groups fade
-with bounded concurrency. For a reviewed request or a multi-group target,
-already paused or stopped groups remain unchanged.
+with bounded concurrency. Already paused or stopped groups remain unchanged,
+including an unreviewed single-group request.
 
 For JSON callers, `--json` preserves the complete response. A partial timer
 change exits unsuccessfully after printing every applied and failed result.
@@ -82,8 +90,12 @@ resolved groups for dispatch and verifies each group's physical membership
 before speaker writes. Editing an alias during dispatch does not add rooms to
 the admitted request.
 
-One resolved group retains the existing `SleepTimerDto` response and ordinary
-error behavior. A target resolving to multiple groups returns a `SleepSetDto`:
+One resolved group retains the existing `SleepTimerDto` response. Single-group
+requests retain and check their original physical audience too. A timer write
+whose lost reply cannot be confirmed reports a nonretryable uncertain outcome
+and keeps its action-history boundary, so callers must inspect current state
+before retrying.
+A target resolving to multiple groups returns a `SleepSetDto`:
 
 ```json
 {

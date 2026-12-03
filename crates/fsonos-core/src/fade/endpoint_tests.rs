@@ -133,7 +133,9 @@ impl Operation {
             Self::Device => fader.ramp_at_device_speed(t, houses, target, 30).map(drop),
             Self::Restore => {
                 let intent = fader.supersede(target);
-                fader.restore(t, houses, &[(target.clone(), intent, 30)])
+                fader.restore_capped(t, houses, &[(target.clone(), intent, 30)], &|_, level| {
+                    Ok(level)
+                })
             }
             Self::Pause => fader
                 .fade_out_and_pause(t, houses, target, Duration::ZERO)

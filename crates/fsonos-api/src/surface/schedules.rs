@@ -702,9 +702,9 @@ pub fn client_of(key: &str) -> Client {
     }
 }
 
-/// Every sleep write uses the initiating caller's current room and time caps.
-/// Old saved timers have no caller proof and retain the capped unknown identity.
-fn sleep_volume(
+/// Every bedtime fade write uses its initiating caller's current room and time
+/// caps. Old saved timers retain the capped unknown identity.
+fn limit_fade_volume(
     surface: &Surface,
     households: &[HouseholdState],
     client: &Client,
@@ -720,7 +720,7 @@ fn sleep_volume(
         .ok_or_else(|| CoreError::UnknownPlayer(player.0.clone()))?;
     if rooms.next().is_some() {
         return Err(CoreError::TargetChanged(
-            "the sleep fade's player belongs to more than one room".into(),
+            "the fade's player belongs to more than one room".into(),
         ));
     }
     Ok(requested.min(
