@@ -19,6 +19,8 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+mod policy;
+
 struct Replies {
     lan: SimLan,
     lose_pause: Arc<AtomicBool>,
@@ -113,6 +115,7 @@ impl House {
                 room,
                 ends: h.now,
                 fading: false,
+                client: None,
             }));
         }
         h

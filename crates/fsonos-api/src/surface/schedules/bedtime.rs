@@ -249,6 +249,7 @@ impl Surface {
                         &group.zone,
                         change,
                         now,
+                        client,
                     ),
                     None => Self::sleep_on_speaker(&audience, &group.zone, change, now),
                 }

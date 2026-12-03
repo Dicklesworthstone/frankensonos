@@ -702,6 +702,34 @@ pub fn client_of(key: &str) -> Client {
     }
 }
 
+/// Every sleep write uses the initiating caller's current room and time caps.
+/// Old saved timers have no caller proof and retain the capped unknown identity.
+fn sleep_volume(
+    surface: &Surface,
+    households: &[HouseholdState],
+    client: &Client,
+    player: &PlayerId,
+    requested: u8,
+) -> Result<u8, CoreError> {
+    let mut rooms = households
+        .iter()
+        .flat_map(|household| &household.rooms)
+        .filter(|room| room.players.contains(player));
+    let room = rooms
+        .next()
+        .ok_or_else(|| CoreError::UnknownPlayer(player.0.clone()))?;
+    if rooms.next().is_some() {
+        return Err(CoreError::TargetChanged(
+            "the sleep fade's player belongs to more than one room".into(),
+        ));
+    }
+    Ok(requested.min(
+        surface
+            .policy()
+            .max_volume(&room.name, client, surface.clock.now()),
+    ))
+}
+
 /// The file in the data directory that keeps the daemon's sleep timers
 /// across a restart.
 pub const SLEEP_FILE: &str = "sleep-timers.json";
@@ -1304,9 +1332,15 @@ impl Surface {
             .inspect_err(|failure| self.notice(failure))?;
         let now = self.clock.now();
         let result = match &self.sleep {
-            Some(sleep) => {
-                Self::sleep_in_daemon(&*self.transport, sleep, &households, &zone, change, now)
-            }
+            Some(sleep) => Self::sleep_in_daemon(
+                &*self.transport,
+                sleep,
+                &households,
+                &zone,
+                change,
+                now,
+                client,
+            ),
             None => Self::sleep_on_speaker(&*self.transport, &zone, change, now),
         };
         if let Err(f) = &result {
@@ -1346,13 +1380,16 @@ impl Surface {
         zone: &Zone,
         change: SleepChange,
         now: DateTime<FixedOffset>,
+        client: &Client,
     ) -> Result<SleepTimerDto, Failure> {
         let (fader, utc) = (&sleep.fader, now.to_utc());
         let at = &zone.coordinator;
         let timer = match change {
             SleepChange::Set(after) => {
                 let _ = recovery::supersede(sleep, at);
-                sleep.timers.start(t, households, fader, at, after, utc)?
+                sleep
+                    .timers
+                    .start_as(t, households, fader, at, after, utc, Some(client.key()))?
             }
             SleepChange::Extend(by) => {
                 if let Some(timer) = sleep.timers.get(at) {
@@ -1363,7 +1400,7 @@ impl Surface {
                     let _ = recovery::supersede(sleep, at);
                     sleep
                         .timers
-                        .extend(t, households, fader, at, by, utc)?
+                        .extend_as(t, households, fader, at, by, utc, Some(client.key()))?
                         .ok_or_else(|| no_timer(zone))?
                 } else {
                     let left = speaker_timer(t, zone)?.ok_or_else(|| no_timer(zone))?;
@@ -1383,9 +1420,15 @@ impl Surface {
                         return Err(too_long(left + by));
                     }
                     let _ = recovery::supersede(sleep, at);
-                    sleep
-                        .timers
-                        .start(t, households, fader, at, left + by, utc)?
+                    sleep.timers.start_as(
+                        t,
+                        households,
+                        fader,
+                        at,
+                        left + by,
+                        utc,
+                        Some(client.key()),
+                    )?
                 }
             }
             SleepChange::Cancel => {

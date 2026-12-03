@@ -22,6 +22,7 @@ fn timer(name: &str, after: i64) -> SleepTimer {
         room: name.into(),
         ends: epoch() + TimeDelta::seconds(after),
         fading: false,
+        client: None,
     }
 }
 

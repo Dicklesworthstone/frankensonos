@@ -2,8 +2,8 @@
 //! once execution begins, even an error is not permission to replay it.
 
 use super::{
-    BACKSTOP, CoreError, DateTime, Fader, HouseholdState, Instant, SleepCheckpoint, SleepOutcome,
-    SleepTimer, SleepTimers, Transport, Utc, delta,
+    BACKSTOP, CoreError, DateTime, Fader, HouseholdState, Instant, PlayerId, SleepCheckpoint,
+    SleepOutcome, SleepTimer, SleepTimers, Transport, Utc, delta,
 };
 
 /// One dispatch of one timer, issued by [`SleepTimers::due_runs`]. Use it only
@@ -124,6 +124,19 @@ impl SleepTimers {
         fader: &Fader,
         run: &SleepRun,
     ) -> Result<SleepOutcome, CoreError> {
+        self.run_due_capped(t, households, fader, run, &|_, level| Ok(level))
+    }
+
+    /// Execute one dispatch with current volume limits evaluated before each
+    /// fade or restoration write. The callback can only lower a requested level.
+    pub fn run_due_capped<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        fader: &Fader,
+        run: &SleepRun,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
+    ) -> Result<SleepOutcome, CoreError> {
         self.run_generation(
             t,
             households,
@@ -131,6 +144,7 @@ impl SleepTimers {
             &run.timer.coordinator,
             Some(run.generation),
             None,
+            cap,
         )
     }
 
@@ -144,6 +158,22 @@ impl SleepTimers {
         run: &SleepRun,
         checkpoint: &dyn SleepCheckpoint,
     ) -> Result<SleepOutcome, CoreError> {
+        self.run_due_with_checkpoint_capped(t, households, fader, run, checkpoint, &|_, level| {
+            Ok(level)
+        })
+    }
+
+    /// Durable fading with current policy. The journal retains the actual
+    /// capped level, so a restart can still recognize its own accepted writes.
+    pub fn run_due_with_checkpoint_capped<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        fader: &Fader,
+        run: &SleepRun,
+        checkpoint: &dyn SleepCheckpoint,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
+    ) -> Result<SleepOutcome, CoreError> {
         self.run_generation(
             t,
             households,
@@ -151,6 +181,7 @@ impl SleepTimers {
             &run.timer.coordinator,
             Some(run.generation),
             Some(checkpoint),
+            cap,
         )
     }
 }

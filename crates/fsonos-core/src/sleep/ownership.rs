@@ -86,6 +86,7 @@ impl Claims {
         households: &[HouseholdState],
         fader: &Fader,
         before: &[(PlayerId, u8)],
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
     ) -> Result<(), CoreError> {
         let claims = self.intents.lock().unwrap_or_else(PoisonError::into_inner);
         let owned: Vec<_> = before
@@ -97,7 +98,7 @@ impl Claims {
                     .map(|(_, intent)| (room.clone(), *intent, *level))
             })
             .collect();
-        fader.restore(t, households, &owned)
+        fader.restore_capped(t, households, &owned, cap)
     }
 }
 
@@ -143,6 +144,7 @@ impl Run {
         households: &[HouseholdState],
         fader: &Fader,
         checkpoint: Option<&dyn SleepCheckpoint>,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
     ) -> Result<FadeOutcome, CoreError> {
         if let Some(checkpoint) = checkpoint {
             if let Some(recovery) = &self.recovery {
@@ -168,7 +170,21 @@ impl Run {
                 households,
                 &self.claimed,
                 self.deadline,
-                |player, last, next| recovery.step(checkpoint, player, last, next),
+                |player, last, next| {
+                    let mut level = cap(player, next.min(last))?.min(next).min(last);
+                    for _ in 0..2 {
+                        recovery.step(checkpoint, player, last, level)?;
+                        let current = cap(player, level)?.min(level);
+                        if current == level {
+                            return Ok(level);
+                        }
+                        level = current;
+                    }
+                    Err(fsonos_proto::ProtoError::Malformed(
+                        "the sleep volume limit kept changing during its checkpoint; no step was sent".into(),
+                    )
+                    .into())
+                },
             );
         }
         self.before = self
@@ -176,7 +192,13 @@ impl Run {
             .iter()
             .map(|(room, _)| Ok((room.clone(), soap::get_volume(t, ip(households, room)?)?)))
             .collect::<Result<_, CoreError>>()?;
-        fader.fade_group_claimed_until(t, households, &self.claimed, 0, self.deadline)
+        fader.sleep_fade_until(
+            t,
+            households,
+            &self.claimed,
+            self.deadline,
+            |player, last, next| Ok(cap(player, next.min(last))?.min(next).min(last)),
+        )
     }
 
     fn clear<T: Transport + ?Sized>(
@@ -193,6 +215,7 @@ impl Run {
         households: &[HouseholdState],
         fader: &Fader,
         checkpoint: Option<&dyn SleepCheckpoint>,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
     ) -> Result<(), CoreError> {
         if let (Some(recovery), Some(checkpoint)) = (&mut self.recovery, checkpoint) {
             let claims = self
@@ -200,9 +223,10 @@ impl Run {
                 .intents
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            recovery.restore_claimed(t, households, fader, &claims, checkpoint)
+            recovery.restore_claimed(t, households, fader, &claims, checkpoint, cap)
         } else {
-            self.restoration.restore(t, households, fader, &self.before)
+            self.restoration
+                .restore(t, households, fader, &self.before, cap)
         }
     }
 
@@ -213,6 +237,7 @@ impl Run {
         t: &T,
         households: &[HouseholdState],
         fader: &Fader,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
     ) -> Result<(), CoreError> {
         let claims = self
             .restoration
@@ -227,7 +252,8 @@ impl Run {
             .with_claimed(&claims, || {
                 let host = ip(households, coordinator)?;
                 crate::control::require_coordinator_after_leave(t, households, host, coordinator)?;
-                Ok(soap::set_volume(t, host, (*level).min(100))?)
+                let target = cap(coordinator, *level)?.min(*level).min(100);
+                Ok(soap::set_volume(t, host, target)?)
             })
             .unwrap_or(Ok(()))
     }
@@ -241,6 +267,7 @@ impl Run {
 
     /// Caller holds this coordinator's operation lock, so no replacement can
     /// slip between the generation check and a device backstop clear.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish<T: Transport + ?Sized>(
         &mut self,
         timers: &SleepTimers,
@@ -249,11 +276,12 @@ impl Run {
         fader: &Fader,
         outcome: Result<FadeOutcome, CoreError>,
         checkpoint: Option<&dyn SleepCheckpoint>,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
     ) -> Result<SleepOutcome, CoreError> {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
-                let restored = self.restore(t, households, fader, checkpoint);
+                let restored = self.restore(t, households, fader, checkpoint, cap);
                 if timers.forget(&self.coordinator, self.generation) && !self.joined {
                     // An explicit manual interruption also retires the device
                     // fallback. It must not later stop the newer playback.
@@ -267,7 +295,7 @@ impl Run {
         };
         let current = timers.lock().get(&self.coordinator).map(|a| a.generation);
         if current != Some(self.generation) {
-            self.restore(t, households, fader, checkpoint)?;
+            self.restore(t, households, fader, checkpoint, cap)?;
             self.completed(checkpoint)?;
             return Ok(SleepOutcome::Cancelled);
         }
@@ -293,9 +321,9 @@ impl Run {
             // A genuine failed stop keeps the fallback. An interruption
             // recorded before retiring this run takes precedence over it.
             let restored = if stopped.is_ok() && self.joined && checkpoint.is_none() {
-                self.restore_after_leave(t, households, fader)
+                self.restore_after_leave(t, households, fader, cap)
             } else {
-                self.restore(t, households, fader, checkpoint)
+                self.restore(t, households, fader, checkpoint, cap)
             };
             let interrupted = timers.forget(&self.coordinator, self.generation);
             let cleared = if stopped.is_ok() && self.joined {
@@ -342,6 +370,7 @@ mod tests {
                 room: "Test".into(),
                 ends: chrono::Utc::now(),
                 fading: true,
+                client: None,
             },
             None,
             false,

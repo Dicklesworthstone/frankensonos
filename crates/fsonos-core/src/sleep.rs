@@ -59,6 +59,10 @@ pub struct SleepTimer {
     /// The fade has started.
     #[serde(default)]
     pub fading: bool,
+    /// The caller whose current volume limits govern this timer. Older saved
+    /// timers and direct callers have no recorded identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 /// How a timer's run ended.
@@ -198,6 +202,22 @@ impl SleepTimers {
         after: Duration,
         now: DateTime<Utc>,
     ) -> Result<SleepTimer, CoreError> {
+        self.start_as(t, households, fader, coordinator, after, now, None)
+    }
+
+    /// Start a timer retaining its initiating caller for current-policy checks
+    /// during later fading and recovery. No identity means a legacy/direct timer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_as<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        fader: &Fader,
+        coordinator: &PlayerId,
+        after: Duration,
+        now: DateTime<Utc>,
+        client: Option<&str>,
+    ) -> Result<SleepTimer, CoreError> {
         let operation = self.operations.get(coordinator);
         let mut active = operation.lock().unwrap_or_else(PoisonError::into_inner);
         let predecessors = active.remaining();
@@ -213,6 +233,7 @@ impl SleepTimers {
             room: room_name(households, coordinator),
             ends,
             fading: false,
+            client: client.map(str::to_owned),
         };
         let generation = self.generation();
         let old = {
@@ -251,6 +272,23 @@ impl SleepTimers {
         by: Duration,
         now: DateTime<Utc>,
     ) -> Result<Option<SleepTimer>, CoreError> {
+        self.extend_as(t, households, fader, coordinator, by, now, None)
+    }
+
+    /// Extend a timer under the explicit caller's policy. An existing worker
+    /// keeps its original caller while it restores; this new timer adopts the
+    /// provided caller. None preserves the existing timer's recorded identity.
+    #[allow(clippy::too_many_arguments)]
+    pub fn extend_as<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        fader: &Fader,
+        coordinator: &PlayerId,
+        by: Duration,
+        now: DateTime<Utc>,
+        client: Option<&str>,
+    ) -> Result<Option<SleepTimer>, CoreError> {
         let operation = self.operations.get(coordinator);
         let mut active = operation.lock().unwrap_or_else(PoisonError::into_inner);
         let mut timer = {
@@ -266,6 +304,9 @@ impl SleepTimers {
         };
         timer.ends = timer.ends.max(now) + delta(by);
         timer.fading = false;
+        if let Some(client) = client {
+            timer.client = Some(client.to_owned());
+        }
         // The running fade can finish its steps but cannot enter its final
         // Pause while this operation lock is held. Do not stop or reschedule it
         // until the speaker accepts the new backstop or its outcome is unknown.
@@ -452,6 +493,7 @@ impl SleepTimers {
         if !fade.valid()
             || fade.timer.coordinator != timer.coordinator
             || fade.timer.ends != timer.ends
+            || fade.timer.client != timer.client
         {
             return false;
         }
@@ -559,9 +601,18 @@ impl SleepTimers {
         fader: &Fader,
         coordinator: &PlayerId,
     ) -> Result<SleepOutcome, CoreError> {
-        self.run_generation(t, households, fader, coordinator, None, None)
+        self.run_generation(
+            t,
+            households,
+            fader,
+            coordinator,
+            None,
+            None,
+            &|_, level| Ok(level),
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_generation<T: Transport + ?Sized>(
         &self,
         t: &T,
@@ -570,6 +621,7 @@ impl SleepTimers {
         coordinator: &PlayerId,
         expected: Option<u64>,
         checkpoint: Option<&dyn SleepCheckpoint>,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
     ) -> Result<SleepOutcome, CoreError> {
         let operation = self.operations.get(coordinator);
         let mut starting = operation.lock().unwrap_or_else(PoisonError::into_inner);
@@ -641,11 +693,11 @@ impl SleepTimers {
         }
         starting.remember(&run.restoration);
         drop(starting);
-        let outcome = run.fade(t, households, fader, checkpoint);
+        let outcome = run.fade(t, households, fader, checkpoint, cap);
         // Other groups and timer observations remain available during device
         // I/O. This coordinator cannot be re-armed during its final stop/clear.
         let _operation = operation.lock().unwrap_or_else(PoisonError::into_inner);
-        run.finish(self, t, households, fader, outcome, checkpoint)
+        run.finish(self, t, households, fader, outcome, checkpoint, cap)
     }
 
     /// Retire only this generation, returning whether a manual interruption
@@ -706,6 +758,7 @@ mod tests {
                         room: id.into(),
                         ends: t0 + TimeDelta::minutes(mins),
                         fading: false,
+                        client: None,
                     },
                     generation: 0,
                     running: false,
@@ -748,6 +801,7 @@ mod tests {
             room: "Den".into(),
             ends,
             fading: true,
+            client: None,
         };
         let json = serde_json::to_string(&saved).unwrap();
         assert_eq!(serde_json::from_str::<SleepTimer>(&json).unwrap(), saved);

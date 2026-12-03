@@ -19,6 +19,7 @@ fn saved(ends: DateTime<Utc>) -> SleepTimer {
         room: "Test room".into(),
         ends,
         fading: true,
+        client: None,
     }
 }
 

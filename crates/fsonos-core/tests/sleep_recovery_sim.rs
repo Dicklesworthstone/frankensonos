@@ -20,6 +20,8 @@ use std::time::Duration;
 mod endpoints;
 #[path = "sleep_recovery_sim/metadata.rs"]
 mod metadata;
+#[path = "sleep_recovery_sim/policy.rs"]
+mod policy;
 
 struct House {
     sim: SimHandle,

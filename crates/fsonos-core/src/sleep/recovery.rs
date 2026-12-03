@@ -405,6 +405,7 @@ impl SleepFade {
         fader: &Fader,
         claimed: &[(PlayerId, u64)],
         checkpoint: &dyn SleepCheckpoint,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
     ) -> Result<(), CoreError> {
         let Some(current) = self.observed(t, households)? else {
             return Ok(());
@@ -436,10 +437,14 @@ impl SleepFade {
                     let host = ip(households, player)?;
                     crate::control::require_player(t, host, player)?;
                     let current = soap::get_volume(t, host)?;
-                    if current == level.original || !level.owns(current) {
+                    if !level.owns(current) {
                         return Ok(());
                     }
-                    self.step(checkpoint, player, current, level.original)?;
+                    let target = cap(player, level.original)?.min(level.original);
+                    if current == target {
+                        return Ok(());
+                    }
+                    self.step(checkpoint, player, current, target)?;
                     // The durable write and earlier rooms' cleanup can take
                     // time. They cannot authorize restoring a changed source,
                     // group, boot, endpoint or a listener's newer volume.
@@ -466,7 +471,35 @@ impl SleepFade {
                     if !checkpoint.current(self) {
                         return Ok(());
                     }
-                    soap::set_volume(t, host, level.original).map_err(CoreError::from)
+                    // Fresh limits apply after the durable write and ownership
+                    // reads too. Persist a lower pending value before sending it;
+                    // a raised limit never increases this restoration's target.
+                    let final_target = cap(player, target)?.min(target);
+                    if final_target != target {
+                        self.step(checkpoint, player, current, final_target)?;
+                        let Some(now) = self.observed(t, households)? else {
+                            return Ok(());
+                        };
+                        if !(now.transport_state == self.before.transport_state
+                            || matches!(
+                                now.transport_state,
+                                TransportState::Paused | TransportState::Stopped
+                            ))
+                        {
+                            return Ok(());
+                        }
+                        crate::control::require_player(t, host, player)?;
+                        if !checkpoint.current(self) || soap::get_volume(t, host)? != current {
+                            return Ok(());
+                        }
+                        if cap(player, final_target)? < final_target {
+                            return Err(ProtoError::Malformed(
+                                "the sleep volume limit changed again during restoration; recovery remains pending".into(),
+                            )
+                            .into());
+                        }
+                    }
+                    soap::set_volume(t, host, final_target).map_err(CoreError::from)
                 })
                 .unwrap_or(Ok(()));
             if first.is_ok() {
@@ -485,12 +518,26 @@ impl SleepFade {
         fader: &Fader,
         checkpoint: &dyn SleepCheckpoint,
     ) -> Result<(), CoreError> {
+        self.restore_capped(t, households, fader, checkpoint, &|_, level| Ok(level))
+    }
+
+    /// Restore still-owned levels under current limits, retaining the actual
+    /// lowered writes in the durable journal. Missing policy evidence leaves
+    /// recovery pending instead of restoring under an obsolete limit.
+    pub fn restore_capped<T: Transport + ?Sized>(
+        &mut self,
+        t: &T,
+        households: &[HouseholdState],
+        fader: &Fader,
+        checkpoint: &dyn SleepCheckpoint,
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
+    ) -> Result<(), CoreError> {
         if !checkpoint.current(self) {
             return Ok(());
         }
         let players: Vec<_> = self.levels.iter().map(|l| l.player.clone()).collect();
         let claimed = fader.claim(&players);
-        self.restore_claimed(t, households, fader, &claimed, checkpoint)?;
+        self.restore_claimed(t, households, fader, &claimed, checkpoint, cap)?;
         checkpoint.complete(self)
     }
 }

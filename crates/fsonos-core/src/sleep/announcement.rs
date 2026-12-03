@@ -16,6 +16,7 @@ use std::time::Instant;
 #[derive(Debug)]
 pub struct SleepResume {
     coordinator: PlayerId,
+    client: Option<String>,
     current: Arc<AtomicBool>,
 }
 
@@ -31,6 +32,7 @@ mod checkpoint_tests {
                 .unwrap()
                 .to_utc(),
             fading: false,
+            client: None,
         }
     }
 
@@ -133,7 +135,7 @@ impl Drop for SleepResume {
 pub(super) struct Resumes(Mutex<HashMap<PlayerId, Arc<AtomicBool>>>);
 
 impl Resumes {
-    fn issue(&self, coordinator: &PlayerId) -> SleepResume {
+    fn issue(&self, coordinator: &PlayerId, client: Option<String>) -> SleepResume {
         let current = Arc::new(AtomicBool::new(true));
         let old = self
             .0
@@ -145,6 +147,7 @@ impl Resumes {
         }
         SleepResume {
             coordinator: coordinator.clone(),
+            client,
             current,
         }
     }
@@ -220,7 +223,7 @@ impl SleepTimers {
                     && !entry.interrupted
             })?;
             entry.interrupted = true;
-            let receipt = self.resumes.issue(coordinator);
+            let receipt = self.resumes.issue(coordinator, entry.timer.client.clone());
             (receipt, entry.fade_claims.clone())
         };
         if let Some(claims) = claims {
@@ -248,14 +251,19 @@ impl SleepTimers {
                 return Ok(None);
             };
             if expected.is_none_or(|expected| {
-                expected.coordinator != entry.timer.coordinator || expected.ends != entry.timer.ends
+                expected.coordinator != entry.timer.coordinator
+                    || expected.ends != entry.timer.ends
+                    || expected.client != entry.timer.client
             }) {
                 return Err(CoreError::Store(
                     "a newer sleep fade appeared after the announcement checkpoint; nothing was interrupted".into(),
                 ));
             }
             entry.interrupted = true;
-            (self.resumes.issue(coordinator), entry.fade_claims.clone())
+            (
+                self.resumes.issue(coordinator, entry.timer.client.clone()),
+                entry.fade_claims.clone(),
+            )
         };
         if let Some(claims) = claims {
             claims.stop(fader, false);
@@ -287,6 +295,7 @@ impl SleepTimers {
             room: room_name(households, coordinator),
             ends,
             fading: false,
+            client: receipt.client.clone(),
         };
         if let Err(error) = Self::backstop(t, households, coordinator, ends, now) {
             self.resumes.finish(receipt);

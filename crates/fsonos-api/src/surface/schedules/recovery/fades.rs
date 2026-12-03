@@ -351,6 +351,11 @@ pub(super) fn recover(
             }
             Ok(SleepRecovery::Restore) => {
                 retire_timer(sleep, &fade);
+                let client =
+                    super::super::client_of(fade.timer.client.as_deref().unwrap_or("unknown"));
+                let cap = |player: &PlayerId, requested| {
+                    super::super::sleep_volume(surface, households, &client, player, requested)
+                };
                 // Publish retirement before a fallback clear or restoration.
                 checkpoint
                     .save(&fade)
@@ -364,7 +369,13 @@ pub(super) fn recover(
                         )
                     })
                     .and_then(|()| {
-                        fade.restore(&*surface.transport, households, &sleep.fader, &checkpoint)
+                        fade.restore_capped(
+                            &*surface.transport,
+                            households,
+                            &sleep.fader,
+                            &checkpoint,
+                            &cap,
+                        )
                     })
             }
             Ok(SleepRecovery::Changed) => {

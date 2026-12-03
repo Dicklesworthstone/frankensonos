@@ -105,6 +105,10 @@ fn start_with(
                 return;
             }
             let timer = guard.ticket.timer();
+            let client = super::client_of(timer.client.as_deref().unwrap_or("unknown"));
+            let cap = |player: &fsonos_types::PlayerId, requested| {
+                super::sleep_volume(&surface, &households, &client, player, requested)
+            };
             if super::recovery::fades::blocks_dispatch(&guard.sleep, timer) {
                 return;
             }
@@ -114,19 +118,21 @@ fn start_with(
             }
             let outcome = if guard.sleep.saved.is_some() {
                 let checkpoint = super::recovery::fades::Checkpoint::new(&guard.sleep);
-                guard.sleep.timers.run_due_with_checkpoint(
+                guard.sleep.timers.run_due_with_checkpoint_capped(
                     &*surface.transport,
                     &households,
                     &guard.sleep.fader,
                     &guard.ticket,
                     &checkpoint,
+                    &cap,
                 )
             } else {
-                guard.sleep.timers.run_due(
+                guard.sleep.timers.run_due_capped(
                     &*surface.transport,
                     &households,
                     &guard.sleep.fader,
                     &guard.ticket,
+                    &cap,
                 )
             };
             let result = match &outcome {

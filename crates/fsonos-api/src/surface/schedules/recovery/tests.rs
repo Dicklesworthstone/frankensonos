@@ -30,12 +30,14 @@ fn announcement_startup_retires_exact_sleep_deadlines_and_preserves_newer_timers
         room: "Interrupted".into(),
         ends,
         fading: true,
+        client: None,
     };
     let newer = SleepTimer {
         coordinator: PlayerId("RINCON_REARMED".into()),
         room: "Newer timer".into(),
         ends: ends + chrono::TimeDelta::minutes(10),
         fading: false,
+        client: None,
     };
     std::fs::write(
         scratch.path(),

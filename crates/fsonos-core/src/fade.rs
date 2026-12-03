@@ -302,7 +302,7 @@ impl Fader {
         households: &[HouseholdState],
         claimed: &[(PlayerId, u64)],
         deadline: Instant,
-        checkpoint: impl FnMut(&PlayerId, u8, u8) -> Result<(), CoreError>,
+        checkpoint: impl FnMut(&PlayerId, u8, u8) -> Result<u8, CoreError>,
     ) -> Result<FadeOutcome, CoreError> {
         self.stepped_with_checkpoint(
             t,
@@ -423,7 +423,7 @@ impl Fader {
         to: u8,
         timing: Timing,
     ) -> Result<FadeOutcome, CoreError> {
-        self.stepped_with_checkpoint(t, households, claimed, to, timing, |_, _, _| Ok(()))
+        self.stepped_with_checkpoint(t, households, claimed, to, timing, |_, _, next| Ok(next))
     }
 
     fn stepped_with_checkpoint<T: Transport + ?Sized>(
@@ -433,7 +433,7 @@ impl Fader {
         claimed: &[(PlayerId, u64)],
         to: u8,
         timing: Timing,
-        mut checkpoint: impl FnMut(&PlayerId, u8, u8) -> Result<(), CoreError>,
+        mut checkpoint: impl FnMut(&PlayerId, u8, u8) -> Result<u8, CoreError>,
     ) -> Result<FadeOutcome, CoreError> {
         let _running = self.running();
         let mut lanes = Vec::with_capacity(claimed.len());
@@ -456,12 +456,12 @@ impl Fader {
                 let level = frame.level(*from, to);
                 if level != *last || frame.complete {
                     crate::control::require_player(t, *host, player)?;
-                    checkpoint(player, *last, level)?;
+                    let level = checkpoint(player, *last, level)?.min(level);
                     soap::set_volume(t, *host, level)?;
                     *last = level;
                 }
                 if i == 0 {
-                    first_level = level;
+                    first_level = *last;
                 }
                 complete &= frame.complete;
             }
@@ -591,6 +591,16 @@ impl Fader {
         households: &[HouseholdState],
         before: &[(PlayerId, u64, u8)],
     ) -> Result<(), CoreError> {
+        self.restore_capped(t, households, before, &|_, level| Ok(level))
+    }
+
+    pub(crate) fn restore_capped<T: Transport + ?Sized>(
+        &self,
+        t: &T,
+        households: &[HouseholdState],
+        before: &[(PlayerId, u64, u8)],
+        cap: &dyn Fn(&PlayerId, u8) -> Result<u8, CoreError>,
+    ) -> Result<(), CoreError> {
         let mut first = Ok(());
         for (room, intent, level) in before {
             let step = self.step(room);
@@ -598,7 +608,12 @@ impl Fader {
             if self.current(room) != *intent {
                 continue;
             }
-            let done = crate::control::set_volume(t, households, room, *level).map(|_| ());
+            let done = (|| {
+                let host = ip(households, room)?;
+                crate::control::require_player(t, host, room)?;
+                let target = cap(room, *level)?.min(*level).min(100);
+                Ok(soap::set_volume(t, host, target)?)
+            })();
             if first.is_ok() {
                 first = done;
             }

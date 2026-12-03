@@ -1172,6 +1172,7 @@ fn explicit_changes_retire_announcement_recovery_even_after_the_old_timer_is_gon
                             room: "Kitchen".into(),
                             ends: now() + chrono::TimeDelta::minutes(10),
                             fading: false,
+                            client: None,
                         }));
                     }
                 }

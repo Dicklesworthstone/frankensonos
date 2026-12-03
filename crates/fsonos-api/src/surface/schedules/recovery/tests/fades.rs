@@ -8,6 +8,7 @@ use fsonos_proto::control as soap;
 use fsonos_types::TransportState;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+mod policy;
 mod queue_play;
 
 struct Crash<'a> {
@@ -54,9 +55,22 @@ fn playing(h: &House) {
 }
 
 fn crash(h: &House, action: &'static str, writes: usize) -> SavedTimers {
+    crash_as(h, action, writes, &Client::Cli)
+}
+
+fn crash_as(h: &House, action: &'static str, writes: usize, client: &Client) -> SavedTimers {
     playing(h);
     let surface = h.surface();
-    set(&surface, "RecoverA", "1s", false);
+    surface
+        .set_sleep_timer(
+            client,
+            &SleepRequest {
+                zone: "RecoverA".into(),
+                duration: Some("1s".into()),
+                ..SleepRequest::default()
+            },
+        )
+        .unwrap();
     let sleep = sleep(&surface);
     let timer = sleep.timers.get(&h.id("RecoverA")).unwrap();
     let ticket = sleep.timers.due_runs(timer.ends, 1).remove(0);
