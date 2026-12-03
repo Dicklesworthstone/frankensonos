@@ -11,7 +11,7 @@
 use super::source_start::{observe_acknowledged_play, wait_for_playing};
 use crate::CoreError;
 use crate::topology::read_at;
-use fsonos_proto::content::{BrowseSnapshot, QUEUE, browse_range_snapshot};
+use fsonos_proto::content::{BrowseFlag, BrowseSnapshot, QUEUE, browse, browse_range_snapshot};
 use fsonos_proto::control as soap;
 use fsonos_proto::didl::{spotify_track_id, spotify_uri_from_renderer_uri};
 use fsonos_proto::{ProtoError, Transport};
@@ -31,6 +31,13 @@ enum Stage {
     Mode,
     Track,
     Play,
+}
+
+#[derive(Clone, Copy)]
+enum Retained<'a> {
+    None,
+    Skip(&'a super::QueueSkip<'a>),
+    Selection(&'a super::QueueSelection<'a>),
 }
 
 impl Stage {
@@ -57,7 +64,25 @@ pub(super) fn play<T: Transport + ?Sized>(
         position,
         false,
         Start::Play,
-        None,
+        Retained::None,
+    )
+    .map(drop)
+}
+
+pub(super) fn selected<T: Transport + ?Sized>(
+    transport: &T,
+    host: IpAddr,
+    coordinator: &PlayerId,
+    selection: &super::QueueSelection<'_>,
+) -> Result<(), CoreError> {
+    start(
+        transport,
+        host,
+        coordinator,
+        selection.position,
+        false,
+        Start::Play,
+        Retained::Selection(selection),
     )
     .map(drop)
 }
@@ -69,7 +94,16 @@ pub(super) fn play_in_order<T: Transport + ?Sized>(
     position: u32,
     intent: Start,
 ) -> Result<(), CoreError> {
-    start(transport, host, coordinator, position, true, intent, None).map(drop)
+    start(
+        transport,
+        host,
+        coordinator,
+        position,
+        true,
+        intent,
+        Retained::None,
+    )
+    .map(drop)
 }
 
 /// Select a queue slot while stopped. Retain the pre-load revision so a
@@ -91,7 +125,7 @@ pub(super) fn load<T: Transport + ?Sized>(
         position,
         in_order,
         Start::Load,
-        None,
+        Retained::None,
     )?;
     let loaded = (|| -> Result<bool, ProtoError> {
         Ok(confirmed(
@@ -112,6 +146,65 @@ pub(super) fn load<T: Transport + ?Sized>(
             "the requested queue slot was not confirmed loaded without playback",
         )),
         Err(error) => Err(after_selection(error)),
+    }
+}
+
+impl super::QueueSelection<'_> {
+    fn snapshot(&self) -> Result<BrowseSnapshot, CoreError> {
+        if self.position == 0
+            || self.position > self.page.total_matches
+            || self.page.number_returned != 1
+            || self.page.objects.len() != 1
+        {
+            return Err(ProtoError::Malformed("invalid retained queue selection".into()).into());
+        }
+        Ok(BrowseSnapshot {
+            objects: self.page.objects.clone(),
+            update_id: self.page.update_id,
+        })
+    }
+
+    fn confirm<T: Transport + ?Sized>(
+        &self,
+        transport: &T,
+        host: IpAddr,
+        coordinator: &PlayerId,
+        stage: Stage,
+    ) -> Result<(), CoreError> {
+        let live = super::SourceDestination::read(transport, host, coordinator)?;
+        if !self.destination.same_group(&live) {
+            return Err(CoreError::TargetChanged(
+                "the selected queue's group, endpoint or boot changed".into(),
+            ));
+        }
+        // An explicit selection may begin on radio or an idle source. Once
+        // selected, the queue may acquire its own renderer metadata, but its
+        // original audience and boot must still match.
+        let source_matches = if stage == Stage::Source {
+            *self.destination == live
+        } else {
+            live.is_queue(coordinator)
+        };
+        if !source_matches {
+            return Err(CoreError::TargetChanged(
+                "the source changed while the queue selection was prepared".into(),
+            ));
+        }
+        if *self.page
+            != browse(
+                transport,
+                host,
+                QUEUE,
+                BrowseFlag::DirectChildren,
+                self.position - 1,
+                1,
+            )?
+        {
+            return Err(CoreError::QueueChanged(
+                "the selected queue occurrence or revision changed before playback".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -229,7 +322,7 @@ pub(super) fn reviewed<T: Transport + ?Sized>(
         skip.target,
         true,
         intent,
-        Some(skip),
+        Retained::Skip(skip),
     )
     .map(drop)
 }
@@ -241,7 +334,7 @@ fn start<T: Transport + ?Sized>(
     position: u32,
     in_order: bool,
     intent: Start,
-    skip: Option<&super::QueueSkip<'_>>,
+    retained: Retained<'_>,
 ) -> Result<BrowseSnapshot, CoreError> {
     if position == 0 {
         return Err(ProtoError::Malformed("queue positions start at one".into()).into());
@@ -249,7 +342,14 @@ fn start<T: Transport + ?Sized>(
     super::require_coordinator(transport, host, coordinator)?;
     // Retain the selected occurrence before changing the source. A later
     // read must not silently adopt a replacement queue at the same position.
-    let before = browse_range_snapshot(transport, host, QUEUE, position - 1, 1)?;
+    let before = match retained {
+        Retained::Selection(selection) => selection.snapshot()?,
+        _ => browse_range_snapshot(transport, host, QUEUE, position - 1, 1)?,
+    };
+    let skip = match retained {
+        Retained::Skip(skip) => Some(skip),
+        _ => None,
+    };
     let [item] = before.objects.as_slice() else {
         return Err(ProtoError::Malformed("the requested queue slot is absent".into()).into());
     };
@@ -289,6 +389,17 @@ fn start<T: Transport + ?Sized>(
                 in_order,
             )?;
         }
+        if let Retained::Selection(selection) = retained {
+            selection
+                .confirm(transport, host, coordinator, stage)
+                .map_err(|error| {
+                    if stage == Stage::Source {
+                        error
+                    } else {
+                        after_selection(error)
+                    }
+                })?;
+        }
         if let Some(skip) = skip {
             skip.confirm(
                 transport,
@@ -325,6 +436,13 @@ fn start<T: Transport + ?Sized>(
             ) && confirmed(transport, host, coordinator, position, stage, &before)
                 .unwrap_or(false)
             {
+                if let Retained::Selection(selection) = retained {
+                    // A read-back after an uncertain source write observes the
+                    // selected queue, even when that write was the first stage.
+                    selection
+                        .confirm(transport, host, coordinator, Stage::Track)
+                        .map_err(after_selection)?;
+                }
                 tracing::warn!(
                     action = stage.name(),
                     cause = %error,
@@ -350,6 +468,17 @@ fn start<T: Transport + ?Sized>(
                     );
                 return Err(if stage == Stage::Source && unconfirmed_skip {
                     uncertain_skip_source(error)
+                } else if stage == Stage::Source
+                    && matches!(retained, Retained::Selection(_))
+                    && matches!(
+                        &error,
+                        ProtoError::Network { .. } | ProtoError::Malformed(_)
+                    )
+                {
+                    CoreError::Uncertain(format!(
+                        "queue source selection was not confirmed: {error}; the write may have \
+                         completed and was not repeated; read the current source and queue"
+                    ))
                 } else if stage == Stage::Source || refused_restart {
                     error.into()
                 } else {

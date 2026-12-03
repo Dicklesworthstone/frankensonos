@@ -542,6 +542,27 @@ pub fn play_queue_from<T: Transport + ?Sized>(
     queue_start::play(t, addr(households, coordinator)?, coordinator, position)
 }
 
+/// Play an existing queue occurrence admitted against a retained group and
+/// queue page. Preparation must not replace that evidence with a newer queue
+/// at the same position. Recheck it before every dependent playback write.
+pub fn play_queue_selection<T: Transport + ?Sized>(
+    t: &T,
+    households: &[HouseholdState],
+    coordinator: &PlayerId,
+    selection: QueueSelection<'_>,
+) -> Result<(), CoreError> {
+    queue_start::selected(t, addr(households, coordinator)?, coordinator, &selection)
+}
+
+/// An existing queue occurrence and the group/source it was selected for.
+pub struct QueueSelection<'a> {
+    pub destination: &'a SourceDestination,
+    /// Exactly one entry, including its original revision and total queue size.
+    pub page: &'a fsonos_proto::content::BrowsePage,
+    /// The selected entry's queue position, starting at one.
+    pub position: u32,
+}
+
 /// Start the queue in insertion order, with shuffle and repeat disabled.
 /// Select the queue before setting its mode: some players reject SetPlayMode
 /// while a stream or another source is active. A failed mode change prevents

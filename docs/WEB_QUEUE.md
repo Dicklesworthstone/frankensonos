@@ -31,6 +31,15 @@ both its exact renderer URI and the opaque revision returned with that page to
 quiet hours and its playback undo behavior. A changed selection is refused,
 not silently redirected to a different track at the same position.
 
+The controller keeps that exact entry, queue revision and size, and original
+group through its staged start. It checks them before selecting the source,
+seeking and playing, including after volume preparation or a sleep-fade wait.
+A room joining the group cannot become a newly accepted audience halfway
+through the command. If the proof changes after source selection, the command
+reports an uncertain partial result and stops the remaining writes; read the
+current playback before choosing another action. Existing shuffle and repeat
+settings are preserved.
+
 An accepted queue selection cancels an older sleep fade or announcement
 continuation, so the older operation cannot pause or resume over the track you
 just chose. If an older pause is already in progress, playback waits for it and

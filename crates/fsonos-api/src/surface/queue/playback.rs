@@ -167,6 +167,12 @@ impl Surface {
             (Vec::new(), Vec::new())
         };
         let result = (|| {
+            // Retain the current source and group across caps, sleep waits and
+            // core's staged start. The original topology check below prevents
+            // this read from admitting a new, uncapped audience.
+            let destination =
+                control::SourceDestination::read(&*self.transport, host, &coordinator)
+                    .map_err(CoreError::from)?;
             // Invalid or stale selections must not change even the volumes.
             if read()? != selected {
                 return Err(changed_during(req));
@@ -192,7 +198,20 @@ impl Surface {
                     return Err(changed_during(req));
                 }
             }
-            control::play_queue_from(&*self.transport, &households, &coordinator, req.position)?;
+            control::play_queue_selection(
+                &*self.transport,
+                &households,
+                &coordinator,
+                control::QueueSelection {
+                    destination: &destination,
+                    page: &selected,
+                    position: req.position,
+                },
+            )
+            .map_err(|error| match error {
+                CoreError::QueueChanged(_) => changed_during(req),
+                error => Failure::from(error),
+            })?;
             Ok(OutcomeDto {
                 batch: None,
                 done: format!(
