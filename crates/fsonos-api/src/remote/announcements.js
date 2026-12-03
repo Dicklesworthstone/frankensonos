@@ -3,6 +3,7 @@
 
 const AnnouncementRemote = (() => {
   const routes = { announceAudio: ['POST', '/announce'], announcementStart: ['POST', '/announcements'],
+    announcementResolve: ['GET', '/rooms/resolve'],
     announcementJobs: ['GET', '/announcements'], announcementJob: ['GET', '/announcements/{id}'],
     announcementCancel: ['POST', '/announcements/{id}/cancel'],
     announcementAbandon: ['POST', '/announcements/{id}/abandon'] };
@@ -108,6 +109,53 @@ const AnnouncementRemote = (() => {
       }
     }
     return rooms;
+  }
+
+  // Reuse the command resolver's complete room/group identity validation.
+  // Display names alone cannot detect two physical rooms exchanging names.
+  function roomWithAudience(room, value) {
+    const R = typeof RoomSetsRemote !== 'undefined' ? RoomSetsRemote : require('./room-sets.js');
+    const view = R.resolutionOf(value, room.target);
+    if (typeof value.revision !== 'string' || !/^[a-f0-9]{64}$/.test(value.revision)) {
+      throw new Error('This daemon cannot bind announcements to reviewed physical rooms. Update the daemon and read rooms again.');
+    }
+    if (view.matched !== 'room' || view.rooms.length !== 1 || view.groups.length !== 1
+        || view.rooms[0].room !== room.name || view.rooms[0].household !== room.household
+        || view.groups[0].shape !== room.signature) {
+      throw new Error('A selected room or its group changed. Refresh rooms and review again; no announcement was sent.');
+    }
+    return Object.freeze({ ...room, revision: value.revision, identity: view.signature,
+      player: view.rooms[0].player, groupIdentity: JSON.stringify(view.groups[0]) });
+  }
+
+  // Resolver reads use the daemon's live model, with at most four HTTP reads
+  // in flight. A retired panel cannot continue a large household's read queue.
+  async function readAudiences(rooms, resolve, valid = () => {}) {
+    const result = new Array(rooms.length); let next = 0, failure = null;
+    await Promise.all(Array.from({ length: Math.min(4, rooms.length) }, async () => {
+      try {
+        while (!failure && next < rooms.length) {
+          valid(); const index = next++, room = rooms[index];
+          const value = await resolve(room.target); valid();
+          result[index] = roomWithAudience(room, value);
+        }
+      } catch (error) { failure ||= error; }
+    }));
+    if (failure) throw failure;
+    const groups = new Map(), players = new Set();
+    for (const room of result) {
+      const player = JSON.stringify([room.household, room.player]);
+      if (players.has(player) || (groups.has(room.signature) && groups.get(room.signature) !== room.groupIdentity)) {
+        throw new Error('The physical room identities changed while reading them. Refresh rooms and review again.');
+      }
+      players.add(player); groups.set(room.signature, room.groupIdentity);
+    }
+    return Object.freeze(result);
+  }
+
+  function sameAudience(before, after) {
+    return before.target === after.target && before.signature === after.signature
+      && before.revision === after.revision && before.identity === after.identity;
   }
 
   function reportOf(value) {
@@ -411,7 +459,11 @@ const AnnouncementRemote = (() => {
     const rooms = state.rooms.filter((r) => state.selected.has(r.target));
     if (!rooms.length || rooms.length !== state.selected.size) throw new Error('Select at least one room explicitly.');
     if (!/^[0-9]{1,3}$/.test(state.volume) || Number(state.volume) > 100) throw new Error('Choose a whole-number volume from 0 to 100.');
-    const body = { rooms: Object.freeze(rooms.map((r) => r.target)), volume: Number(state.volume) };
+    if (rooms.some(room => !/^[a-f0-9]{64}$/.test(room.revision || '') || !room.identity)) {
+      throw new Error('Read the physical room identities before reviewing an announcement.');
+    }
+    const body = { rooms: Object.freeze(rooms.map((r) => r.target)), volume: Number(state.volume),
+      expected_revisions: Object.freeze(Object.fromEntries(rooms.map(room => [room.target, room.revision]))) };
     if (new TextEncoder().encode(JSON.stringify(body)).length > 15 * 1024) throw new Error('The selected room names exceed the request budget. Select fewer rooms.');
     let label;
     if (state.source === 'speech') {
@@ -502,8 +554,11 @@ const AnnouncementRemote = (() => {
       state.message = '';
       publish();
       try {
-        const rooms = roomsOf(await call('zones'));
-        if (!current(version)) return false;
+        const valid = () => { if (!current(version)) throw new Error('The room read is no longer current.'); };
+        const available = roomsOf(await call('zones')); valid();
+        const rooms = await readAudiences(available,
+          target => call('announcementResolve', { query: { target } }), valid);
+        valid();
         state.rooms = rooms;
         state.selected = new Set([...state.selected].filter((target) => rooms.some((r) => r.target === target)));
         state.needsRefresh = false;
@@ -573,6 +628,15 @@ const AnnouncementRemote = (() => {
         if (!current(version) || pending !== state.pending) return false;
         if (pending.rooms.some((previous) => !rooms.some((r) => r.target === previous.target && r.signature === previous.signature))) {
           throw new Error('A selected room or its group changed. Refresh rooms and review again; no announcement was sent.');
+        }
+        const valid = () => {
+          if (!current(version) || pending !== state.pending) throw new Error('The announcement review is no longer current.');
+        };
+        const currentRooms = await readAudiences(pending.rooms,
+          target => call('announcementResolve', { query: { target } }), valid);
+        valid();
+        if (pending.rooms.some((previous, index) => !sameAudience(previous, currentRooms[index]))) {
+          throw new Error('The selected physical rooms changed. Refresh rooms and review again; no announcement was sent.');
         }
         state.pending = null;
         state.wav = null;
@@ -743,7 +807,8 @@ const AnnouncementRemote = (() => {
     return { node, dispose() { document.removeEventListener('visibilitychange', visibility); control.dispose(); } };
   }
 
-  return { routes, model, panel, proposal, roomsOf, reportOf, jobOf, jobsOf, admittedJob, jobFinished, jobModel, jobPanel,
+  return { routes, model, panel, proposal, roomsOf, readAudiences, roomWithAudience, sameAudience,
+    reportOf, jobOf, jobsOf, admittedJob, jobFinished, jobModel, jobPanel,
     chimes, wavInfo, wavBase64, readLocalFile, MAX_WAV_BYTES };
 })();
 

@@ -5,6 +5,7 @@ use fastmcp::{CompleteResult, FinalCallToolResult};
 use fsonos_api::surface::announce::{
     AbandonAnnouncementRecoveryRequest, AnnounceDto, AnnounceRequest, AnnouncementJobDto,
 };
+use std::collections::BTreeMap;
 
 use super::{Backend, from_daemon, respond, with_backend_off_thread};
 
@@ -132,8 +133,9 @@ impl Backend {
 }
 
 #[tool(
-    description = "Requires the daemon's media listener (fsonos serve). Give exactly one of `text` (local offline speech backend, at most 1000 characters; optional `voice`), `chime` (bell, beep, rise), or `wav_base64` (16-bit PCM WAV bytes as standard padded base64, at most 16 MiB decoded and five minutes; never a file path). Play it in `rooms` (names, aliases or 'all'; every room when omitted), then restore grouping, source, position, volumes and mute. `volume` 0-100, default 35, capped per room by the house policy. Waits through playback and restoration. Incomplete delivery or restoration returns isError=true while preserving every household's outcome, error and not_restored receipt. Inspect those receipts and current room state before another action; never automatically replay an incomplete or uncertain announcement. Not undoable through action history."
+    description = "Requires the daemon's media listener (fsonos serve). Give exactly one of `text` (local offline speech backend, at most 1000 characters; optional `voice`), `chime` (bell, beep, rise), or `wav_base64` (16-bit PCM WAV bytes as standard padded base64, at most 16 MiB decoded and five minutes; never a file path). Play it in `rooms` (names, aliases or 'all'; every room when omitted), then restore grouping, source, position, volumes and mute. To retain a reviewed physical audience, pass expected_revisions as an object mapping every explicit rooms target to its unchanged resolve_rooms revision. It requires complete coverage; changed recipients or affected groups refuse before admission. Never drop or silently refresh a reviewed revision. `volume` 0-100, default 35, capped per room by the house policy. Waits through playback and restoration. Incomplete delivery or restoration returns isError=true while preserving every household's outcome, error and not_restored receipt. Inspect those receipts and current room state before another action; never automatically replay an incomplete or uncertain announcement. Not undoable through action history."
 )]
+#[allow(clippy::too_many_arguments)] // explicit source alternatives and audience review fields
 async fn announce(
     ctx: &McpContext,
     text: Option<String>,
@@ -142,6 +144,7 @@ async fn announce(
     voice: Option<String>,
     rooms: Option<Vec<String>>,
     volume: Option<u32>,
+    expected_revisions: Option<BTreeMap<String, String>>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
     let req = AnnounceRequest {
         text,
@@ -150,13 +153,15 @@ async fn announce(
         voice,
         rooms: rooms.unwrap_or_default(),
         volume: volume.map(i64::from),
+        expected_revisions,
     };
     with_backend_off_thread(ctx, move |b| b.announce(&req)).await
 }
 
 #[tool(
-    description = "Start an announcement in the daemon without holding this call through playback. Give the same one source and room/volume fields as announce. Returns a job id immediately after bounded admission; accepted does not mean heard or restored. Inspect get_announcement or list_announcements, and use cancel_announcement to cancel queued or active delivery. Existing per-client/global limits and quiet-hour caps apply. Never repeat an uncertain start: inspect the job list first. Queued jobs without a playback checkpoint are process-local. Checkpointed playback retains durable recovery and terminal receipts across daemon restart under bounded retention; restart never repeats delivery. After a lost reply or restart, inspect retained jobs before starting another clip."
+    description = "Start an announcement in the daemon without holding this call through playback. Give the same one source and room/volume fields as announce. Optional expected_revisions maps every explicit rooms target to its unchanged resolve_rooms revision, binding admission to the reviewed physical recipients and affected groups; never drop or silently refresh a reviewed revision. Returns a job id immediately after bounded admission; accepted does not mean heard or restored. Inspect get_announcement or list_announcements, and use cancel_announcement to cancel queued or active delivery. Existing per-client/global limits and quiet-hour caps apply. Never repeat an uncertain start: inspect the job list first. Queued jobs without a playback checkpoint are process-local. Checkpointed playback retains durable recovery and terminal receipts across daemon restart under bounded retention; restart never repeats delivery. After a lost reply or restart, inspect retained jobs before starting another clip."
 )]
+#[allow(clippy::too_many_arguments)] // explicit source alternatives and audience review fields
 async fn announce_start(
     ctx: &McpContext,
     text: Option<String>,
@@ -165,6 +170,7 @@ async fn announce_start(
     voice: Option<String>,
     rooms: Option<Vec<String>>,
     volume: Option<u32>,
+    expected_revisions: Option<BTreeMap<String, String>>,
 ) -> McpResult<CompleteResult<FinalCallToolResult>> {
     let req = AnnounceRequest {
         text,
@@ -173,6 +179,7 @@ async fn announce_start(
         voice,
         rooms: rooms.unwrap_or_default(),
         volume: volume.map(i64::from),
+        expected_revisions,
     };
     with_backend_off_thread(ctx, move |backend| backend.announce_start(&req)).await
 }

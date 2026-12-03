@@ -64,6 +64,23 @@ Exactly one of `text`, `chime`, or `wav_base64` is required. `voice` is optional
 for speech. The daemon validates the request and reserves capacity before
 returning an admitted job; audio generation and playback continue afterwards.
 
+Both announcement endpoints and MCP tools accept optional `expected_revisions`.
+Resolve each explicit `rooms` target with `GET /rooms/resolve?target=...` or
+`resolve_rooms`, review its physical recipients and affected groups, and retain
+the returned revision under that exact target in the map. Every explicit target
+needs one proof; empty, incomplete or additional entries are refused. The daemon
+compares the whole map against the same inventory and aliases used for admission,
+before synthesizing audio or publishing a job. A room-name swap, redirected alias,
+changed physical player or affected group therefore cannot redirect a reviewed
+announcement. Never silently replace or omit a stale proof to retry the request.
+
+The phone remote, dashboard and native Apple review flow obtain these proofs,
+recheck them on confirmation, and send the original map for speech, chimes and
+WAV uploads. Existing callers may omit the map, including CLI commands and their
+default-all-room behavior. After admission, the job retains its exact physical
+players while waiting, and later room renames do not retarget playback or erase
+its restoration receipt.
+
 | Action | HTTP | MCP tool in the full profile |
 | --- | --- | --- |
 | Start and return a job | `POST /announcements` | `announce_start` |

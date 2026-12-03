@@ -24,7 +24,7 @@ use fsonos_core::rooms::{ControlTarget, ResolveContext, resolve_targets};
 use fsonos_core::{HouseholdState, Room};
 use fsonos_types::{HouseholdId, PlayerId};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,6 +36,7 @@ use crate::plan::Rooms;
 
 mod jobs;
 pub use jobs::{AnnouncementJobDto, AnnouncementJobPhase, AnnouncementProgressDto};
+mod audience;
 mod recovery;
 pub use recovery::{
     AbandonAnnouncementRecoveryRequest, AnnouncementContext, AnnouncementJournal,
@@ -264,6 +265,11 @@ pub struct AnnounceRequest {
     /// Rooms, aliases, or `all`; every room when omitted.
     #[serde(default)]
     pub rooms: Vec<String>,
+    /// Optional reviewed audience: one `/rooms/resolve` revision for each
+    /// explicit `rooms` target. Missing, additional or stale proofs refuse
+    /// admission before speech generation or a job is published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revisions: Option<BTreeMap<String, String>>,
     /// The level to announce at, 0 to 100 (35 when omitted). The house
     /// policy caps it per room.
     #[serde(default)]
@@ -515,6 +521,7 @@ impl Surface {
             );
             return Err(denied);
         }
+        req.validate_audience()?;
         let source = req.source()?;
         match &source {
             ClipSource::Tts { text, voice } => {
@@ -544,6 +551,8 @@ impl Surface {
         let households = self.households()?;
         let aliases = self.aliases();
         let rooms = room_view(&households, aliases.as_ref(), client);
+        req.confirm_audience(&rooms)
+            .map_err(|failure| self.explain(failure))?;
         let selected = match audience {
             Some(audience) => audience.current(&households)?,
             None => targets(&rooms, &req.rooms).map_err(|f| self.explain(f))?,

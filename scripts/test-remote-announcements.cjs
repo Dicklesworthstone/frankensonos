@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const Remote = require('../crates/fsonos-api/src/remote/announcements.js');
+const Audience = require('./announcement-audience-fixture.cjs');
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const groups = () => [
   { household: 'S1', coordinator_room: 'Room', members: ['Room', 'Side'] },
@@ -17,11 +18,13 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function fixture({ answer = good(), read = groups, completed, readFile } = {}) {
+function fixture({ answer = good(), read = groups, resolve, completed, readFile } = {}) {
   const calls = [];
+  let current = groups();
   const c = Remote.model({ completed, readFile, call: async (route, args) => {
     calls.push([route, args]);
-    if (route === 'zones') return typeof read === 'function' ? read() : read;
+    if (route === 'zones') { current = await (typeof read === 'function' ? read() : read); return current; }
+    if (route === 'announcementResolve') return resolve ? resolve(args.query.target) : Audience.resolution(current, args.query.target);
     if (answer instanceof Error) throw answer;
     return answer;
   } });
@@ -42,7 +45,7 @@ test('initialization is lazy and no omitted-room broadcast can be submitted', as
   await c.refresh(); c.field('words', 'Hello');
   assert.equal(c.review(), false);
   assert.match(c.state.message, /Select at least one/);
-  assert.deepEqual(calls.map(([route]) => route), ['zones']);
+  assert.deepEqual(calls.map(([route]) => route), ['zones', ...Array(3).fill('announcementResolve')]);
 });
 
 test('speech sends the exact reviewed text, voice, level and qualified rooms once', async () => {
@@ -53,10 +56,11 @@ test('speech sends the exact reviewed text, voice, level and qualified rooms onc
   const review = c.state.pending;
   assert.equal(Object.isFrozen(review.body.rooms), true);
   assert.equal(await c.confirm(review), true);
-  assert.deepEqual(calls[2], ['announceAudio', { body: {
+  assert.deepEqual(calls.at(-1), ['announceAudio', { body: {
     rooms: ['Side@S1', 'Room@S2'], volume: 0, text: 'Dinner is ready', voice: 'en',
+    expected_revisions: Audience.revisions(groups(), ['Side@S1', 'Room@S2']),
   } }]);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 8);
   assert.equal(c.state.report.clean, true);
   assert.equal(c.state.report.households[0].levels[0].volume, 20);
   assert.equal(await c.confirm(review), false);
@@ -68,7 +72,8 @@ test('each generated chime excludes stale speech and voice fields', async () => 
     const { c, calls } = fixture();
     await prepare(c); c.field('voice', 'voice'); c.field('source', 'chime'); c.field('chime', chime);
     assert.equal(c.review(), true); assert.equal(await c.confirm(), true);
-    assert.deepEqual(calls[2][1].body, { rooms: ['Room@S2'], volume: 35, chime });
+    assert.deepEqual(calls.at(-1)[1].body, { rooms: ['Room@S2'], volume: 35, chime,
+      expected_revisions: Audience.revisions(groups(), ['Room@S2']) });
   }
 });
 
@@ -87,7 +92,7 @@ test('speech length counts Unicode characters and invalid input never reaches th
   }
   c.field('words', '🎵'.repeat(1000)); assert.equal(c.review(), true);
   assert.equal(c.state.pending.body.text.length, 2000);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 4);
 });
 
 test('invalid volume, voice and chime choices never become defaults', async () => {
@@ -100,7 +105,7 @@ test('invalid volume, voice and chime choices never become defaults', async () =
       const { c, calls } = fixture(); await prepare(c);
       if (field === 'chime') c.field('source', 'chime');
       c.field(field, value); assert.equal(c.review(), false, `${field}: ${JSON.stringify(value)}`);
-      assert.equal(calls.length, 1);
+      assert.equal(calls.length, 4);
     }
   }
 });
@@ -122,7 +127,7 @@ test('edited, cancelled, refreshed and superseded reviews cannot be confirmed', 
   ]) {
     const { c, calls } = fixture(); await prepare(c); const old = c.state.pending;
     await edit(c); assert.equal(await c.confirm(old), false);
-    assert.ok(calls.every(([route]) => route === 'zones'));
+    assert.ok(calls.every(([route]) => ['zones', 'announcementResolve'].includes(route)));
   }
 });
 
@@ -132,7 +137,7 @@ test('selected group membership changes prevent dispatch after review', async ()
     : [{ ...groups()[1], members: ['Room', 'New member'] }] });
   await prepare(c); assert.equal(await c.confirm(), false);
   assert.match(c.state.message, /group changed/);
-  assert.deepEqual(calls.map(([route]) => route), ['zones', 'zones']);
+  assert.deepEqual(calls.map(([route]) => route), ['zones', ...Array(3).fill('announcementResolve'), 'zones']);
 });
 
 test('membership ordering and unrelated groups do not invalidate selected rooms', async () => {
@@ -141,7 +146,84 @@ test('membership ordering and unrelated groups do not invalidate selected rooms'
     : [groups()[1], { ...groups()[0], members: ['Side', 'Room'] },
       { household: 'S2', coordinator_room: 'Elsewhere', members: ['Elsewhere'] }] });
   await prepare(c, 'Side@S1'); assert.equal(await c.confirm(), true);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 7);
+});
+
+test('unchanged room labels cannot conceal different physical speakers at confirmation', async () => {
+  for (const hidden of ['player', 'bonded-or-address']) {
+    let changed = false;
+    const { c, calls } = fixture({ resolve: target => Audience.resolution(groups(), target, {
+      players: changed && hidden === 'player' ? { 'Room@S2': 'RINCON_OTHER_PHYSICAL_ROOM' } : {},
+      revisionSalt: changed && hidden === 'bonded-or-address' ? 'changed physical group evidence' : '',
+    }) });
+    await prepare(c);
+    const reviewed = c.state.pending;
+    assert.ok(Object.isFrozen(reviewed.body.expected_revisions));
+    changed = true;
+    assert.equal(await c.confirm(reviewed), false);
+    assert.match(c.state.message, /physical rooms changed/);
+    assert.ok(calls.every(([route]) => ['zones', 'announcementResolve'].includes(route)));
+    assert.equal(c.state.needsRefresh, true);
+  }
+});
+
+test('missing or contradictory resolver proof cannot become an announcement review', async () => {
+  for (const change of [
+    value => { delete value.revision; },
+    value => { value.revision = 'f'.repeat(63); },
+    value => { value.rooms[0].player = 'RINCON_OTHER_PHYSICAL_ROOM'; },
+    value => { value.target = 'another target'; },
+    value => { value.matched = 'alias'; },
+  ]) {
+    const { c, calls } = fixture({ resolve: target => {
+      const value = Audience.resolution(groups(), target); change(value); return value;
+    } });
+    assert.equal(await c.refresh(), false);
+    assert.equal(c.state.needsRefresh, true);
+    assert.equal(c.review(), false);
+    assert.equal(await c.confirm(), false);
+    assert.ok(calls.every(([route]) => ['zones', 'announcementResolve'].includes(route)));
+  }
+});
+
+test('physical-room reads are bounded and a closed panel stops the remaining read queue', async () => {
+  const members = Array.from({ length: 12 }, (_, index) => `Room ${index}`);
+  const inventory = [{ household: 'S2', coordinator_room: members[0], members }];
+  const pending = [];
+  const { c, calls } = fixture({ read: inventory, resolve: target => {
+    const gate = deferred(); pending.push({ gate, target }); return gate.promise;
+  } });
+  const reading = c.refresh(); await new Promise(setImmediate);
+  assert.equal(pending.length, 4);
+  c.close();
+  for (const { gate, target } of pending) gate.resolve(Audience.resolution(inventory, target));
+  assert.equal(await reading, false);
+  assert.equal(calls.filter(([route]) => route === 'announcementResolve').length, 4);
+  assert.equal(c.state.open, false);
+  assert.equal(c.state.rooms.length, 0);
+});
+
+test('the final POST retains its reviewed proof when identity changes after the last client read', async () => {
+  let moved = false, accepted = 0;
+  const writes = [];
+  const c = Remote.model({ changed: state => { if (state.phase === 'announcing') moved = true; },
+    call: async (route, { query, body } = {}) => {
+      if (route === 'zones') return groups();
+      if (route === 'announcementResolve') return Audience.resolution(groups(), query.target);
+      writes.push(body);
+      const current = Audience.resolution(groups(), body.rooms[0], { revisionSalt: moved ? 'new audience' : '' });
+      if (body.expected_revisions[body.rooms[0]] !== current.revision) {
+        throw new Error('The reviewed physical group changed; no announcement was admitted.');
+      }
+      accepted++; return good();
+    } });
+  await prepare(c);
+  assert.equal(await c.confirm(), false);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].expected_revisions, Audience.revisions(groups(), ['Room@S2']));
+  assert.equal(accepted, 0);
+  assert.equal(await c.confirm(), false);
+  assert.equal(writes.length, 1, 'never refresh the proof and replay an announcement');
 });
 
 test('failed preflight reads preserve the hint and make no audio request', async () => {
@@ -151,7 +233,7 @@ test('failed preflight reads preserve the hint and make no audio request', async
     throw Object.assign(new Error('Unavailable'), { hint: 'Check the daemon.' });
   } });
   await prepare(c); assert.equal(await c.confirm(), false);
-  assert.match(c.state.message, /Check the daemon/); assert.equal(calls.length, 2);
+  assert.match(c.state.message, /Check the daemon/); assert.equal(calls.length, 5);
 });
 
 test('double confirmation, edits and refresh cannot overlap a pending preflight', async () => {
@@ -172,7 +254,7 @@ test('closing, disposing, and closing then reopening cancel unsent preflights', 
     if (action === 'dispose') c.dispose(); else c.close();
     if (action === 'reopen') await c.refresh();
     waiting.resolve(groups()); assert.equal(await work, false);
-    assert.equal(calls.length, 2); assert.equal(c.state.writing, false);
+    assert.equal(calls.length, 5); assert.equal(c.state.writing, false);
   }
 });
 
@@ -182,7 +264,7 @@ test('closing after dispatch never cancels, repeats or forgets its result', asyn
   await new Promise(setImmediate); assert.equal(c.state.phase, 'announcing');
   c.close(); assert.equal(c.state.writing, true); assert.equal(await c.refresh(), false);
   waiting.resolve(good()); assert.equal(await work, true); assert.equal(c.state.report.clean, true);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 7);
 });
 
 test('lost, rejected or malformed write replies require explicit refresh and are not repeated', async () => {
@@ -192,7 +274,7 @@ test('lost, rejected or malformed write replies require explicit refresh and are
   for (const answer of invalid) {
     const { c, calls } = fixture({ answer }); await prepare(c);
     assert.equal(await c.confirm(), false); assert.equal(c.review(), false); assert.equal(await c.confirm(), false);
-    assert.equal(calls.length, 3); assert.equal(c.state.report, null); assert.match(c.state.message, /not repeated/);
+    assert.equal(calls.length, 7); assert.equal(c.state.report, null); assert.match(c.state.message, /not repeated/);
   }
 });
 
@@ -226,7 +308,7 @@ test('status refresh failures cannot turn an acknowledged announcement into a re
   for (const completed of [() => { throw new Error('read failed'); }, () => Promise.reject(new Error('read failed'))]) {
     const { c, calls } = fixture({ completed }); await prepare(c);
     assert.equal(await c.confirm(), true); await new Promise(setImmediate);
-    assert.equal(calls.length, 3); assert.equal(c.state.report.clean, true);
+    assert.equal(calls.length, 7); assert.equal(c.state.report.clean, true);
   }
 });
 
@@ -235,7 +317,7 @@ test('disposed controllers reject every mutation and late completion callbacks',
   await prepare(c); const work = c.confirm(); await new Promise(setImmediate); c.dispose();
   waiting.resolve(good()); await work;
   assert.equal(completed, 0); assert.equal(await c.refresh(), false); assert.equal(c.review(), false);
-  assert.equal(c.field('words', 'Again'), false); assert.equal(c.select('Room@S2', true), false); assert.equal(calls.length, 3);
+  assert.equal(c.field('words', 'Again'), false); assert.equal(c.select('Room@S2', true), false); assert.equal(calls.length, 7);
 });
 
 test('unknown model fields and sources cannot alter a request', async () => {
@@ -268,20 +350,23 @@ test('the controller completes speech through a real loopback JSON endpoint', as
     const chunks = []; for await (const chunk of request) chunks.push(chunk);
     seen.push({ method: request.method, url: request.url, type: request.headers['content-type'], body: Buffer.concat(chunks).toString() });
     response.writeHead(200, { 'Content-Type': 'application/json' });
-    response.end(JSON.stringify(request.url === '/zones' ? groups() : good()));
+    const value = request.url === '/zones' ? groups() : request.url.startsWith('/rooms/resolve?')
+      ? Audience.resolution(groups(), new URLSearchParams(request.url.split('?')[1]).get('target')) : good();
+    response.end(JSON.stringify(value));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  const c = Remote.model({ call: async (name, { body } = {}) => {
+  const c = Remote.model({ call: async (name, { body, query } = {}) => {
     const [method, pathname] = name === 'zones' ? ['GET', '/zones'] : Remote.routes[name];
-    const response = await fetch(`http://127.0.0.1:${server.address().port}${pathname}`, {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${pathname}${query ? '?' + new URLSearchParams(query) : ''}`, {
       method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
     });
     return response.json();
   } });
   await prepare(c); assert.equal(await c.confirm(), true);
-  assert.equal(seen.length, 3); assert.equal(seen[2].url, '/announce'); assert.equal(seen[2].method, 'POST');
-  assert.deepEqual(JSON.parse(seen[2].body), { rooms: ['Room@S2'], volume: 35, text: 'Dinner is ready' });
+  assert.equal(seen.length, 7); assert.equal(seen.at(-1).url, '/announce'); assert.equal(seen.at(-1).method, 'POST');
+  assert.deepEqual(JSON.parse(seen.at(-1).body), { rooms: ['Room@S2'], volume: 35, text: 'Dinner is ready',
+    expected_revisions: Audience.revisions(groups(), ['Room@S2']) });
 });
 
 function chunk(name, data) {
@@ -370,14 +455,14 @@ test('the 16 MiB limit includes metadata and rejects a byte beyond it', () => {
 
 test('WAV choice checks bytes locally and uploads exactly once only after review', async () => {
   const { c, calls } = fixture({ readFile: memoryRead }); const bytes = wav();
-  assert.equal(await wavReady(c,bytes),true); assert.equal(calls.length,1);
+  assert.equal(await wavReady(c,bytes),true); assert.equal(calls.length,4);
   assert.equal(await c.confirm(),false); assert.equal(c.review(),true);
   assert.match(c.state.pending.label,/clip.wav/); assert.match(c.state.pending.label,/16000 Hz/);
   const pending = c.state.pending;
   assert.equal(await c.confirm(pending),true);
-  assert.deepEqual(calls[2][1].body, { rooms:['Room@S2'],volume:35,wav_base64:bytes.toString('base64') });
+  assert.deepEqual(calls.at(-1)[1].body, { rooms:['Room@S2'],volume:35,wav_base64:bytes.toString('base64'), expected_revisions: Audience.revisions(groups(), ['Room@S2']) });
   assert.equal(c.state.wav,null,'the consumed upload is released');
-  assert.equal(await c.confirm(pending),false); assert.equal(calls.length,3);
+  assert.equal(await c.confirm(pending),false); assert.equal(calls.length,7);
 });
 
 test('base64 remains byte-exact around chunk boundaries and every padding case', async () => {
@@ -395,7 +480,7 @@ test('oversized or unreadable selections clear an older clip without starting a 
   for (const candidate of [null, {size:Remote.MAX_WAV_BYTES+1},{size:0},{size:1.5}]) {
     assert.equal(await c.chooseWav(candidate),false); assert.equal(c.state.wav,null); assert.equal(c.state.pending,null);
   }
-  assert.equal(reads,1); assert.equal(calls.length,1);
+  assert.equal(reads,1); assert.equal(calls.length,4);
 });
 
 test('a renamed non-WAV, changed size or read failure never authorizes upload', async () => {
@@ -403,7 +488,7 @@ test('a renamed non-WAV, changed size or read failure never authorizes upload', 
     ()=>({promise:Promise.reject(new Error('File unavailable')),cancel(){}}),()=>{throw new Error('Read refused');}]) {
     const { c,calls }=fixture({readFile});
     assert.equal(await wavReady(c,Buffer.alloc(44)),false);
-    assert.equal(c.review(),false); assert.equal(c.state.wav,null); assert.equal(calls.length,1);
+    assert.equal(c.review(),false); assert.equal(c.state.wav,null); assert.equal(calls.length,4);
   }
 });
 
@@ -411,15 +496,15 @@ test('replacing a reviewed WAV invalidates its old confirmation and never upload
   const { c,calls }=fixture({readFile:memoryRead}); await wavReady(c); c.review(); const old=c.state.pending;
   const bytes=wav(32); await c.chooseWav(file(bytes,'<img onerror=bad>.wav')); c.review();
   assert.equal(await c.confirm(old),false); assert.equal(await c.confirm(),true);
-  assert.equal(calls[2][1].body.wav_base64,bytes.toString('base64'));
-  assert.deepEqual(Object.keys(calls[2][1].body).sort(),['rooms','volume','wav_base64']);
+  assert.equal(calls.at(-1)[1].body.wav_base64,bytes.toString('base64'));
+  assert.deepEqual(Object.keys(calls.at(-1)[1].body).sort(),['expected_revisions','rooms','volume','wav_base64']);
 });
 
 test('changing source, clearing or closing discards WAV bytes and review consent', async () => {
   for (const action of [(c)=>c.field('source','chime'),(c)=>c.clearWav(),(c)=>c.close(),(c)=>c.dispose()]) {
     const { c,calls }=fixture({readFile:memoryRead}); await wavReady(c); c.review(); const old=c.state.pending;
     action(c); assert.equal(c.state.wav,null); assert.equal(c.state.pending,null); assert.equal(await c.confirm(old),false);
-    assert.equal(calls.length,1);
+    assert.equal(calls.length,4);
   }
 });
 
@@ -442,7 +527,7 @@ test('closing or refreshing aborts pending file reads without uploading', async 
     await c.refresh(); c.select('Room@S2',true); c.field('source','wav');
     const work=c.chooseWav(file(wav())); await c[action](); assert.equal(await work,false);
     assert.equal(cancelled,1); assert.equal(c.state.fileLoading,false); assert.equal(c.state.wav,null);
-    assert.ok(calls.every(([route])=>route==='zones'));
+    assert.ok(calls.every(([route])=>['zones', 'announcementResolve'].includes(route)));
   }
 });
 
@@ -450,7 +535,7 @@ test('WAV selection and clearing cannot alter an already dispatched announcement
   const waiting=deferred(); const { c,calls }=fixture({readFile:memoryRead,answer:waiting.promise});
   await wavReady(c); c.review(); const work=c.confirm(); await new Promise(setImmediate);
   assert.equal(await c.chooseWav(file(wav(10))),false); assert.equal(c.clearWav(),false);
-  waiting.resolve(good()); assert.equal(await work,true); assert.equal(calls.length,3);
+  waiting.resolve(good()); assert.equal(await work,true); assert.equal(calls.length,7);
 });
 
 test('unsupported sample rates and compressed or float WAV files are not silently converted', () => {
@@ -466,5 +551,5 @@ test('large room selections cannot exceed the WAV envelope metadata allowance', 
   const { c,calls }=fixture({read:[{household:'S2',coordinator_room:members[0],members}],readFile:memoryRead});
   await c.refresh(); for (const r of c.state.rooms) c.select(r.target,true);
   c.field('source','wav'); await c.chooseWav(file(wav()));
-  assert.equal(c.review(),false); assert.match(c.state.message,/request budget/); assert.equal(calls.length,1);
+  assert.equal(c.review(),false); assert.match(c.state.message,/request budget/); assert.equal(calls.length,101);
 });

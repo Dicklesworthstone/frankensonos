@@ -5,6 +5,7 @@ const http = require('node:http');
 const A = require('../crates/fsonos-api/src/remote/announcements.js');
 const D = require('../crates/fsonos-api/src/remote/dashboard-announcements.js');
 const C = require('../crates/fsonos-api/src/remote/dashboard-core.js');
+const Audience = require('./announcement-audience-fixture.cjs');
 const ID = '0123456789abcdef0123456789abcdef', OTHER = 'fedcba9876543210fedcba9876543210';
 const copy = value => structuredClone(value);
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
@@ -222,6 +223,7 @@ async function phoneFixture(answer = job()) {
   const tracked = fixture({ jobs: [] }), calls = [];
   const c = A.model({ jobs: tracked.c, call: async (name, args) => {
     calls.push([name, args]); if (name === 'zones') return groups();
+    if (name === 'announcementResolve') return Audience.resolution(groups(), args.query.target);
     if (answer instanceof Error) throw answer; return copy(answer);
   } });
   await c.refresh(); c.select('Main@S2', true); c.field('words', 'Dinner'); c.review();
@@ -231,7 +233,8 @@ async function phoneFixture(answer = job()) {
 test('phone creation admits once and releases the form while the job remains active', async () => {
   const f = await phoneFixture(), reviewed = f.c.state.pending;
   assert.equal(await f.c.confirm(reviewed), true);
-  assert.deepEqual(f.calls.filter(([name]) => name === 'announcementStart'), [['announcementStart', { body: { text: 'Dinner', rooms: ['Main@S2'], volume: 35 } }]]);
+  assert.deepEqual(f.calls.filter(([name]) => name === 'announcementStart'), [['announcementStart', { body: { text: 'Dinner', rooms: ['Main@S2'], volume: 35,
+    expected_revisions: Audience.revisions(groups(), ['Main@S2']) } }]]);
   assert.equal(f.c.state.writing, false); assert.equal(f.c.state.report, null); assert.equal(f.tracked.c.state.jobs[0].phase, 'queued');
   assert.match(f.c.state.message, /admitted/); assert.equal(await f.c.confirm(reviewed), false); f.c.dispose();
 });
@@ -267,6 +270,7 @@ async function dashboardFixture({ panel = false, response = job(), listed = [job
   const call = async (url, body) => {
     calls.push({ url, body });
     if (url === '/zones') return copy(inventory);
+    if (url.startsWith('/rooms/resolve?')) return Audience.resolution(inventory, new URLSearchParams(url.split('?')[1]).get('target'));
     if (url.startsWith('/zones/') && url.endsWith('/state')) {
       const target = decodeURIComponent(url.slice(7, -6)), zone = inventory.find(zone => `${zone.coordinator_room}@${zone.household}` === target);
       return { zone: copy(zone), transport_state: zone.transport_state, volume: 25, mute: false, track: null };
@@ -288,7 +292,8 @@ async function dashboardFixture({ panel = false, response = job(), listed = [job
 test('dashboard admits one exact reviewed job and releases its mutation lane before playback finishes', async () => {
   const f = await dashboardFixture(); f.announcer.select('Main@S2', true); f.announcer.edit('words', 'Dinner');
   const review = f.announcer.review(); assert.ok(review); assert.equal(await f.announcer.apply(review), true);
-  assert.deepEqual(f.calls.filter(call => call.body !== undefined), [{ url: '/announcements', body: { rooms: ['Main@S2'], volume: 35, text: 'Dinner' } }]);
+  assert.deepEqual(f.calls.filter(call => call.body !== undefined), [{ url: '/announcements', body: { rooms: ['Main@S2'], volume: 35, text: 'Dinner',
+    expected_revisions: Audience.revisions(groups(), ['Main@S2']) } }]);
   assert.equal(f.ctl.state.busy, false); assert.equal(f.ctl.state.uncertain, false);
   assert.equal(f.announcer.jobs.state.jobs[0].phase, 'queued'); assert.equal(f.announcer.state.report, null);
   assert.equal(await f.announcer.apply(review), false); f.announcer.dispose();
@@ -323,23 +328,25 @@ test('the real HTTP adapter sends one admission and one exact cancellation with 
     else if (request.url === `/announcements/${ID}/cancel` && request.method === 'POST') { current = job('cancelled'); value = current; }
     else if (request.url === '/announcements') value = current ? [current] : [];
     else if (request.url === '/zones') value = groups();
+    else if (request.url.startsWith('/rooms/resolve?')) value = Audience.resolution(groups(), new URLSearchParams(request.url.split('?')[1]).get('target'));
     else { response.writeHead(404); response.end('{}'); return; }
     response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`, raw = C.request({ fetcher: (url, options) => fetch(base + url, options) });
-  const call = (name, { params, body, signal } = {}) => {
+  const call = (name, { params, body, signal, query } = {}) => {
     const [method, template] = name === 'zones' ? ['GET', '/zones'] : A.routes[name];
     const path = template.replace(/\{(\w+)\}/g, (_, key) => encodeURIComponent(params[key]));
-    return raw(path, method === 'GET' ? undefined : body || {}, { signal });
+    return raw(path + (query ? '?' + new URLSearchParams(query) : ''), method === 'GET' ? undefined : body || {}, { signal });
   };
   const jobs = A.jobModel({ call }), phone = A.model({ call, jobs }); t.after(() => phone.dispose());
   await phone.refresh(); phone.select('Main@S2', true); phone.field('words', 'Dinner'); phone.review();
   assert.equal(await phone.confirm(), true); assert.equal(await jobs.cancel(jobs.state.jobs[0]), true);
   assert.equal(jobs.state.jobs[0].phase, 'cancelled'); assert.equal(jobs.state.jobs[0].result.households[0].outcome, 'cancelled');
   assert.deepEqual(received.filter(request => request.method === 'POST'), [
-    { method: 'POST', url: '/announcements', body: { rooms: ['Main@S2'], volume: 35, text: 'Dinner' } },
+    { method: 'POST', url: '/announcements', body: { rooms: ['Main@S2'], volume: 35, text: 'Dinner',
+      expected_revisions: Audience.revisions(groups(), ['Main@S2']) } },
     { method: 'POST', url: `/announcements/${ID}/cancel`, body: {} },
   ]);
 });

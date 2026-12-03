@@ -1,4 +1,4 @@
-//! Common queue and DJ handlers must yield while their daemon call is held.
+//! Common queue, DJ and announcement handlers yield while their daemon call is held.
 //! Exercise the generated handlers in both protocol eras, not just Backend.
 
 use fastmcp::{McpContext, McpError, Outcome};
@@ -11,8 +11,9 @@ use fsonos_mcp::tools::dj_prefs::{DjPrefer, DjPreferences};
 use fsonos_mcp::tools::dj_rehearse::DjRehearse;
 use fsonos_mcp::tools::dj_sync::DjSyncStatus;
 use fsonos_mcp::tools::{
-    AddToQueue, AddTracksToQueue, AddTracksToSonosPlaylist, Backend, Daemon, DjStart, DjSteer,
-    Next, Pause, Previous, Resume, SearchQueue, SearchSonosPlaylist, install,
+    AddToQueue, AddTracksToQueue, AddTracksToSonosPlaylist, Announce, AnnounceStart, Backend,
+    Daemon, DjStart, DjSteer, Next, Pause, Previous, Resume, SearchQueue, SearchSonosPlaylist,
+    install,
 };
 use fsonos_proto::{ProtoError, Transport};
 use serde_json::{Value, json};
@@ -244,8 +245,32 @@ fn transport_cases() -> impl Iterator<Item = Case> {
     })
 }
 
+fn announcement_cases() -> impl Iterator<Item = Case> {
+    let routes: [(Box<dyn ToolHandler>, &str); 4] = [
+        (Box::new(Announce), "/announce"),
+        (Box::new(AnnounceStart), "/announcements"),
+        (Box::new(Announce), "/announce"),
+        (Box::new(AnnounceStart), "/announcements"),
+    ];
+    routes
+        .into_iter()
+        .enumerate()
+        .map(|(index, (handler, path))| {
+            let mut arguments = json!({"chime": "bell", "rooms": ["Kitchen@S2"]});
+            if index < 2 {
+                arguments["expected_revisions"] = json!({"Kitchen@S2": "a".repeat(64)});
+            }
+            Case {
+                handler,
+                arguments,
+                method: "POST",
+                path,
+            }
+        })
+}
+
 #[test]
-fn queue_and_dj_handlers_yield_and_preserve_terminal_daemon_failures_in_both_eras() {
+fn handlers_yield_and_preserve_terminal_daemon_failures_in_both_eras() {
     let (send, requests) = mpsc::channel();
     let backend = Backend::new(
         Box::new(NoIo),
@@ -257,7 +282,11 @@ fn queue_and_dj_handlers_yield_and_preserve_terminal_daemon_failures_in_both_era
     .with_daemon(Arc::new(HeldDaemon(send)));
     assert!(install(backend));
     for modern in [false, true] {
-        for case in cases().into_iter().chain(transport_cases()) {
+        for case in cases()
+            .into_iter()
+            .chain(transport_cases())
+            .chain(announcement_cases())
+        {
             drop(call(&*case.handler, case.arguments.clone(), modern));
             assert!(matches!(
                 requests.try_recv(),
@@ -281,6 +310,15 @@ fn queue_and_dj_handlers_yield_and_preserve_terminal_daemon_failures_in_both_era
             assert_ne!(request.thread, std::thread::current().id());
             if matches!(case.path, "/pause" | "/resume" | "/next" | "/previous") {
                 assert_eq!(request.body.as_ref(), Some(&case.arguments));
+            }
+            if matches!(case.path, "/announce" | "/announcements") {
+                let body = request.body.as_ref().unwrap();
+                assert_eq!(body["rooms"], case.arguments["rooms"]);
+                assert_eq!(body["chime"], case.arguments["chime"]);
+                assert_eq!(
+                    body.get("expected_revisions"),
+                    case.arguments.get("expected_revisions")
+                );
             }
             if case.path == "/dj/start" {
                 assert_eq!(
@@ -361,5 +399,20 @@ fn transport_tools_accept_optional_audience_revisions() {
         assert_eq!(schema["required"], json!(["zone"]));
         let revision = &schema["properties"]["expected_revision"];
         assert!(revision.to_string().contains("string"));
+    }
+}
+
+#[test]
+fn announcement_tools_expose_optional_exact_audience_maps() {
+    for handler in [&Announce as &dyn ToolHandler, &AnnounceStart] {
+        let definition = serde_json::to_value(handler.definition()).unwrap();
+        let schema = &definition["inputSchema"];
+        let revisions = &schema["properties"]["expected_revisions"];
+        assert!(revisions.to_string().contains("object"));
+        assert!(
+            !schema["required"]
+                .as_array()
+                .is_some_and(|fields| { fields.iter().any(|field| field == "expected_revisions") })
+        );
     }
 }

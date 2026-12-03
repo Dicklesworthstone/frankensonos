@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const C = require('../crates/fsonos-api/src/remote/dashboard-core.js');
 const Announcements = require('../crates/fsonos-api/src/remote/dashboard-announcements.js');
+const Audience = require('./announcement-audience-fixture.cjs');
 const copy = value => structuredClone(value);
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const settled = async predicate => {
@@ -47,6 +48,7 @@ function fixture({ demo = false, dom = false, network, readFile } = {}) {
   let time = 1000, reader = null, writer = null, announcer;
   const calls = [], normalRead = url => {
     if (url === '/zones') return copy(zones);
+    if (url.startsWith('/rooms/resolve?')) return Audience.resolution(zones, new URLSearchParams(url.split('?')[1]).get('target'));
     if (url.startsWith('/zones/') && url.endsWith('/state')) return copy(rows.get(decodeURIComponent(url.slice(7, -6))));
     throw new Error('Unexpected fixture read: ' + url);
   };
@@ -76,7 +78,8 @@ async function review(f) {
 test('announcement inventory is lazy and requires explicit household-qualified physical rooms', async () => {
   const f = await fixture().ready(), before = f.calls.length;
   assert.equal(f.announcer.state.rooms.length, 0); assert.equal(await f.announcer.open(), true);
-  assert.deepEqual(f.calls.slice(before).map(row => row.url), ['/zones']);
+  assert.deepEqual(f.calls.slice(before).map(row => row.url), ['/zones',
+    ...['Main room@S2', 'Side room@S2', 'Main room@S1'].map(target => '/rooms/resolve?target=' + encodeURIComponent(target))]);
   assert.equal(f.announcer.state.selected.size, 0); f.announcer.edit('words', 'Hello');
   assert.equal(f.announcer.review(), null); assert.match(f.announcer.state.message, /Select at least one/);
   assert.equal(f.announcer.select('Main room', true), false); assert.equal(f.announcer.select('all', true), false);
@@ -91,6 +94,7 @@ test('speech sends immutable reviewed rooms, text, voice and volume through one 
   assert.equal(await f.announcer.apply(p), true);
   assert.deepEqual(f.writes().map(({ url, body }) => ({ url, body })), [{ url: '/announce', body: {
     rooms: ['Side room@S2', 'Main room@S1'], volume: 0, text: 'Dinner is ready', voice: 'en-US',
+    expected_revisions: Audience.revisions(f.zones, ['Side room@S2', 'Main room@S1']),
   } }]);
   assert.equal(f.announcer.state.report.clean, true); assert.equal(f.announcer.state.report.households[0].levels[0].volume, 25);
   assert.equal(f.ctl.state.uncertain, false); assert.equal(await f.announcer.apply(p), false);
@@ -103,7 +107,8 @@ test('all chimes exclude speech and voice fields', async () => {
     const f = await fixture().ready(); await review(f); f.announcer.edit('voice', 'unused');
     f.announcer.edit('source', 'chime'); f.announcer.edit('chime', chime); f.announcer.review();
     assert.equal(await f.announcer.apply(), true);
-    assert.deepEqual(f.writes()[0].body, { rooms: ['Side room@S2', 'Main room@S1'], volume: 35, chime });
+    assert.deepEqual(f.writes()[0].body, { rooms: ['Side room@S2', 'Main room@S1'], volume: 35, chime,
+      expected_revisions: Audience.revisions(f.zones, ['Side room@S2', 'Main room@S1']) });
   }
 });
 
@@ -134,6 +139,41 @@ test('changed membership, coordinator or household rejects preflight without sen
     assert.equal(await f.announcer.apply(), false); assert.equal(f.writes().length, 0);
     assert.equal(f.ctl.state.uncertain, false); assert.match(f.announcer.state.message, /grouping changed/);
   }
+});
+
+test('same displayed groups cannot substitute new physical announcement recipients', async () => {
+  for (const hidden of ['player', 'bonded-or-address']) {
+    const f = await fixture().ready(); await review(f);
+    f.read((url, options, normal) => {
+      if (!url.startsWith('/rooms/resolve?')) return normal(url);
+      const target = new URLSearchParams(url.split('?')[1]).get('target');
+      return Audience.resolution(f.zones, target, {
+        players: hidden === 'player' ? { 'Side room@S2': 'RINCON_DIFFERENT_SIDE_ROOM' } : {},
+        revisionSalt: hidden === 'bonded-or-address' ? 'new physical evidence' : '',
+      });
+    });
+    assert.equal(await f.announcer.apply(), false);
+    assert.equal(f.writes().length, 0);
+    assert.equal(f.ctl.state.uncertain, false);
+    assert.match(f.announcer.state.message, /physical rooms changed/);
+  }
+});
+
+test('closing during physical audience confirmation aborts its reads and prevents dispatch', async () => {
+  const f = await fixture().ready(); await review(f);
+  const gates = [];
+  f.read((url, options, normal) => {
+    if (!url.startsWith('/rooms/resolve?')) return normal(url);
+    const gate = deferred(); gates.push({ gate, url, signal: options.signal }); return gate.promise;
+  });
+  const work = f.announcer.apply(); await settled(() => gates.length === 2);
+  f.announcer.close();
+  for (const { gate, url, signal } of gates) {
+    assert.equal(signal.aborted, true);
+    gate.resolve(Audience.resolution(f.zones, new URLSearchParams(url.split('?')[1]).get('target')));
+  }
+  assert.equal(await work, false);
+  assert.equal(f.writes().length, 0);
 });
 
 test('ordering and playback progress are not group identity changes', async () => {
@@ -338,6 +378,7 @@ test('real request adapter sends one JSON announcement through a loopback server
   const f = await fixture({ network(fn) { raw = fn; return C.request({ fetcher: (url, options) => fetch(origin + url, options) }); } }).ready();
   await review(f); assert.equal(await f.announcer.apply(), true);
   const writes = received.filter(row => row.method !== 'GET'); assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0], { method: 'POST', url: '/announce', body: { rooms: ['Side room@S2', 'Main room@S1'], volume: 35, text: 'Dinner is ready' } });
+  assert.deepEqual(writes[0], { method: 'POST', url: '/announce', body: { rooms: ['Side room@S2', 'Main room@S1'], volume: 35, text: 'Dinner is ready',
+    expected_revisions: Audience.revisions(f.zones, ['Side room@S2', 'Main room@S1']) } });
   assert.equal(f.announcer.state.report.clean, true);
 });

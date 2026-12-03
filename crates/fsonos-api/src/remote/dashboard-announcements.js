@@ -63,12 +63,16 @@ const DashboardAnnouncements = (() => {
       const v = version, expected = state.scope, abort = new AbortController(), started = now();
       reading = abort; state.loading = true; state.message = 'Reading physical rooms and their groups…'; publish();
       try {
-        const value = await call('/zones', undefined, { signal: abort.signal });
-        if (!live() || v !== version || !matching() || !controller.selected()?.fresh || !controller.state.active
-            || controller.state.busy || !controller.state.topologyFresh || now() - started >= MAX_AGE) {
-          fail('The room observation is no longer current. Read rooms again.');
-        }
-        state.rooms = roomsOf(value, expected);
+        const valid = () => {
+          if (!live() || v !== version || !matching() || !controller.selected()?.fresh || !controller.state.active
+              || controller.state.busy || !controller.state.topologyFresh || now() - started >= MAX_AGE) {
+            fail('The room observation is no longer current. Read rooms again.');
+          }
+        };
+        const value = await call('/zones', undefined, { signal: abort.signal }); valid();
+        state.rooms = await A.readAudiences(roomsOf(value, expected),
+          target => call('/rooms/resolve?target=' + encodeURIComponent(target), undefined, { signal: abort.signal }), valid);
+        valid();
         state.selected = new Set([...state.selected].filter(target => state.rooms.some(room => room.target === target)));
         state.stale = false; readAt = started; state.message = ''; return true;
       } catch (error) {
@@ -148,6 +152,12 @@ const DashboardAnnouncements = (() => {
           const current = roomsOf(await call('/zones', undefined, { signal: abort.signal }), reviewed.scope); valid();
           if (reviewed.rooms.some(previous => !current.some(room => room.target === previous.target && room.signature === previous.signature))) {
             fail('A selected room or group changed. Read rooms and review again.');
+          }
+          const physical = await A.readAudiences(reviewed.rooms,
+            target => call('/rooms/resolve?target=' + encodeURIComponent(target), undefined, { signal: abort.signal }), valid);
+          valid();
+          if (reviewed.rooms.some((previous, index) => !A.sameAudience(previous, physical[index]))) {
+            fail('The selected physical rooms changed. Read rooms and review again.');
           }
           state.wav = null; state.report = null; state.phase = 'announcing';
           state.message = jobs ? 'Starting the announcement job. Do not send it again.'
