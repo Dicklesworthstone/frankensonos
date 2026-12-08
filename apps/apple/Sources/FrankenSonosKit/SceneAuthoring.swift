@@ -22,6 +22,7 @@ public enum SceneSourceKind: String, CaseIterable, Hashable, Sendable {
     case keep, favorite, uri, dj
     case nativeTracks = "sonos_playlist_tracks"
     case lineIn = "line_in"
+    case tvInput = "tv_input"
 }
 public enum ScenePlayback: String, CaseIterable, Sendable { case unchanged, playing, paused }
 
@@ -54,7 +55,7 @@ public struct SceneDraft: Equatable, Sendable {
             guard let coordinator = group.coordinator else {
                 throw ContractError.invalid("Choose the room that leads each scene group.")
             }
-            guard group.source == .keep || group.playback != .unchanged else {
+            guard group.source == .keep || group.source == .tvInput || group.playback != .unchanged else {
                 throw ContractError.invalid("Choose Play or Pause for every new music source.")
             }
             let value = group.value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -176,6 +177,11 @@ public struct SceneDefinition: Codable, Equatable, Sendable {
                     throw ContractError.invalid("A line-in scene must retain the input’s original household. Choose an input there.")
                 }
                 source = group.source
+            case "tv_input":
+                guard group.playing != false, group.source.name == nil, group.source.uri == nil, group.source.mood == nil else {
+                    throw ContractError.invalid("A TV scene selects the leading room’s input. Playback follows the television.")
+                }
+                return .init(coordinator: group.coordinator, members: group.members, source: group.source, playing: nil)
             case "keep": source = .init(kind: "keep", name: nil, uri: nil, mood: nil)
             case "favorite":
                 let name = (group.source.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

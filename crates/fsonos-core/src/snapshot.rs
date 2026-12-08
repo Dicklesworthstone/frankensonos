@@ -54,6 +54,17 @@ pub enum SnapshotSource {
     },
 }
 
+impl SnapshotSource {
+    // Saved undo and announcement records already represent TV as a URI.
+    // Its position, metadata and transport state do not control a live input.
+    fn tv_input_uri(&self) -> Option<&str> {
+        match self {
+            Self::Uri { uri, .. } if crate::tv_input::is_tv_input_uri(uri) => Some(uri),
+            _ => None,
+        }
+    }
+}
+
 /// What a zone was doing at `captured_at`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ZoneSnapshot {
@@ -292,6 +303,16 @@ fn plan_group(snap: &ZoneSnapshot, household: &HouseholdState, plan: &mut Restor
 /// 2–3. The source, then the position within it. Returns whether the source
 /// can be restored.
 fn plan_source(snap: &ZoneSnapshot, queue_update_id: Option<u32>, plan: &mut RestorePlan) -> bool {
+    if let Some(uri) = snap.source.tv_input_uri() {
+        plan.op(
+            Aspect::Source,
+            RestoreOp::SetUri {
+                uri: uri.into(),
+                metadata: String::new(),
+            },
+        );
+        return true;
+    }
     match &snap.source {
         SnapshotSource::Nothing => true,
         SnapshotSource::Queue {
@@ -360,6 +381,9 @@ fn plan_levels(snap: &ZoneSnapshot, household: &HouseholdState, plan: &mut Resto
 
 /// 5. Play only if it was playing and its source came back.
 fn plan_transport(snap: &ZoneSnapshot, source_restored: bool, plan: &mut RestorePlan) {
+    if snap.source.tv_input_uri().is_some() {
+        return;
+    }
     match (snap.transport_state, source_restored) {
         (TransportState::Playing, true) => plan.op(Aspect::Transport, RestoreOp::Play),
         (TransportState::Playing, false) => plan.skip(

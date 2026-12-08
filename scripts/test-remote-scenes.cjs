@@ -61,6 +61,18 @@ function fixture(initial = [row()]) {
     set: (value) => { rows = structuredClone(value); } };
 }
 
+test('TV scenes can be reviewed and selected for routines across browser surfaces', () => {
+  const group = { coordinator: 'Den@S2', members: ['Hall@S2'], source: { kind: 'tv_input' } };
+  const scene = row({ groups: [group] });
+  assert.match(Scenes.detail(Scenes.sceneOf(scene)), /TV audio from the leading room/);
+  assert.match(DashboardSession.sceneSource(DashboardSession.scene(scene).groups[0].source), /TV audio/);
+  assert.equal(Schedules.scenesOf([scene])[0].name, scene.name);
+  for (const read of [Scenes.sceneOf, DashboardSession.scene, scene => Schedules.scenesOf([scene])]) {
+    assert.throws(() => read(row({ groups: [{ ...group, playing: false }] })));
+    assert.throws(() => read(row({ groups: [{ ...group, source: { ...group.source, uri: 'other' } }] })));
+  }
+});
+
 test('scene decoding freezes a complete definition and rejects malformed house state', () => {
   const scene = Scenes.sceneOf(row());
   assert.equal(Object.isFrozen(scene), true);

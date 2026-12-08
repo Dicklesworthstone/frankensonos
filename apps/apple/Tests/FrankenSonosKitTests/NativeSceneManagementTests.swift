@@ -295,6 +295,37 @@ private func sceneManagementUncertain(_ session: CommandReviewSession, _ review:
     #expect(await transport.writes().count == 1)
 }
 
+@Test func nativeTVSceneSavesGroupAndVolumeWithoutTransportCommand() async throws {
+    var draft = SceneDraft()
+    draft.name = "Movie night"
+    let hall = RoomID(household: "TEST-A", room: "Hall")
+    var group = SceneGroupDraft()
+    group.coordinator = sceneManagementRoom
+    group.members = [hall]
+    group.source = .tvInput
+    draft.groups = [group]
+    draft.volumes[hall] = 18
+    draft.mutes[sceneManagementRoom] = false
+    let definition = try draft.definition(zones: [sceneManagementZone()])
+    let transport = SceneManagementTransport()
+    let session = try CommandReviewSession(client: sceneManagementClient(transport))
+    let review = try await session.prepare(SceneMutation.save(name: draft.name, definition: definition, replacing: nil))
+    #expect(await transport.writes().isEmpty)
+    let receipt = try await session.execute(review)
+    #expect(receipt.saved?.groups == definition.groups)
+    let writes = await transport.writes()
+    #expect(writes.count == 1)
+    let request = try #require(writes.first)
+    #expect(try sceneManagementBody(request) == [
+        "expected_revision": .string("absent"),
+        "groups": .array([.object(["coordinator": .string(sceneManagementRoom.address),
+            "members": .array([.string(hall.address)]), "source": .object(["kind": .string("tv_input")])])]),
+        "volumes": .object([hall.address: .integer(18)]), "mutes": .object([sceneManagementRoom.address: .bool(false)])
+    ])
+    draft.groups[0].playback = .paused
+    #expect(throws: ContractError.self) { try draft.definition(zones: [sceneManagementZone()]) }
+}
+
 @Test func nativeSceneManagementKeepSourceRetainsUnchangedPlaybackAndExplicitSoloMembership() async throws {
     var draft = SceneDraft(); draft.name = "Solo"
     var group = SceneGroupDraft(); group.coordinator = sceneManagementRoom

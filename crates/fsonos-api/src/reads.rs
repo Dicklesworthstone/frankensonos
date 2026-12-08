@@ -104,7 +104,7 @@ impl TrackDto {
     /// TV can stay selected without a signal. Its renderer has no music queue
     /// position or seekable clock, even if GetPositionInfo returns counters.
     pub(crate) fn from_tv_input(uri: &str, title: Option<&str>) -> Option<Self> {
-        uri.starts_with("x-sonos-htastream:").then(|| Self {
+        fsonos_core::tv_input::is_tv_input_uri(uri).then(|| Self {
             title: Some(
                 title
                     .filter(|s| !s.is_empty())

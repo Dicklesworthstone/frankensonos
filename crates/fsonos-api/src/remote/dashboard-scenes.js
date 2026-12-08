@@ -330,7 +330,7 @@ const DashboardScenes = (() => {
     function detail(scene) {
       const fragment = element('div');
       for (const group of scene.groups) {
-        fragment.append(element('p', `${[group.coordinator, ...group.members].join(' + ')} · ${S.sceneSource(group.source)} · ${group.playing == null ? 'playback unchanged on recall' : group.playing ? 'playing' : 'paused or stopped'}`));
+        fragment.append(element('p', `${[group.coordinator, ...group.members].join(' + ')} · ${S.sceneSource(group.source)} · ${group.source.kind === 'tv_input' ? 'playback follows the television' : group.playing == null ? 'playback unchanged on recall' : group.playing ? 'playing' : 'paused or stopped'}`));
       }
       const levels = Object.entries(scene.volumes).map(([room, value]) => `${room}: ${value}`).join(' · ');
       const mutes = Object.entries(scene.mutes).map(([room, value]) => `${room}: ${value ? 'muted' : 'unmuted'}`).join(' · ');

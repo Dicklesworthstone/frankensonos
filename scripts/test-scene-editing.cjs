@@ -95,6 +95,16 @@ test('editing a saved DJ scene changes a room level and preserves every other au
   assert.equal(f.writes().length, 1);
 });
 
+test('editing a movie scene retains the pinned TV input when changing the room volume', async () => {
+  const original = scene({ groups: [{ coordinator: 'Den', members: ['Hall@HH_S1'], source: { kind: 'tv_input' } }] });
+  const f = fixture(original); await f.open();
+  assert.equal(f.control.editRoom('Den@HH_S1', 'volumes', '22'), true);
+  const sent = await f.save();
+  assert.deepEqual(sent.body.groups[0], { coordinator: 'Den', members: ['Hall@HH_S1'], source: { kind: 'saved', name: 'Den' } });
+  assert.equal(sent.body.volumes.Den, 22);
+  assert.deepEqual(f.rows[0].groups[0].source, original.groups[0].source);
+});
+
 test('both households retain DJ direction, ordered duplicate tracks, keep playback and native playlist identity', async () => {
   const original = scene({ groups: [scene().groups[0],
     { coordinator: 'Office@HH_S2', members: [], source: { kind: 'tracks', tracks: [track('A', 'I. First\nmovement'), track('B'), track('A', 'Encore | ending')] }, playing: true },

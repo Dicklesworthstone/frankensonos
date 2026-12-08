@@ -43,6 +43,9 @@ pub fn check_sources<T: Transport + ?Sized>(
     let mut catalogs = HashMap::new();
     for op in &plan.ops {
         match op {
+            SceneOp::TvInput { coordinator, input } => {
+                input.preflight(t, households, coordinator)?
+            }
             SceneOp::LineIn {
                 coordinator, input, ..
             } => {
@@ -145,14 +148,24 @@ pub(super) fn favorite<'a>(
     name: &str,
 ) -> Result<&'a Favorite, FavoriteError> {
     let exact: Vec<_> = catalog.iter().filter(|item| item.title == name).collect();
-    match exact.as_slice() {
+    let selected = match exact.as_slice() {
         [] => favorites::find(catalog, name),
         [found] => Ok(found),
         _ => Err(FavoriteError::Ambiguous {
             query: name.into(),
             candidates: exact.iter().map(|item| item.title.clone()).collect(),
         }),
+    }?;
+    if selected
+        .uri
+        .as_deref()
+        .is_some_and(crate::tv_input::is_tv_input_uri)
+    {
+        return Err(FavoriteError::Unplayable {
+            title: selected.title.clone(),
+        });
     }
+    Ok(selected)
 }
 
 #[cfg(test)]

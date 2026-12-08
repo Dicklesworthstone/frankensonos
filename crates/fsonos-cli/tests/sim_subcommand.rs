@@ -206,3 +206,43 @@ fn default_files_are_removed_on_ctrl_c() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_home_theater_scenario_can_select_and_schedule_tv() {
+    let dir = scratch("sim-tv");
+    let sim = Sim::start(&dir, &["--scenario", "home-theater"]);
+    let seeds = sim.path("seeds:  ");
+    let routes = sim.path("routes: ");
+    let cli = |args: &[&str]| {
+        let flags = [
+            "--seeds",
+            seeds.to_str().unwrap(),
+            "--routes",
+            routes.to_str().unwrap(),
+            "--direct",
+            "--json",
+        ];
+        run(&dir, &[&flags[..], args].concat(), Duration::from_secs(60))
+    };
+    json(&cli(&["play", "Living Room", "--tv"]));
+    let report = json(&cli(&["now-playing"]));
+    let theater = report["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["zone"]["coordinator_room"] == "Living Room")
+        .unwrap();
+    assert_eq!(theater["track"]["title"], "TV audio");
+    assert!(theater["track"]["queue_position"].is_null());
+    let saved = json(&cli(&[
+        "schedule",
+        "add",
+        "daily 19:00",
+        "tv-input",
+        "Living Room",
+    ]));
+    assert_eq!(saved["action"], "tv_input");
+    assert!(!cli(&["play", "Bedroom", "--tv"]).status.success());
+    assert!(sim.interrupt().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

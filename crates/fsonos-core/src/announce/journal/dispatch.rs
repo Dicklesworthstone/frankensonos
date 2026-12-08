@@ -297,24 +297,18 @@ fn next_source(
         if snapshot.coordinator != *player {
             continue;
         }
-        let (uri, metadata) = match &snapshot.source {
-            SnapshotSource::Queue { .. } => (
-                format!("x-rincon-queue:{}#0", snapshot.coordinator.0),
-                String::new(),
-            ),
-            SnapshotSource::Uri { uri, metadata, .. } => (uri.clone(), metadata.clone()),
-            SnapshotSource::Nothing => (String::new(), String::new()),
-        };
-        if argument(body, "CurrentURI", &uri) && argument(body, "CurrentURIMetaData", &metadata) {
-            return Ok(Some(Source {
-                uri,
-                // Queue selection has no request metadata. Some renderers
-                // synthesize their own queue DIDL; URI and the snapshot's
-                // independently checked UpdateID bind this source.
-                metadata: (!matches!(snapshot.source, SnapshotSource::Queue { .. }))
-                    .then_some(metadata),
-                allow_paused: false,
-            }));
+        let mut source = retained_source(snapshot);
+        if argument(body, "CurrentURI", &source.uri)
+            && argument(
+                body,
+                "CurrentURIMetaData",
+                source.metadata.as_deref().unwrap_or(""),
+            )
+        {
+            // A TV can go quiet independently. The source URI still identifies
+            // the physical input installed by this dispatch.
+            source.allow_paused = crate::tv_input::is_local_tv_input_uri(&source.uri, player);
+            return Ok(Some(source));
         }
     }
     for destination in &record.before.players {
@@ -351,12 +345,19 @@ fn retained_source(snapshot: &ZoneSnapshot) -> Source {
         SnapshotSource::Queue { .. } => {
             (format!("x-rincon-queue:{}#0", snapshot.coordinator.0), None)
         }
+        SnapshotSource::Uri { uri, .. }
+            if crate::tv_input::is_local_tv_input_uri(uri, &snapshot.coordinator) =>
+        {
+            (uri.clone(), None)
+        }
         SnapshotSource::Uri { uri, metadata, .. } => (uri.clone(), Some(metadata.clone())),
         SnapshotSource::Nothing => (String::new(), Some(String::new())),
     };
+    let allow_paused = snapshot.transport_state == TransportState::Paused
+        || crate::tv_input::is_local_tv_input_uri(&uri, &snapshot.coordinator);
     Source {
         uri,
         metadata,
-        allow_paused: snapshot.transport_state == TransportState::Paused,
+        allow_paused,
     }
 }

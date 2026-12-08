@@ -96,6 +96,7 @@ import FrankenSonosKit
         case .dj: "DJ"
         case .nativeTracks: "Exact native tracks"
         case .lineIn: "Physical line-in"
+        case .tvInput: "TV audio"
         }
     }
 
@@ -190,26 +191,30 @@ import FrankenSonosKit
                         }
                     }
                 }
-                Picker("Music", selection: Binding(get: { self.group?.source ?? .keep }, set: { source in
+                Picker("Source", selection: Binding(get: { self.group?.source ?? .keep }, set: { source in
                     filter = ""
                     update { value in
                         value.source = source; value.value = ""; value.lineInSelection = nil
-                        if source != .keep && value.playback == .unchanged { value.playback = .playing }
+                        if source == .tvInput { value.playback = .unchanged }
+                        else if source != .keep && value.playback == .unchanged { value.playback = .playing }
                     }
                 })) {
                     Text("Keep current source").tag(SceneSourceKind.keep)
                     Text("Sonos favorite").tag(SceneSourceKind.favorite)
+                    Text("TV audio").tag(SceneSourceKind.tvInput)
                     Text("Physical line-in").tag(SceneSourceKind.lineIn)
                     Text("Music URI or Spotify link").tag(SceneSourceKind.uri)
                     Text("Your DJ").tag(SceneSourceKind.dj)
                     if group.nativeSelection != nil { Text("Selected native playlist tracks").tag(SceneSourceKind.nativeTracks) }
                 }.pickerStyle(.menu)
                 sourceFields(group)
-                Picker("Playback", selection: Binding(get: { self.group?.playback ?? .unchanged }, set: { playback in update { $0.playback = playback } })) {
-                    if group.source == .keep { Text("Leave unchanged").tag(ScenePlayback.unchanged) }
-                    Text("Play").tag(ScenePlayback.playing)
-                    Text([SceneSourceKind.nativeTracks, .lineIn].contains(group.source) ? "Prepare silently" : "Pause").tag(ScenePlayback.paused)
-                }.pickerStyle(.menu)
+                if group.source != .tvInput {
+                    Picker("Playback", selection: Binding(get: { self.group?.playback ?? .unchanged }, set: { playback in update { $0.playback = playback } })) {
+                        if group.source == .keep { Text("Leave unchanged").tag(ScenePlayback.unchanged) }
+                        Text("Play").tag(ScenePlayback.playing)
+                        Text([SceneSourceKind.nativeTracks, .lineIn].contains(group.source) ? "Prepare silently" : "Pause").tag(ScenePlayback.paused)
+                    }.pickerStyle(.menu)
+                }
                 Button("Remove this group", systemImage: "minus.circle", role: .destructive) {
                     var draft = model.sceneDraft; draft.groups.removeAll { $0.id == id }; model.updateSceneDraft(draft)
                 }.buttonStyle(.bordered)
@@ -237,6 +242,9 @@ import FrankenSonosKit
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+        case .tvInput:
+            Text("Choose the room connected to the TV as the leading room. Playback follows the television.")
+                .font(.caption).foregroundStyle(.secondary)
         case .keep:
             Text("Use whatever this leading room is playing when the scene is applied.")
                 .font(.caption).foregroundStyle(.secondary)

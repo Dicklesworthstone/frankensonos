@@ -53,6 +53,7 @@ mod sonos_playlist;
 mod sources;
 mod targets;
 mod tracks;
+mod tv;
 
 pub use line_in::LineInReference;
 pub use native_tracks::{NativeTrackSelection, SceneNativeTrack};
@@ -65,6 +66,7 @@ pub use sonos_playlist::{SonosPlaylistReference, check_playlist_sources};
 pub use sources::check_sources;
 pub use targets::canonical_room_name;
 pub use tracks::{MAX_SCENE_TRACKS, SceneTrack, validate_track_selection};
+pub use tv::TvInputReference;
 
 /// The longest scene name.
 pub const MAX_NAME: usize = 64;
@@ -125,6 +127,8 @@ pub enum SceneSource {
     SonosPlaylistTracks { selection: NativeTrackSelection },
     /// An exact physical input pinned to its original household and player.
     LineIn { input: LineInReference },
+    /// Local TV audio on the retained home-theater room.
+    TvInput { input: TvInputReference },
     /// A URI with its DIDL-Lite metadata, or a Spotify track, album or
     /// playlist (`spotify:<kind>:<id>`), played through the household's own
     /// Spotify account.
@@ -234,6 +238,10 @@ pub enum SceneOp {
         input: LineInReference,
         start: bool,
     },
+    TvInput {
+        coordinator: PlayerId,
+        input: TvInputReference,
+    },
     /// Play `uri` (this starts playback), or with `start` false load it
     /// paused, ready to resume, without a sound.
     Uri {
@@ -292,7 +300,7 @@ impl SceneOp {
             | Self::Queue { start, .. }
             | Self::QueueBackup { start, .. }
             | Self::Dj { start, .. } => *start,
-            Self::Play { .. } => true,
+            Self::Play { .. } | Self::TvInput { .. } => true,
             Self::Leave { .. }
             | Self::Join { .. }
             | Self::Volume { .. }
@@ -500,6 +508,24 @@ pub fn check(scene: &Scene, households: &[HouseholdState]) -> Result<Vec<String>
     let mut seen: Vec<String> = Vec::new();
     let mut players: Vec<(usize, PlayerId)> = Vec::new();
     for g in &scene.groups {
+        if let SceneSource::TvInput { input } = &g.source {
+            if g.playing == Some(false) {
+                return Err(SceneError::Corrupt {
+                    name: scene.name.clone(),
+                    why: "TV input follows its signal and cannot be loaded paused".into(),
+                });
+            }
+            if let Some((_, lead)) = named_room(households, &g.coordinator)? {
+                input.check(households, &lead.primary)?;
+                input.check(households, planned_coordinator(lead))?;
+            }
+        }
+        if tv::legacy_uri(&g.source).is_some() {
+            return Err(CoreError::TvInputUnavailable(
+                "select the room's tv_input scene source".into(),
+            )
+            .into());
+        }
         let source_valid = match &g.source {
             SceneSource::SonosPlaylist { playlist } => playlist.validate(),
             SceneSource::SonosPlaylistTracks { selection } => selection.validate(),
@@ -662,6 +688,13 @@ fn plan_sources(
         });
         let coordinator = planned_coordinator(lead).clone();
         let playing_now = now.is_some_and(|s| s.transport_state == TransportState::Playing);
+        if let SceneSource::TvInput { input } = &g.source {
+            plan.ops.push(SceneOp::TvInput {
+                coordinator,
+                input: input.clone(),
+            });
+            continue;
+        }
         if let SceneSource::Tracks { tracks } = &g.source {
             plan.ops.push(SceneOp::Tracks {
                 coordinator,
@@ -723,6 +756,7 @@ fn plan_sources(
             | SceneSource::Tracks { .. }
             | SceneSource::SonosPlaylist { .. }
             | SceneSource::SonosPlaylistTracks { .. }
+            | SceneSource::TvInput { .. }
             | SceneSource::LineIn { .. }
             | SceneSource::Queue { .. }
             | SceneSource::QueueBackup { .. } => None,
@@ -828,6 +862,7 @@ pub fn fade_players(households: &[HouseholdState], plan: &ScenePlan) -> Vec<Play
                 start: true,
                 ..
             }
+            | SceneOp::TvInput { coordinator, .. }
             | SceneOp::LineIn {
                 coordinator,
                 start: true,
@@ -936,6 +971,7 @@ fn silence_starting<T: Transport + ?Sized>(
                 start: true,
                 ..
             }
+            | SceneOp::TvInput { coordinator, .. }
             | SceneOp::LineIn {
                 coordinator,
                 start: true,
@@ -1262,6 +1298,11 @@ fn run<T: Transport + ?Sized>(
             input,
             start,
         } => return line_in::recall(t, households, coordinator, input, *start),
+        SceneOp::TvInput { coordinator, input } => {
+            return input
+                .recall(t, households, coordinator)
+                .map_err(|error| error.to_string());
+        }
         SceneOp::Tracks {
             coordinator,
             tracks,
@@ -1418,6 +1459,17 @@ fn capture_source<T: Transport + ?Sized>(
             }
             let dj = djs.iter().find(|d| d.coordinator == group.coordinator);
             let source = match (dj, &snap.source) {
+                (_, SnapshotSource::Uri { uri, .. }) if crate::tv_input::is_tv_input_uri(uri) => {
+                    if !crate::tv_input::is_local_tv_input_uri(uri, &group.coordinator) {
+                        return Err(CoreError::TargetChanged(
+                            "the TV source is not local to the captured group".into(),
+                        )
+                        .into());
+                    }
+                    SceneSource::TvInput {
+                        input: TvInputReference::capture(t, households, &group.coordinator)?,
+                    }
+                }
                 (Some(d), _) => SceneSource::Dj {
                     mood: d.mood.clone(),
                     direction: d.direction.clone(),
@@ -1467,8 +1519,9 @@ fn capture_source<T: Transport + ?Sized>(
                     .filter(|r| r.coordinator == group.coordinator && r.primary != lead.primary)
                     .map(room_name)
                     .collect::<Result<_, _>>()?,
+                playing: (!matches!(source, SceneSource::TvInput { .. }))
+                    .then_some(snap.transport_state == TransportState::Playing),
                 source,
-                playing: Some(snap.transport_state == TransportState::Playing),
             });
         }
     }
@@ -1502,10 +1555,20 @@ pub fn from_stored(stored: &StoredScene) -> Result<Scene, SceneError> {
 }
 
 fn parse(stored: &StoredScene) -> Result<Scene, SceneError> {
-    serde_json::from_str(&stored.spec).map_err(|e| SceneError::Corrupt {
+    let mut scene: Scene = serde_json::from_str(&stored.spec).map_err(|e| SceneError::Corrupt {
         name: stored.name.clone(),
         why: e.to_string(),
-    })
+    })?;
+    for group in &mut scene.groups {
+        if let Some(uri) = tv::legacy_uri(&group.source) {
+            group.source = SceneSource::TvInput {
+                input: tv::from_legacy(uri)?,
+            };
+            // A captured TV's transport flag reflected the signal at capture time.
+            group.playing = None;
+        }
+    }
+    Ok(scene)
 }
 
 /// Observe one saved scene, ignoring ASCII case and surrounding input

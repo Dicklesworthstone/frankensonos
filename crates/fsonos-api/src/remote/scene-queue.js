@@ -7,6 +7,13 @@ const SceneQueue = (() => {
     && !/[\x00-\x1f\x7f]/.test(value);
   const MAX_TRACKS = 10;
 
+  function validateTvInput(group) {
+    const source = group.source;
+    if (source.name != null || source.uri != null || source.mood != null || group.playing != null) {
+      throw new Error('A TV scene selects the leading room’s input. Playback follows the television.');
+    }
+  }
+
   function readLineIn(value) {
     const label = (v, max, empty = false) => typeof v === 'string'
       && (empty || v.trim() !== '') && new TextEncoder().encode(v).length <= max
@@ -114,6 +121,6 @@ const SceneQueue = (() => {
   }
 
   return { read, signature, describe, MAX_TRACKS, readTracks, tracksSignature, describeTracks,
-    readNativeTracks, nativeTracksSignature, describeNativeTracks, readLineIn, lineInSignature, describeLineIn };
+    readNativeTracks, nativeTracksSignature, describeNativeTracks, readLineIn, lineInSignature, describeLineIn, validateTvInput };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = SceneQueue;

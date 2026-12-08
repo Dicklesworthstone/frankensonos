@@ -36,6 +36,10 @@ extension Scene {
             }
             switch source.kind {
             case "keep": break
+            case "tv_input":
+                guard group.playing == nil, source.name == nil, source.uri == nil, source.mood == nil else {
+                    throw ContractError.invalid("A saved TV scene must select the leading room’s input and follow the television’s playback.")
+                }
             case "dj":
                 _ = try source.direction?.validated(mood: source.mood)
             case "favorite":

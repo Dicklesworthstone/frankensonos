@@ -42,6 +42,25 @@ fn same_track(a: &str, b: &str) -> bool {
             .is_some_and(|uri| spotify_uri_from_renderer_uri(b).as_deref() == Some(uri.as_str()))
 }
 
+fn position<T: Transport + ?Sized>(
+    t: &T,
+    host: IpAddr,
+    media: &MediaInfo,
+) -> Result<PositionInfo, CoreError> {
+    if crate::tv_input::is_tv_input_uri(&media.uri) {
+        // A live TV input has no seekable track. Some players decline this
+        // read or omit TrackURI when the TV is off.
+        return Ok(PositionInfo {
+            track: 0,
+            duration_secs: None,
+            position_secs: None,
+            uri: String::new(),
+            metadata: None,
+        });
+    }
+    Ok(soap::get_position_info(t, host)?)
+}
+
 fn queue_stamp<T: Transport + ?Sized>(t: &T, host: IpAddr) -> Result<QueueStamp, CoreError> {
     let page = content::browse(t, host, content::QUEUE, BrowseFlag::DirectChildren, 0, 1)?;
     Ok(QueueStamp {
@@ -104,7 +123,7 @@ impl Playback {
             .then(|| queue_stamp(t, host))
             .transpose()?;
         let mode = queue.and_then(|_| get_play_mode(t, host).ok());
-        let position = soap::get_position_info(t, host)?;
+        let position = position(t, host, &media)?;
         Ok(Self {
             media,
             state: transport.state,
@@ -122,7 +141,7 @@ impl Playback {
     ) -> Result<(Self, bool), CoreError> {
         // Reverse the opening read order. Source/state/revision changes during
         // a slow room read invalidate the entire candidate, including levels.
-        let position = soap::get_position_info(t, host)?;
+        let position = position(t, host, &self.media)?;
         let mode = self.queue.and_then(|_| get_play_mode(t, host).ok());
         let (queue, selection_matches) = match self.queue {
             Some(_) => {
@@ -147,6 +166,13 @@ impl Playback {
     }
 
     fn agrees(&self, after: &Self, elapsed: Duration) -> bool {
+        if crate::tv_input::is_tv_input_uri(&self.media.uri) {
+            // The selected input remains identifiable without programme
+            // metadata or a recognized transport state (e.g. no HDMI signal).
+            return self.media.uri == after.media.uri
+                && self.state == after.state
+                && self.status == after.status;
+        }
         super::same_media(&self.media, &after.media)
             && self.state == after.state
             && self.status == after.status

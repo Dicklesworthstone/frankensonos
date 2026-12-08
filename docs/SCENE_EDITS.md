@@ -28,6 +28,37 @@ Names retain the daemon's case-equivalence rules. Conditional writes work both
 through the selected daemon and with `--direct`. A failed remote request
 never writes a fallback copy in the CLI's local store.
 
+## TV audio scenes
+
+Choose the room connected to the TV as the group coordinator and **TV audio**
+as its source. Add any rooms that should share the sound, then set their
+volumes or mute settings. Saving the scene records the TV speaker's identity.
+Recalling it selects that input and leaves the music queue in place. Playback
+follows the television, including when it is silent.
+
+A scene definition for a Living Room home theater and a grouped Kitchen can
+be saved as `movie-night.toml`.
+
+```toml
+[[groups]]
+coordinator = "Living Room"
+members = ["Kitchen"]
+source = { kind = "tv_input" }
+
+[volumes]
+"Living Room" = 25
+Kitchen = 15
+```
+
+```sh
+fsonos scene save "Movie night" --from movie-night.toml
+fsonos scene apply "Movie night"
+fsonos schedule add "daily 19:00" scene "Movie night"
+```
+
+A capture made with `fsonos scene save` also recognizes the active TV input.
+If the speaker is replaced, choose the new TV speaker and save the scene again.
+
 ## Phone remote
 
 Open **Scenes**, refresh the saved definitions, and choose **Edit saved scene**.

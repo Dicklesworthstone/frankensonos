@@ -130,6 +130,7 @@ fn sound_target(op: &SceneOp) -> Option<&PlayerId> {
         SceneOp::Favorite { coordinator, .. }
         | SceneOp::SonosPlaylist { coordinator, .. }
         | SceneOp::SonosPlaylistTracks { coordinator, .. }
+        | SceneOp::TvInput { coordinator, .. }
         | SceneOp::LineIn { coordinator, .. }
         | SceneOp::Uri { coordinator, .. }
         | SceneOp::Tracks { coordinator, .. }
@@ -151,6 +152,7 @@ fn target(op: &SceneOp) -> &PlayerId {
         SceneOp::Favorite { coordinator, .. }
         | SceneOp::SonosPlaylist { coordinator, .. }
         | SceneOp::SonosPlaylistTracks { coordinator, .. }
+        | SceneOp::TvInput { coordinator, .. }
         | SceneOp::LineIn { coordinator, .. }
         | SceneOp::Uri { coordinator, .. }
         | SceneOp::Tracks { coordinator, .. }

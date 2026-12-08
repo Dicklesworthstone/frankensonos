@@ -186,6 +186,7 @@ fn scene_sounding_rooms<'h>(households: &'h [HouseholdState], plan: &ScenePlan) 
             SceneOp::Favorite { coordinator, .. }
             | SceneOp::SonosPlaylist { coordinator, .. }
             | SceneOp::SonosPlaylistTracks { coordinator, .. }
+            | SceneOp::TvInput { coordinator, .. }
             | SceneOp::LineIn { coordinator, .. }
             | SceneOp::Uri { coordinator, .. }
             | SceneOp::Tracks { coordinator, .. }

@@ -250,7 +250,7 @@ const SchedulesRemote = (() => {
           || !Object.values(v.mutes).every((b) => typeof b === 'boolean')
           || !v.groups.every((g) => g && text(g.coordinator, 256) && Array.isArray(g.members)
             && g.members.every((r) => text(r, 256)) && object(g.source)
-            && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
+            && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'tv_input', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
             && (['sonos_playlist', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.playlist == null)
             && (['tracks', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.tracks == null)
             && (g.source.kind === 'line_in' || g.source.line_in == null)
@@ -261,6 +261,7 @@ const SchedulesRemote = (() => {
         throw new Error('A saved scene is incomplete or ambiguous.');
       }
       for (const group of v.groups) {
+        if (group.source.kind === 'tv_input') queueApi().validateTvInput(group);
         if (group.source.kind === 'line_in') {
           const source = group.source, input = queueApi().readLineIn(source.line_in);
           if (source.name !== input.player || source.uri != null || source.mood != null) {

@@ -61,7 +61,7 @@ const DashboardSession = (() => {
   function scene(v) {
     if (!object(v) || !text(v.name, 256) || !Number.isSafeInteger(v.saved)
         || !list(v.groups, (g) => object(g) && text(g.coordinator) && list(g.members, text)
-          && object(g.source) && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
+          && object(g.source) && ['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'tv_input', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(g.source.kind)
           && (['sonos_playlist', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.playlist == null)
           && (['tracks', 'sonos_playlist_tracks'].includes(g.source.kind) || g.source.tracks == null)
           && (g.source.kind === 'line_in' || g.source.line_in == null)
@@ -78,6 +78,7 @@ const DashboardSession = (() => {
     if (v.revision != null && (!text(v.revision, 4096) || v.revision === 'absent' || /[\u0000-\u001f\u007f]/.test(v.revision))) fail('The scene revision is unreadable.');
     const copy = clone(v);
     for (const group of copy.groups) {
+      if (group.source.kind === 'tv_input') sceneQueueApi().validateTvInput(group);
       if (group.source.kind === 'line_in') {
         const source = group.source;
         source.line_in = sceneQueueApi().readLineIn(source.line_in);
@@ -107,6 +108,7 @@ const DashboardSession = (() => {
   }
   function sceneSource(source) {
     return ['queue', 'queue_backup'].includes(source.kind) ? sceneQueueApi().describe(source.queue)
+      : source.kind === 'tv_input' ? 'TV audio from the leading room'
       : source.kind === 'line_in' ? sceneQueueApi().describeLineIn(source.line_in)
       : source.kind === 'tracks' ? sceneQueueApi().describeTracks(source.tracks)
       : source.kind === 'sonos_playlist_tracks' ? sceneQueueApi().describeNativeTracks(source.tracks, source.playlist)

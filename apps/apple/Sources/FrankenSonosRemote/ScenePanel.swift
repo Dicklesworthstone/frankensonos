@@ -128,6 +128,7 @@ import FrankenSonosKit
                         } else {
                             Text("Saved playlist identity unavailable. Read the scene again.")
                         }
+                    case "tv_input": Text("TV audio from the leading room")
                     case "line_in":
                         if let input = group.source.lineIn {
                             Text(input.summary).textSelection(.enabled)
@@ -155,7 +156,7 @@ import FrankenSonosKit
                     }
                     Text(group.playing.map { $0 ? "Start / continue playback" :
                         (["queue", "queue_backup", "sonos_playlist", "sonos_playlist_tracks", "tracks", "line_in"].contains(group.source.kind) ? "Ready without playback" : "Pause playback")
-                    } ?? "Leave play/pause state unchanged")
+                    } ?? (group.source.kind == "tv_input" ? "Playback follows the television" : "Leave play/pause state unchanged"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Divider()

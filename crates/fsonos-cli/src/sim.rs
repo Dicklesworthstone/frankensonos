@@ -41,6 +41,8 @@ pub enum Scenario {
     S1,
     /// The S2 household only.
     S2,
+    /// A Living Room Beam with a TV input, and a Bedroom Play:1.
+    HomeTheater,
 }
 
 fn s1_players() -> [SimPlayerSpec; 3] {
@@ -63,6 +65,10 @@ fn spawn(scenario: Scenario) -> anyhow::Result<SimHandle> {
         Scenario::TwoHouseholds => SimHousehold::builder().s1(s1_players()).s2(s2_players()),
         Scenario::S1 => SimHousehold::builder().s1(s1_players()),
         Scenario::S2 => SimHousehold::builder().s2(s2_players()),
+        Scenario::HomeTheater => SimHousehold::builder().s2([
+            SimPlayerSpec::new("Living Room", SimModel::Beam),
+            SimPlayerSpec::new("Bedroom", SimModel::Play1),
+        ]),
     };
     builder.spawn().context("start the virtual players")
 }
@@ -112,12 +118,19 @@ fn banner(sim: &SimHandle, seeds: &Path, routes: &Path) -> String {
     let _ = writeln!(out, "seeds:  {seeds}");
     let _ = writeln!(out, "routes: {routes}");
     let flags = format!("--seeds {seeds} --routes {routes}");
+    let example = if players.iter().any(|p| p.model == SimModel::Beam) {
+        "play 'Living Room' --tv"
+    } else if players.iter().any(|p| p.room == "Kitchen") {
+        "volume Kitchen 30"
+    } else {
+        "volume Bedroom 30"
+    };
     let _ = write!(
         out,
         "Try, in another terminal:\n  \
          fsonos {flags} discover\n  \
          fsonos {flags} zones\n  \
-         fsonos {flags} volume Kitchen 30\n  \
+         fsonos {flags} {example}\n  \
          claude mcp add fsonos-sim -- fsonos {flags} mcp\n\
          or export FSONOS_SEEDS={seeds} FSONOS_ROUTES={routes}\n\
          Ctrl-C stops the virtual players.\n"

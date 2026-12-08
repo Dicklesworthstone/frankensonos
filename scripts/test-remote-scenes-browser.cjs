@@ -168,6 +168,26 @@ test('scene music browser matrix: favorites, search, paging, retry, DJ, review a
       } finally { await page.close(); }
     }
 
+    const movie = await browser.newPage({ viewport: { width: 390, height: 960 } });
+    try {
+      await load(movie, 'light');
+      await control(movie, 'name').fill('Movie night');
+      await control(movie, 'source-1').selectOption('tv_input');
+      assert.equal(await control(movie, 'playing-1').count(), 0);
+      await control(movie, 'member-1-Hall@S1').check();
+      await control(movie, 'level-Hall@S1').fill('18');
+      await control(movie, 'mute-Den@S1').selectOption('unmuted');
+      await control(movie, 'review-definition').click();
+      const review = movie.getByRole('region', { name: 'Review scene change' });
+      assert.match(await review.innerText(), /Den@S1 \+ Hall@S1: TV audio/);
+      assert.deepEqual(await writes(movie), []);
+      await control(movie, 'confirm').click();
+      await movie.getByText('Saved custom scene “Movie night”.', { exact: false }).waitFor();
+      assert.deepEqual((await writes(movie))[0][1].body, { expected_revision: 'absent',
+        groups: [{ coordinator: 'Den@S1', members: ['Hall@S1'], source: { kind: 'tv_input' } }],
+        volumes: { 'Hall@S1': 18 }, mutes: { 'Den@S1': false } });
+    } finally { await movie.close(); }
+
     const page = await browser.newPage({ viewport: { width: 390, height: 960 } });
     try {
       await load(page, 'dark');

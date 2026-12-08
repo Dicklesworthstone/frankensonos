@@ -10,6 +10,33 @@ use fsonos_types::{Player, PlayerId};
 /// The home-theater service, advertised by players with a TV input.
 const HT_CONTROL: &str = "urn:schemas-upnp-org:service:HTControl:1";
 
+/// A renderer TV source, including malformed or foreign inputs that must never
+/// be replayed as ordinary media.
+#[must_use]
+pub fn is_tv_input_uri(uri: &str) -> bool {
+    uri.split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("x-sonos-htastream"))
+}
+
+fn source_uri(player: &PlayerId) -> String {
+    format!("x-sonos-htastream:{}:spdif", player.0)
+}
+
+/// Whether this is the canonical local TV source of the addressed player.
+#[must_use]
+pub fn is_local_tv_input_uri(uri: &str, player: &PlayerId) -> bool {
+    valid_player_id(player) && uri == source_uri(player)
+}
+
+fn valid_player_id(player: &PlayerId) -> bool {
+    !player.0.is_empty()
+        && player.0.len() <= 128
+        && player
+            .0
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
 /// Retain the addressed player, group, boot epoch and current source between
 /// admission and dispatch. The caller supplies only a room, never a URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +45,13 @@ pub struct PreparedTvInput {
     destination: SourceDestination,
 }
 
-fn check_player<T: Transport + ?Sized>(transport: &T, player: &Player) -> Result<(), CoreError> {
+pub(crate) fn check_player<T: Transport + ?Sized>(
+    transport: &T,
+    player: &Player,
+) -> Result<(), CoreError> {
+    if !valid_player_id(&player.id) {
+        return Err(ProtoError::Malformed("invalid TV input player identifier".into()).into());
+    }
     let description =
         parse_device_description(&transport.http_get(&ssdp::description_url(player.ip))?)?;
     if description.udn != player.id {
@@ -40,21 +73,17 @@ impl PreparedTvInput {
         transport: &T,
         player: &Player,
     ) -> Result<Self, CoreError> {
-        if player.id.0.is_empty()
-            || player.id.0.len() > 128
-            || !player
-                .id
-                .0
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        {
-            return Err(ProtoError::Malformed("invalid TV input player identifier".into()).into());
-        }
         check_player(transport, player)?;
         Ok(Self {
             coordinator: player.id.clone(),
             destination: SourceDestination::read(transport, player.ip, &player.id)?,
         })
+    }
+
+    /// Whether the verified destination already had its local TV input selected.
+    pub(crate) fn is_selected(&self) -> bool {
+        self.destination
+            .has_source(&source_uri(&self.coordinator), "")
     }
 
     pub fn confirm<T: Transport + ?Sized>(
@@ -86,7 +115,7 @@ impl PreparedTvInput {
     ) -> Result<(), CoreError> {
         self.confirm(transport, households, coordinator)?;
         let host = locate(households, coordinator)?.ip;
-        let uri = format!("x-sonos-htastream:{}:spdif", coordinator.0);
+        let uri = source_uri(coordinator);
         // TV selection never requires a queue operation, Play or a transport
         // state assertion (a connected TV may be off or silent).
         if let Err(error @ ProtoError::SoapFault { code: 1.., .. }) =

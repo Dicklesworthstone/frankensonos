@@ -260,3 +260,6 @@ mod metadata;
 
 #[path = "snapshot_failures_sim/silent.rs"]
 mod silent;
+
+#[path = "snapshot_failures_sim/tv.rs"]
+mod tv;

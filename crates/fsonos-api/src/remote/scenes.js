@@ -29,7 +29,7 @@ const ScenesRemote = (() => {
     : 'The request failed.';
 
   function sourceOf(v) {
-    if (!plain(v) || !['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(v.kind)
+    if (!plain(v) || !['keep', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'tv_input', 'uri', 'tracks', 'dj', 'queue', 'queue_backup'].includes(v.kind)
         || (!['sonos_playlist', 'sonos_playlist_tracks'].includes(v.kind) && v.playlist != null)
         || (!['tracks', 'sonos_playlist_tracks'].includes(v.kind) && v.tracks != null)
         || (v.kind !== 'line_in' && v.line_in != null)
@@ -99,6 +99,7 @@ const ScenesRemote = (() => {
           || (g.playing != null && typeof g.playing !== 'boolean')) {
         throw new Error('A scene group is unreadable.');
       }
+      if (g.source?.kind === 'tv_input') queueApi().validateTvInput(g);
       const members = [g.coordinator, ...g.members];
       if (new Set(members).size !== members.length) throw new Error('A scene group repeats a room.');
       for (const room of members) {
@@ -157,6 +158,7 @@ const ScenesRemote = (() => {
       const src = g.source.kind === 'favorite' ? `favorite “${g.source.name}”`
         : g.source.kind === 'sonos_playlist' ? `saved Sonos playlist “${g.source.playlist.title}” (${g.source.playlist.id}, household ${g.source.playlist.household}; replaces the queue)`
         : g.source.kind === 'sonos_playlist_tracks' ? queueApi().describeNativeTracks(g.source.tracks, g.source.playlist)
+        : g.source.kind === 'tv_input' ? 'TV audio from the leading room'
         : g.source.kind === 'line_in' ? queueApi().describeLineIn(g.source.line_in)
         : g.source.kind === 'uri' ? g.source.uri
           : g.source.kind === 'tracks' ? queueApi().describeTracks(g.source.tracks)
@@ -335,7 +337,7 @@ const ScenesRemote = (() => {
 
   // Keep private captured evidence on the daemon. A reference is bound to
   // the exact scene revision and original group, never copied from a DTO.
-  const retainSource = kind => ['queue', 'queue_backup', 'uri', 'favorite', 'sonos_playlist_tracks'].includes(kind);
+  const retainSource = kind => ['tv_input', 'queue', 'queue_backup', 'uri', 'favorite', 'sonos_playlist_tracks'].includes(kind);
   function editingIssue(scene) {
     if (!validRevision(scene.revision)) return 'Refresh scenes from a daemon that provides editing revisions.';
     if (!text(scene.name, 64) || scene.name !== scene.name.trim()) return 'This saved name cannot be retained by the scene editor.';
@@ -439,6 +441,8 @@ const ScenesRemote = (() => {
     return directionApi().read(result, mood);
   }
 
+  const isTvGroup = group => group.kind === 'tv_input' || (group.kind === 'saved' && group.savedSource?.source?.kind === 'tv_input');
+
   function definition(draft, rooms, name) {
     name = name.trim();
     if (!text(name, 64)) throw new Error('Use a scene name of 1 to 64 characters.');
@@ -455,9 +459,10 @@ const ScenesRemote = (() => {
         if (room(target).household !== leader.household) throw new Error('Rooms in different households cannot share a group.');
         used.add(target);
       }
-      if (!['keep', 'saved', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'uri', 'tracks', 'dj'].includes(g.kind)
+      if (!['keep', 'saved', 'favorite', 'sonos_playlist', 'sonos_playlist_tracks', 'line_in', 'tv_input', 'uri', 'tracks', 'dj'].includes(g.kind)
           || !['keep', 'play', 'pause'].includes(g.playing)
-          || (!['keep', 'saved'].includes(g.kind) && g.playing === 'keep')) throw new Error('Choose a source and explicit playback setting.');
+          || (!['keep', 'saved', 'tv_input'].includes(g.kind) && g.playing === 'keep')) throw new Error('Choose a source and explicit playback setting.');
+      if (isTvGroup(g) && g.playing !== 'keep') throw new Error('TV playback follows the television.');
       const source = { kind: g.kind };
       if (g.kind === 'saved') {
         if (!g.savedSource || g.savedSource.target !== g.coordinator || !draft.references?.[g.savedSource.name]) {
@@ -927,7 +932,8 @@ const ScenesRemote = (() => {
       }
       if (key === 'kind') {
         if (value !== 'sonos_playlist_tracks') delete next.nativeSelection;
-        next = { ...next, value: '', playing: value === 'keep' ? 'keep' : 'play' };
+        const keepPlayback = value === 'keep' || isTvGroup(next);
+        next = { ...next, value: '', playing: keepPlayback ? 'keep' : 'play' };
         if (value === 'dj') next.direction = directionApi().draft();
         else delete next.direction;
       }
@@ -1296,7 +1302,7 @@ const ScenesRemote = (() => {
           [...(g.savedSource ? [['saved', 'Keep the saved source']] : []), ['keep', 'Keep the current source'],
             ['favorite', 'Sonos favorite'], ['sonos_playlist', 'Saved Sonos playlist'],
             ...(g.nativeSelection ? [['sonos_playlist_tracks', 'Selected native playlist occurrences']] : []),
-            ['line_in', 'Physical line-in'], ['uri', 'Music URI or Spotify link'], ['tracks', 'Ordered tracks or episodes'], ['dj', 'DJ']],
+            ['tv_input', 'TV audio'], ['line_in', 'Physical line-in'], ['uri', 'Music URI or Spotify link'], ['tracks', 'Ordered tracks or episodes'], ['dj', 'DJ']],
           (v) => {
             if (control.editGroup(g, 'kind', v) && ['favorite', 'sonos_playlist', 'line_in', 'dj'].includes(v)) {
               void control.loadSources(control.state.draft.groups.find((next) => next.id === g.id));
@@ -1306,7 +1312,8 @@ const ScenesRemote = (() => {
           field.append(el('pre', { class: 'scene-source-detail', 'aria-label': `Group ${i + 1} saved source`,
             text: detail({ groups: [{ coordinator: g.coordinator, members: [], source: g.savedSource.source,
               playing: g.savedSource.playing }], volumes: {}, mutes: {} }) }),
-          el('p', { text: 'The daemon keeps this exact saved source, including its playback metadata and captured queue contents. You can change members, levels and playback settings without recapturing music. Choosing another coordinator requires a new source.' }));
+          el('p', { text: isTvGroup(g) ? 'This scene keeps the TV input on its original physical player.'
+            : 'The daemon keeps this exact saved source, including its playback metadata and captured queue contents. You can change members, levels and playback settings without recapturing music. Choosing another coordinator requires a new source.' }));
         }
         if (g.kind === 'uri') {
           const label = 'Music URI or Spotify link';
@@ -1357,11 +1364,12 @@ const ScenesRemote = (() => {
             }
           }
         }
-        field.append(select(`Group ${i + 1} playback`, `playing-${g.id}`, g.playing,
+        if (isTvGroup(g)) field.append(el('p', { text: 'The leading room must have a TV audio input. Playback follows the television.' }));
+        else field.append(select(`Group ${i + 1} playback`, `playing-${g.id}`, g.playing,
           [...(g.kind === 'keep' || (g.kind === 'saved' && g.savedSource.playing == null)
             ? [['keep', g.kind === 'saved' ? 'Keep the saved playback setting' : 'Leave playback unchanged']] : []), ['play', 'Playing'], ['pause', 'Paused']],
-          (v) => control.editGroup(g, 'playing', v)),
-          button('Remove group', `remove-group-${g.id}`, () => control.removeGroup(g), busy));
+          (v) => control.editGroup(g, 'playing', v)));
+        field.append(button('Remove group', `remove-group-${g.id}`, () => control.removeGroup(g), busy));
         form.append(field);
       }
       form.append(button('Add group', 'add-group', () => control.addGroup(), busy || s.draft.groups.length >= 32),

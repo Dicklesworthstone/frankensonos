@@ -44,6 +44,7 @@ enum SceneAction {
         /// with a `mood` and full `direction`, `sonos_playlist` with `name = "SQ:7"`,
         /// or `sonos_playlist_tracks` with that id and a revision-bound native selection,
         /// `line_in` with the discovered exact input player in `name`,
+        /// `tv_input` to select TV audio on the coordinator (omit `playing`),
         /// `tracks` with an ordered 1-10 `tracks = [{ source_uri = "spotify:track:…", title = "…" }]`,
         /// a `uri`, or `keep`) and `playing`; `[volumes]` and
         /// `[mutes]` by room. To edit a captured scene without losing its
@@ -228,6 +229,9 @@ fn group_text(g: &SceneGroupDto) -> String {
         .collect::<Vec<_>>()
         .join(" + ");
     let source = &g.source;
+    if source.kind == "tv_input" {
+        return format!("{rooms}: TV audio");
+    }
     let what = match source.kind.as_str() {
         "favorite" => format!("favorite {}", source.name.as_deref().unwrap_or("?")),
         "sonos_playlist" => source.playlist.as_ref().map_or_else(

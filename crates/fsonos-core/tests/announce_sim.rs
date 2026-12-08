@@ -140,6 +140,52 @@ fn sent(log: &[SoapLogEntry], room: &str, action: &str, arg: &str) -> Vec<String
 }
 
 #[test]
+fn announcement_returns_a_silent_theater_to_its_tv_input() {
+    let sim = SimHousehold::builder()
+        .s2([SimPlayerSpec::new("Theater", SimModel::Beam)])
+        .spawn()
+        .unwrap();
+    let lan = sim.lan();
+    let beam = sim.player("Theater").unwrap();
+    let tv = format!("x-sonos-htastream:{}:spdif", beam.uuid);
+    soap::set_av_transport_uri(&lan, beam.ip, &tv, "").unwrap();
+    soap::set_volume(&lan, beam.ip, 20).unwrap();
+    let mut house = HouseholdState::default();
+    house.apply_topology(&get_zone_group_state(&lan, beam.ip).unwrap());
+    let targets = [resolve_room(std::slice::from_ref(&house), "Theater").unwrap()];
+    let chime = clip("doorbell", 2);
+    let from = sim.soap_log().len();
+    let report = with_clock_running(&sim, || {
+        fast().announce(&lan, &targets, &chime, 35, &no_cap)
+    })
+    .unwrap();
+    let result = &report.households[0];
+    assert_eq!(result.outcome, Ok(Ending::Finished), "{report:#?}");
+    assert!(result.restore_failed.is_empty(), "{report:#?}");
+    assert!(
+        result.restored.iter().all(|(_, r)| r.skipped.is_empty()),
+        "{report:#?}"
+    );
+    assert_eq!(soap::get_media_info(&lan, beam.ip).unwrap().uri, tv);
+    assert_eq!(soap::get_volume(&lan, beam.ip).unwrap(), 20);
+    let log = &sim.soap_log()[from..];
+    assert_eq!(
+        sent(log, "Theater", "SetAVTransportURI", "CurrentURI"),
+        [chime.url, tv]
+    );
+    assert_eq!(log.iter().filter(|entry| entry.action == "Play").count(), 1);
+    let restored = log
+        .iter()
+        .rposition(|entry| entry.action == "SetAVTransportURI")
+        .unwrap();
+    assert!(
+        log[restored..]
+            .iter()
+            .all(|entry| !matches!(entry.action.as_str(), "Play" | "Pause" | "Stop" | "Seek"))
+    );
+}
+
+#[test]
 fn an_announcement_plays_in_its_rooms_and_everything_is_put_back() {
     let sim = sim();
     let lan = sim.lan();

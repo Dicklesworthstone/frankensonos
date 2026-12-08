@@ -909,3 +909,65 @@ fn a_legacy_dj_engine_refuses_silent_loading_before_any_house_changes() {
     );
     assert!(!kitchen(&sim).1);
 }
+
+#[test]
+fn tv_scene_binds_the_physical_coordinator_and_recalls_only_the_input() {
+    use fsonos_proto::control as soap;
+    use fsonos_sim::{SimModel, SimPlayerSpec};
+    use serde_json::json;
+
+    let sim = SimHousehold::builder()
+        .s2([
+            SimPlayerSpec::new("Theater", SimModel::Beam),
+            SimPlayerSpec::new("Office", SimModel::One),
+        ])
+        .spawn()
+        .unwrap();
+    let s = surface(&sim, MemStore::default());
+    let lan = sim.lan();
+    let theater = sim.player("Theater").unwrap();
+    let definition = |room: &str| -> SceneDefinition {
+        serde_json::from_value(
+            json!({"groups": [{"coordinator":room, "source":{"kind":"tv_input"}}]}),
+        )
+        .unwrap()
+    };
+    let client = Client::Cli;
+    assert!(
+        s.save_scene_from(&client, "Wrong room", &definition("Office"))
+            .is_err()
+    );
+    let mut silent = definition("Theater");
+    silent.groups[0].playing = Some(false);
+    assert!(silent.validate_sources().is_err());
+
+    let saved = s
+        .save_scene_from(&client, "Television", &definition("Theater"))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&saved.groups[0].source).unwrap(),
+        json!({"kind":"tv_input"})
+    );
+    assert_eq!(saved.groups[0].playing, None);
+    soap::add_uri_to_queue(&lan, theater.ip, STREAM, "", false).unwrap();
+    let start = sim.soap_log().len();
+    let recalled = s.apply_scene(&client, "Television").unwrap();
+    assert!(recalled.complete && recalled.changed, "{recalled:?}");
+    let repeated = s.apply_scene(&client, "Television").unwrap();
+    assert!(repeated.complete && !repeated.changed, "{repeated:?}");
+    let calls = sim.soap_log();
+    let writes: Vec<_> = calls[start..]
+        .iter()
+        .filter(|call| !call.action.starts_with("Get") && call.action != "Browse")
+        .map(|call| (call.room.as_str(), call.action.as_str()))
+        .collect();
+    assert_eq!(writes, [("Theater", "SetAVTransportURI")]);
+    let captured = s.save_scene(&client, "Currently selected").unwrap();
+    let group = captured
+        .groups
+        .iter()
+        .find(|g| g.coordinator == "Theater")
+        .unwrap();
+    assert_eq!(group.source.kind, "tv_input");
+    assert_eq!(group.playing, None);
+}

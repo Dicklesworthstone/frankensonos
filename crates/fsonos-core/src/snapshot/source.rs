@@ -140,6 +140,38 @@ fn unproven(why: &str) -> CoreError {
     ProtoError::Malformed(why.into()).into()
 }
 
+fn restore_tv<T: Transport + ?Sized>(
+    t: &T,
+    household: &HouseholdState,
+    snap: &ZoneSnapshot,
+    op: &RestoreOp,
+    uri: &str,
+    vet: &dyn Fn(&RestoreOp) -> Result<RestoreOp, String>,
+) -> Result<(), CoreError> {
+    if !crate::tv_input::is_local_tv_input_uri(uri, &snap.coordinator) {
+        return Err(CoreError::TargetChanged(
+            "the captured TV input does not belong to the snapshot coordinator".into(),
+        ));
+    }
+    let houses = std::slice::from_ref(household);
+    let player = crate::control::locate(houses, &snap.coordinator)?;
+    let prepared = crate::tv_input::PreparedTvInput::prepare(t, player)?;
+    // Group restoration may have just run, or may have been excluded by the
+    // caller. Only the captured rooms may hear the live input.
+    let mut fresh = HouseholdState::default();
+    fresh.apply_topology(&read_at(t, player.ip, &snap.coordinator)?);
+    let members = super::member_rooms(&fresh, &snap.coordinator);
+    if members.len() != snap.members.len() || !members.iter().all(|id| snap.members.contains(id)) {
+        return Err(CoreError::TargetChanged(
+            "the TV room's current group differs from the captured audience".into(),
+        ));
+    }
+    if !vet(op).is_ok_and(|approved| approved == *op) {
+        return Err(unproven("TV input restoration authorization changed"));
+    }
+    prepared.select(t, houses, &snap.coordinator)
+}
+
 pub(super) fn restore<T: Transport + ?Sized>(
     t: &T,
     household: &HouseholdState,
@@ -148,6 +180,16 @@ pub(super) fn restore<T: Transport + ?Sized>(
     op: &RestoreOp,
     vet: &dyn Fn(&RestoreOp) -> Result<RestoreOp, String>,
 ) -> Result<(), CoreError> {
+    if let RestoreOp::SetUri { uri, .. } = op
+        && (snap.source.tv_input_uri().is_some() || crate::tv_input::is_tv_input_uri(uri))
+    {
+        if snap.source.tv_input_uri() != Some(uri.as_str()) {
+            return Err(unproven(
+                "the authorized TV input differs from the snapshot",
+            ));
+        }
+        return restore_tv(t, household, snap, op, uri, vet);
+    }
     let Some(target) = Target::of(snap, op) else {
         return run(t, household, host, &snap.coordinator, op);
     };

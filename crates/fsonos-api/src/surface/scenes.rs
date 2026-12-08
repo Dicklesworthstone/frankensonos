@@ -50,6 +50,7 @@ mod queue_undo;
 mod retained;
 mod sonos_playlist;
 mod tracks;
+mod tv;
 
 /// A saved scene (`GET /scenes`, `list_scenes`, `fsonos scene show`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -90,7 +91,8 @@ pub struct SceneGroupDto {
 /// (with a `mood` and reusable `direction`, if supplied), a captured `queue`
 /// reference, a durable `queue_backup`, ordered concrete Spotify `tracks`, or
 /// exact native `sonos_playlist_tracks` captured from reviewed playlist occurrences,
-/// or a physical `line_in` selected by its exact input player in `name`.
+/// a physical `line_in` selected by its exact input player in `name`, or
+/// `tv_input` for TV audio on the group coordinator.
 /// When replacing an observed scene, `saved` with its original group's exact
 /// coordinator in `name` retains that group's complete stored source. It needs
 /// `expected_revision` and cannot move the source to another physical room.
@@ -421,6 +423,12 @@ impl SceneDefinition {
     pub fn validate_sources(&self) -> Result<(), Failure> {
         for group in &self.groups {
             if let Some(source) = &group.source
+                && source.kind == "tv_input"
+            {
+                tv::validate(source, group.playing)?;
+                continue;
+            }
+            if let Some(source) = &group.source
                 && retained::requested(source)?.is_none()
                 && line_in::requested(source)?.is_none()
                 && native_tracks::requested(source)?.is_none()
@@ -454,6 +462,13 @@ impl SceneDefinition {
                     .transpose()?
                     .unwrap_or_default(),
             };
+            let playing = if matches!(source, SceneSource::TvInput { .. }) {
+                tv::playback(g.playing)?;
+                None
+            } else {
+                g.playing
+                    .or((!matches!(source, SceneSource::Keep)).then_some(true))
+            };
             groups.push(SceneGroup {
                 coordinator: room(&g.coordinator)?,
                 members: g
@@ -461,9 +476,7 @@ impl SceneDefinition {
                     .iter()
                     .map(|m| room(m))
                     .collect::<Result<_, _>>()?,
-                playing: g
-                    .playing
-                    .or((!matches!(source, SceneSource::Keep)).then_some(true)),
+                playing,
                 source,
             });
         }
@@ -607,6 +620,11 @@ fn source_of(dto: &SceneSourceDto) -> Result<SceneSource, Failure> {
         }
         "uri" => {
             let uri = normalize_source_uri(dto.uri.as_deref().ok_or_else(|| needs("uri"))?)?;
+            if fsonos_core::tv_input::is_tv_input_uri(&uri) {
+                return Err(Failure::invalid(
+                    "use the tv_input scene source to select the coordinator's TV input",
+                ));
+            }
             validate_play_request_source(&uri)?;
             Ok(SceneSource::Uri {
                 uri,
@@ -624,7 +642,7 @@ fn source_of(dto: &SceneSourceDto) -> Result<SceneSource, Failure> {
             Ok(SceneSource::Dj { mood, direction })
         }
         other => Err(Failure::invalid(format!(
-            "no resolved scene source {other:?}: use keep, favorite, sonos_playlist, sonos_playlist_tracks, line_in, uri, tracks or dj"
+            "no resolved scene source {other:?}: use keep, favorite, sonos_playlist, sonos_playlist_tracks, line_in, tv_input, uri, tracks or dj"
         ))),
     }
 }
@@ -719,6 +737,7 @@ impl From<&SceneSource> for SceneSourceDto {
         };
         match source {
             SceneSource::Keep => dto("keep"),
+            SceneSource::TvInput { .. } => dto("tv_input"),
             SceneSource::Favorite { name, uri } => Self {
                 name: Some(name.clone()),
                 uri: uri.clone(),
@@ -899,6 +918,7 @@ fn describe(households: &[HouseholdState], op: &SceneOp) -> String {
                 " ready without playback"
             },
         ),
+        SceneOp::TvInput { coordinator, .. } => format!("{} selects TV audio", room(coordinator)),
         SceneOp::LineIn {
             coordinator,
             input,
@@ -1406,6 +1426,15 @@ impl Surface {
             .collect();
         sources.extend(native_tracks::resolve(self, def, &households)?);
         sources.extend(line_in::resolve(self, def, &households)?);
+        for (index, group) in def.groups.iter().enumerate() {
+            if group
+                .source
+                .as_ref()
+                .is_some_and(|source| source.kind == "tv_input")
+            {
+                sources.insert(index, tv::resolve(self, &households, &group.coordinator)?);
+            }
+        }
         sources.extend(
             retained
                 .iter()
@@ -1416,7 +1445,9 @@ impl Surface {
             if let Some(saved) = retained.get(&index) {
                 // A retained source is not resolved from a later favorite or
                 // catalog, and an omitted intent keeps its original semantics.
-                group.playing = def.groups[index].playing.or(saved.playing);
+                if !matches!(saved.source, SceneSource::TvInput { .. }) {
+                    group.playing = def.groups[index].playing.or(saved.playing);
+                }
                 continue;
             }
             if let SceneSource::Dj {
@@ -1434,6 +1465,15 @@ impl Surface {
                 .map_err(Failure::from)
                 .inspect_err(|f| self.notice(f))?;
             let favorite = favorites::find(&found, name)?;
+            if favorite
+                .uri
+                .as_deref()
+                .is_some_and(fsonos_core::tv_input::is_tv_input_uri)
+            {
+                return Err(Failure::invalid(
+                    "select the tv_input scene source to save a TV input",
+                ));
+            }
             name.clone_from(&favorite.title);
             uri.clone_from(&favorite.uri);
         }
@@ -2008,7 +2048,8 @@ fn op_tool(op: &SceneOp) -> &'static str {
         SceneOp::Mute { .. } => "mute",
         SceneOp::Favorite { .. } => "play_favorite",
         SceneOp::SonosPlaylist { .. } | SceneOp::SonosPlaylistTracks { .. } => "play_favorite",
-        SceneOp::LineIn { .. }
+        SceneOp::TvInput { .. }
+        | SceneOp::LineIn { .. }
         | SceneOp::Uri { .. }
         | SceneOp::Tracks { .. }
         | SceneOp::Play { .. } => "play",
@@ -2080,6 +2121,7 @@ fn op_subject(households: &[HouseholdState], op: &SceneOp) -> String {
         SceneOp::Favorite { coordinator, .. }
         | SceneOp::SonosPlaylist { coordinator, .. }
         | SceneOp::SonosPlaylistTracks { coordinator, .. }
+        | SceneOp::TvInput { coordinator, .. }
         | SceneOp::LineIn { coordinator, .. }
         | SceneOp::Uri { coordinator, .. }
         | SceneOp::Tracks { coordinator, .. }
