@@ -65,7 +65,7 @@ fn household(s2: bool) -> HouseholdState {
 }
 
 struct Rig {
-    surface: Surface,
+    surface: Arc<Surface>,
     houses: Arc<Mutex<Vec<HouseholdState>>>,
     surveys: Arc<AtomicUsize>,
 }
@@ -90,7 +90,7 @@ impl Rig {
             Box::new(|| Some("http://192.0.2.1:3400".into())),
         ));
         Self {
-            surface,
+            surface: Arc::new(surface),
             houses,
             surveys,
         }
@@ -185,7 +185,8 @@ fn changed_aliases_cannot_redirect_reviewed_announcement_admission() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("aliases.toml");
     std::fs::write(&path, "[aliases]\nnotice = ['Kitchen']\n").unwrap();
-    rig.surface = rig.surface.with_aliases_file(path.clone());
+    let surface = Arc::into_inner(rig.surface).expect("the new test rig owns its surface");
+    rig.surface = Arc::new(surface.with_aliases_file(path.clone()));
     let request = rig.request(&["notice"]);
     std::fs::write(&path, "[aliases]\nnotice = ['Office']\n").unwrap();
     rig.assert_refused(&request, ErrorCode::NotCoordinator);
