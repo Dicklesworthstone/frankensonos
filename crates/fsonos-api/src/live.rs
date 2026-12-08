@@ -84,13 +84,23 @@ pub fn vanished(failure: Failure, snapshot: &Snapshot) -> Failure {
 /// The track a player's events describe, or `None` when it is on nothing.
 #[must_use]
 pub fn track(playback: &PlayerPlayback, now: Instant) -> Option<TrackDto> {
-    let uri = playback.track_uri.clone().filter(|u| !u.is_empty())?;
+    let track_uri = playback.track_uri.as_deref().filter(|u| !u.is_empty());
     let meta = playback.now_playing.as_ref();
+    let title = meta.map(|m| m.title.as_str()).filter(|s| !s.is_empty());
+    if let Some(media) = playback.media_uri.as_deref()
+        && let Some(tv) = TrackDto::from_tv_input(media, title.filter(|_| track_uri == Some(media)))
+    {
+        return Some(tv);
+    }
+    let uri = track_uri?;
+    if let Some(tv) = TrackDto::from_tv_input(uri, title) {
+        return Some(tv);
+    }
     Some(TrackDto {
-        title: TrackDto::source_title(&uri, meta.map(|m| m.title.as_str())),
+        title: title.map(str::to_owned),
         creator: meta.and_then(|m| m.creator.clone()),
         album: meta.and_then(|m| m.album.clone()),
-        uri,
+        uri: uri.to_owned(),
         duration_secs: playback.duration_secs,
         position_secs: playback.position_at(now),
         queue_position: playback.queue_position.filter(|p| *p > 0),
@@ -377,6 +387,27 @@ mod tests {
         // Other failures pass through.
         let other = Failure::new(ErrorCode::NotReady, "x");
         assert_eq!(vanished(other.clone(), &snapshot), other);
+    }
+
+    #[test]
+    fn live_tv_selection_takes_precedence_over_the_previous_track() {
+        let mut playback = PlayerPlayback::default();
+        let tv = "x-sonos-htastream:RINCON_TEST:spdif";
+        playback.media_uri = Some(tv.into());
+        playback.track_uri = Some("x-file-cifs://music/last.flac".into());
+        playback.now_playing = Some(fsonos_core::playback::NowPlaying {
+            title: "Last song".into(),
+            ..Default::default()
+        });
+        playback.queue_position = Some(3);
+        playback.duration_secs = Some(240);
+        let observed = track(&playback, Instant::now()).unwrap();
+        assert_eq!(observed.uri, tv);
+        assert_eq!(observed.title.as_deref(), Some("TV audio"));
+        assert_eq!(observed.queue_position, None);
+        assert_eq!(observed.duration_secs, None);
+        playback.track_uri = None;
+        assert_eq!(track(&playback, Instant::now()), Some(observed));
     }
 
     #[test]

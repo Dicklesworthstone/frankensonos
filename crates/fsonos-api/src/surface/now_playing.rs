@@ -136,18 +136,23 @@ impl Surface {
         player: &Player,
         group: Option<&PlayerPlayback>,
     ) -> (Option<TrackDto>, Option<String>) {
-        match group {
-            Some(group) if group.track_uri.is_some() => {
-                (crate::live::track(group, Instant::now()), None)
+        if let Some(track) = group.and_then(|g| crate::live::track(g, Instant::now())) {
+            return (Some(track), None);
+        }
+        match fsonos_proto::control::get_position_info(&*self.transport, player.ip) {
+            Ok(position) => {
+                let track = TrackDto::from_position(&position).or_else(|| {
+                    let media =
+                        fsonos_proto::control::get_media_info(&*self.transport, player.ip).ok()?;
+                    TrackDto::from_tv_input(&media.uri, None)
+                });
+                (track, None)
             }
-            _ => match fsonos_proto::control::get_position_info(&*self.transport, player.ip) {
-                Ok(position) => (TrackDto::from_position(&position), None),
-                Err(error) => {
-                    let failure = Failure::from(error);
-                    self.notice(&failure);
-                    (None, Some(failure.detail))
-                }
-            },
+            Err(error) => {
+                let failure = Failure::from(error);
+                self.notice(&failure);
+                (None, Some(failure.detail))
+            }
         }
     }
 }
@@ -156,6 +161,23 @@ impl Surface {
 mod tests {
     use super::*;
     use crate::surface::testing::{households, surface};
+
+    #[test]
+    fn selected_tv_is_visible_even_with_no_signal_or_track() {
+        let (surface, _) = surface(
+            "<CurrentTransportState>STOPPED</CurrentTransportState><TrackURI></TrackURI>\
+             <CurrentURI>x-sonos-htastream:RINCON_TEST:spdif</CurrentURI>",
+            households(),
+        );
+        let report = surface.now_playing(&Client::Cli).unwrap();
+        for group in report.groups {
+            let track = group.track.unwrap();
+            assert_eq!(track.title.as_deref(), Some("TV audio"));
+            assert_eq!(track.queue_position, None);
+            assert_eq!(track.position_secs, None);
+            assert_eq!(group.zone.transport_state, "stopped");
+        }
+    }
 
     #[test]
     fn missing_coordinator_does_not_hide_the_other_households_music() {

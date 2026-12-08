@@ -101,14 +101,23 @@ pub struct TrackDto {
 }
 
 impl TrackDto {
-    pub(crate) fn source_title(uri: &str, reported: Option<&str>) -> Option<String> {
-        reported
-            .filter(|title| !title.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                uri.starts_with("x-sonos-htastream:")
-                    .then(|| "TV audio".to_owned())
-            })
+    /// TV can stay selected without a signal. Its renderer has no music queue
+    /// position or seekable clock, even if GetPositionInfo returns counters.
+    pub(crate) fn from_tv_input(uri: &str, title: Option<&str>) -> Option<Self> {
+        uri.starts_with("x-sonos-htastream:").then(|| Self {
+            title: Some(
+                title
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("TV audio")
+                    .to_owned(),
+            ),
+            creator: None,
+            album: None,
+            uri: uri.to_owned(),
+            duration_secs: None,
+            position_secs: None,
+            queue_position: None,
+        })
     }
 
     /// The track in `position`, or `None` when the group is on nothing.
@@ -118,8 +127,12 @@ impl TrackDto {
             return None;
         }
         let meta = position.metadata.as_ref();
+        let title = meta.map(|m| m.title.as_str()).filter(|s| !s.is_empty());
+        if let Some(tv) = Self::from_tv_input(&position.uri, title) {
+            return Some(tv);
+        }
         Some(Self {
-            title: Self::source_title(&position.uri, meta.map(|m| m.title.as_str())),
+            title: title.map(str::to_owned),
             creator: meta.and_then(|m| m.creator.clone()),
             album: meta.and_then(|m| m.album.clone()),
             uri: position.uri.clone(),
@@ -465,11 +478,17 @@ mod tests {
         assert_eq!(TrackDto::from_position(&idle), None);
         let tv_uri = "x-sonos-htastream:RINCON_TEST:spdif";
         assert_eq!(
-            TrackDto::source_title(tv_uri, None).as_deref(),
+            TrackDto::from_tv_input(tv_uri, None)
+                .unwrap()
+                .title
+                .as_deref(),
             Some("TV audio")
         );
         assert_eq!(
-            TrackDto::source_title(tv_uri, Some("TV")).as_deref(),
+            TrackDto::from_tv_input(tv_uri, Some("TV"))
+                .unwrap()
+                .title
+                .as_deref(),
             Some("TV")
         );
         let stream = PositionInfo {
