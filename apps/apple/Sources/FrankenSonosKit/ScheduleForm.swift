@@ -4,7 +4,7 @@ import Foundation
 /// when the playback sidebar moves to a different household. Refreshes never
 /// clear a draft or turn it into a stored schedule.
 public struct ScheduleForm: Equatable, Sendable {
-    public enum Action: String, CaseIterable, Sendable { case dj, pause, volume, scene }
+    public enum Action: String, CaseIterable, Sendable { case dj, pause, volume, scene, tvInput = "tv_input" }
     public enum Frequency: String, CaseIterable, Sendable { case weekly, once }
     public var action: Action = .dj
     public var frequency: Frequency = .weekly
@@ -34,6 +34,11 @@ public struct ScheduleForm: Equatable, Sendable {
             case .dj:
                 let name = mood.trimmingCharacters(in: .whitespacesAndNewlines)
                 scheduled = .djStart(room: room, mood: name.isEmpty ? nil : name)
+            case .tvInput:
+                guard zones.contains(where: { $0.id == room }) else {
+                    throw ContractError.invalid("Choose the TV-connected room that leads its group.")
+                }
+                scheduled = .tvInput(room: room)
             case .pause: scheduled = .pause(room: room, fadeSecs: UInt32(try Self.number(fadeSeconds, maximum: 600)))
             case .volume: scheduled = .volume(room: room, level: try Self.number(volume, maximum: 100))
             case .scene: throw ContractError.invalid("Choose a currently loaded saved scene.")

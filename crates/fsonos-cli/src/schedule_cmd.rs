@@ -54,14 +54,14 @@ pub enum ScheduleCommand {
     /// `fsonos schedule add "weekdays 07:30" dj start Kitchen`,
     /// `... "daily 08:00" dj start all@S2 --mood bright`,
     /// `... "in 45m" pause Bedroom --fade 2m`, `... "daily 22:00" volume
-    /// Kitchen 15`, `... "sat 09:00" scene brunch`,
+    /// Kitchen 15`, `... "daily 19:00" tv-input Living Room`, `... "sat 09:00" scene brunch`,
     /// `... "weekdays 08:15" say "Time to leave" --rooms Kitchen,Office`.
     Add {
         /// When: "in 45m", an RFC 3339 time, "daily 22:30", "weekdays 07:30",
         /// "weekends 09:00", "sat,sun 09:00", "mon-fri 07:00" (local time).
         when: String,
         /// What: dj start <room|alias|all> [DJ direction flags] | pause <room> [--fade <duration>] |
-        /// volume <room> <0-100> | scene <name> |
+        /// tv-input <room> | volume <room> <0-100> | scene <name> |
         /// say <text> [--rooms <rooms>] [--voice <voice>] [--volume <0-100>] |
         /// chime <bell|beep|rise> [--rooms <rooms>] [--volume <0-100>].
         #[arg(
@@ -261,7 +261,7 @@ fn take_option(words: &mut Vec<&str>, flag: &str) -> Result<Option<String>, Fail
 
 /// The request `fsonos schedule add <when> <action...>` stands for: `dj
 /// start <room> [DJ direction flags]`, `pause <room> [--fade <duration>]`,
-/// `volume <room> <0-100>`, or `scene [apply] <name>`. A room or scene
+/// `tv-input <room>`, `volume <room> <0-100>`, or `scene [apply] <name>`. A room or scene
 /// name may be several words. Speech and chimes use the same options as
 /// the immediate `say` and `chime` commands.
 pub fn schedule_request(when: &str, action: &[String]) -> Result<ScheduleRequest, Failure> {
@@ -301,6 +301,11 @@ pub fn schedule_request(when: &str, action: &[String]) -> Result<ScheduleRequest
     };
     let named = |words: &[&str]| Some(words.join(" "));
     match words.as_slice() {
+        ["tv-input" | "tv", room @ ..] if !room.is_empty() && !room.iter().any(|w| w.starts_with("--")) => {
+            let request = req("tv_input", named(room), None);
+            request.validate()?;
+            Ok(request)
+        }
         ["pause", room @ ..] if !room.is_empty() => Ok(req("pause", named(room), None)),
         ["volume", room @ .., level] if !room.is_empty() => {
             let volume = level.parse::<i64>().map_err(|_| {
@@ -322,7 +327,7 @@ pub fn schedule_request(when: &str, action: &[String]) -> Result<ScheduleRequest
             action.join(" ")
         ))
         .with_hint(
-            "Use: dj start <room> | pause <room> [--fade 2m] | volume <room> <0-100> | \
+            "Use: dj start <room> | tv-input <room> | pause <room> [--fade 2m] | volume <room> <0-100> | \
              scene <name> | say <text> [--rooms <rooms>] | chime <bell|beep|rise>.",
         )),
     }
@@ -598,6 +603,16 @@ mod tests {
             ),
             ("pause", Some("Bedroom"), Some(120))
         );
+        let tv = add("daily 19:00", "tv-input Living Room@S2").unwrap();
+        assert_eq!(tv.action, "tv_input");
+        assert_eq!(tv.zone.as_deref(), Some("Living Room@S2"));
+        for bad in [
+            "tv-input",
+            "tv-input Living Room --fade 15s",
+            "tv-input Den --volume 15",
+        ] {
+            assert!(add("daily 19:00", bad).is_err(), "{bad}");
+        }
         let volume = add("daily 22:00", "volume Living Room 15").unwrap();
         assert_eq!(
             (volume.zone.as_deref(), volume.volume),

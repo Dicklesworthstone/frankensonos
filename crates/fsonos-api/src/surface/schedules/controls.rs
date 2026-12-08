@@ -23,6 +23,7 @@ pub(super) struct PreparedControl {
 }
 
 pub(super) fn prepare(
+    transport: &dyn Transport,
     rooms: &Rooms<'_>,
     action: &ScheduleAction,
 ) -> Result<PreparedControl, Failure> {
@@ -32,6 +33,11 @@ pub(super) fn prepare(
             &ZoneRequest { zone: room.clone() },
             TransportAction::Pause,
         )?,
+        ScheduleAction::TvInput { room } => {
+            vec![super::super::tv_input::plan_tv_input(
+                transport, rooms, room,
+            )?]
+        }
         ScheduleAction::Volume { room, level } => plan::plan_volume_set(
             rooms,
             &VolumeRequest {

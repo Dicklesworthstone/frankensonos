@@ -4,7 +4,7 @@ FrankenSonos can change a saved routine's time, destination and action in place.
 The routine keeps its id, creator, creation time and enabled/paused state. An
 edit changes future occurrences without running an action on the speakers.
 This supports all existing actions: DJ starts and directions, pauses and fades,
-room volumes, saved scenes, speech and chimes.
+TV input selection, room volumes, saved scenes, speech and chimes.
 
 A scheduled scene checks the current saved scene and the routine together when
 claiming each occurrence. Editing or deleting the scene before that claim keeps
@@ -17,8 +17,8 @@ Later scene edits take effect on future runs.
 Open schedules in the phone remote or **Routines** in the dashboard, refresh the
 stored list, and choose **Edit routine** or **Edit** on the routine to change.
 The editor fills in its current time and complete action. Both views support
-all five action types and let you change the type while retaining the same
-routine id. The dashboard's **New routine** form also supports all five types.
+the same actions for creating and editing routines. Changing an action keeps the
+routine id.
 
 DJ routines can select a saved room alias, `here`, the whole house or one
 household. Review lists all currently resolved groups and members before saving
@@ -54,7 +54,7 @@ on a saved routine. Edit its house-local weekly days/time or its explicit one-ti
 date and offset, then choose **Review time change**. The review shows the old and
 new times with the unchanged action, target, creator and paused state.
 
-Time edits retain the complete stored action for DJ, pause, volume, scene and
+Time edits retain the complete stored action for DJ, pause, TV input, volume, scene and
 announcement routines. Saved aliases and whole-house targets stay exact, DJ
 constraints and lifetimes retain their stored seconds, and omitted announcement
 volume stays omitted so the daemon's default still applies. This native editor
@@ -76,7 +76,7 @@ routine again before starting a new edit. Changing a routine's time keeps it
 paused if it was paused, and cannot replay a missed occurrence. A changed
 one-time routine must choose a future time according to the daemon.
 
-The native regression cases cover all five retained actions, exact revisions,
+The native regression cases cover the retained actions, exact revisions,
 occurrence races, legacy reads, paused ownership, invalid times, lost replies,
 contradictory receipts and cancellation. These additions require the Apple SDK
 workflow for execution; the local executor became unavailable before Swift
@@ -237,7 +237,7 @@ scenario exercises guarded pause, resume and removal through both daemon and
 direct modes.
 
 `scripts/test-schedule-editing.cjs` exercises both browser views, shared forms,
-exact action preservation, all five updates through a loopback HTTP fixture,
+exact action preservation, action updates through a loopback HTTP fixture,
 conflicting observations, response validation and recovery without replay.
 The Linux workflow runs this alongside the existing schedule regressions.
 

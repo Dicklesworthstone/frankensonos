@@ -74,6 +74,7 @@ mod tests {
             ),
             (vec!["pause", "Den@S2", "--fade", "30s"], "pause"),
             (vec!["volume", "Den@S2", "17"], "volume"),
+            (vec!["tv-input", "Den@S2"], "tv_input"),
             (vec!["scene", "Evening"], "apply_scene"),
             (
                 vec!["say", "Time for tea", "--rooms", "Den@S2", "--volume", "20"],

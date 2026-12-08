@@ -77,6 +77,19 @@ function element(tag, attrs = {}, ...children) {
 }
 
 for (const surface of ['phone', 'dashboard']) {
+  test(`${surface}: saving a TV routine selects the lead room and only writes the schedule`, async () => {
+    const f = fixture(surface, [], 'tv_input');
+    const reviewed = await f.review('Lead@S1');
+    assert.deepEqual(f.control.state.options.rooms.map(room => room.target), ['Lead@S1', 'Lead@S2', 'Kitchen@S2']);
+    assert.deepEqual(reviewed.body, { when: 'weekdays 07:30', action: 'tv_input', zone: 'Lead@S1' });
+    const preview = S.routineTargets(reviewed, element).textContent;
+    assert.match(preview, /TV audio · Lead@S1/);
+    assert.match(preview, /Guest/);
+    assert.equal(f.writes().length, 0);
+    assert.equal(await f.apply(reviewed), true, f.control.state.message);
+    assert.deepEqual(f.writes().map(({ url, body }) => ({ url, body })), [{ url: '/schedules', body: reviewed.body }]);
+  });
+
   test(`${surface}: DJ routines offer aliases and household sets and review complete deduplicated groups`, async () => {
     const f = fixture(surface), pending = await f.review();
     const choices = f.control.state.options.rooms.map(item => item.target);

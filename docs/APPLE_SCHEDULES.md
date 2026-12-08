@@ -22,6 +22,10 @@ retarget it. Playback grouping is resolved at run time; scheduled volume changes
 target the named room. A DJ mood may be left blank to follow the house program.
 The daemon validates named moods and applies the creator's current policy.
 
+Choose **Select TV audio** and the room connected to the TV to schedule a source
+switch. That room must lead its group. The daemon checks for a TV input when
+you save the routine and again when it runs.
+
 For a scene, select its saved name. The review includes the currently saved
 whole-house definition, re-read before creation. The schedule stores the name,
 not a frozen definition: later runs apply the scene as saved then. A failed scene
@@ -70,7 +74,7 @@ still get a fresh preflight, regardless of the displayed list's age.
 
 Run `swift test --package-path apps/apple -Xswiftc -warnings-as-errors`.
 Twenty-one production-client/actor tests and seventeen form/screen tests cover
-all four creation actions, pause/resume/remove, exact request fields, unchanged
+schedule creation, pause/resume/remove, exact request fields, unchanged
 house-local times under a Tokyo client time zone, full-width IDs, malformed and
 3,200 mutated date strings, unavailable speakers, changed scenes/definitions,
 failed reads, cancellation, shared playback serialization, delayed outcomes and

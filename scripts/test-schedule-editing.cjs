@@ -14,6 +14,7 @@ async function settled(predicate) {
 }
 const definitions = {
   dj_start: { zone: 'Study@SIM_S2', mood: 'calm', direction: { constraints: { include_artists: ['Synthetic artist'] }, for_secs: 17 } },
+  tv_input: { zone: 'Study@SIM_S2' },
   pause: { zone: 'all', fade_secs: null },
   volume: { zone: 'upstairs', volume: 26 },
   apply_scene: { scene: 'Morning fixture' },
@@ -162,7 +163,7 @@ for (const surface of ['phone', 'dashboard']) {
     if (action === 'dj_start') assert.deepEqual(pending.body.direction, original.direction);
   });
 
-  test(`${surface}: verified same-definition edits of all five actions exclude their own ID from duplicate checks`, async () => {
+  test(`${surface}: verified same-definition edits of all supported actions exclude their own ID from duplicate checks`, async () => {
     for (const action of Object.keys(definitions)) {
       const f = await fixture(surface, { rows: [row(action)] }).ready(), pending = await edit(f, 21, null);
       assert.equal(await f.apply(pending), true, f.control.state.message); assert.equal(f.control.state.result.row.revision, 'opaque-version-A');
@@ -366,7 +367,11 @@ test('dashboard DOM opens every saved action in the shared form and shows retain
     const click = key => { const target = controls().find(node => node.getAttribute('data-routine-focus') === key); assert.ok(target, key); target.fire('click'); };
     click('edit-21'); await settled(() => f.control.state.options);
     assert.equal(f.document.getElementById('routine-action').value, action);
-    assert.equal(f.document.getElementById('routine-action').children.length, 5);
+    assert.equal(f.document.getElementById('routine-action').children.length, Object.keys(definitions).length);
+    if (action === 'tv_input') {
+      assert.equal(f.document.getElementById('routine-zone').value, 'Study@SIM_S2');
+      assert.doesNotMatch(f.document.getElementById('routine-zone').textContent, /Hall|Everywhere/);
+    }
     if (action === 'volume') assert.match(f.document.getElementById('routine-zone').textContent, /Saved target/);
     if (action === 'pause') {
       assert.equal(f.document.getElementById('routine-zone').value, 'all');
@@ -417,7 +422,7 @@ test('phone DOM edits the exact stored routine and retains draft text after an u
   } finally { global.document = prior; }
 });
 
-test('real loopback HTTP uses POST /schedules/update with the exact nested revision contract for all five actions', async () => {
+test('real loopback HTTP uses POST /schedules/update with the exact nested revision contract for all supported actions', async () => {
   let handler;
   const server = http.createServer(async (req, res) => {
     try {

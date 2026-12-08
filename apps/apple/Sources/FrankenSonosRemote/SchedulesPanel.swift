@@ -9,8 +9,11 @@ import FrankenSonosKit
     @State private var timeEditProblem: String?
     private var model: RemoteModel { bridge.model }
     private var rooms: [RoomID] {
-        Array(Set(model.house?.snapshot?.zones.flatMap { Array($0.rooms) } ?? []))
-            .sorted { $0.address < $1.address }
+        let zones = model.house?.snapshot?.zones ?? []
+        if model.scheduleForm.action == .tvInput {
+            return zones.map(\.id).sorted { $0.address < $1.address }
+        }
+        return Array(Set(zones.flatMap { Array($0.rooms) })).sorted { $0.address < $1.address }
     }
 
     var body: some View {
@@ -22,7 +25,7 @@ import FrankenSonosKit
                     .font(.caption).foregroundStyle(.secondary)
                 if model.schedules.isEmpty {
                     EmptyMusicState(title: "Make music part of your routine", systemImage: "calendar",
-                                    detail: "Create a schedule below to start your DJ, pause music, adjust a room’s volume or apply a saved scene.")
+                                    detail: "Create a schedule below to start your DJ, select TV audio, pause music, adjust a room’s volume or apply a saved scene.")
                 }
             } else if !model.panelLoading {
                 Text("Schedules are not available. Refresh before creating or changing one.")
@@ -149,6 +152,7 @@ import FrankenSonosKit
         VStack(alignment: .leading, spacing: 10) {
             Picker("Action", selection: field(\.action)) {
                 Text("Start DJ").tag(ScheduleForm.Action.dj)
+                Text("Select TV audio").tag(ScheduleForm.Action.tvInput)
                 Text("Pause music").tag(ScheduleForm.Action.pause)
                 Text("Set room volume").tag(ScheduleForm.Action.volume)
                 Text("Apply house scene").tag(ScheduleForm.Action.scene)
@@ -172,7 +176,7 @@ import FrankenSonosKit
                     }
                     ForEach(rooms) { room in Text(room.address).tag(Optional(room)) }
                 }
-                if let selected = model.selectedRoom {
+                if let selected = model.selectedRoom, rooms.contains(selected) {
                     Button("Use selected room: \(selected.address)") {
                         var form = model.scheduleForm; form.room = selected; model.updateScheduleForm(form)
                     }
@@ -186,9 +190,11 @@ import FrankenSonosKit
                 case .volume:
                     TextField("Volume, 0–100", text: field(\.volume)).textFieldStyle(.roundedBorder)
                         .accessibilityLabel("Scheduled room volume, zero to one hundred")
-                case .scene: EmptyView()
+                case .tvInput, .scene: EmptyView()
                 }
-                Text("The named room stays fixed in this draft. Playback grouping is resolved by the daemon when the schedule runs; volume targets this room.")
+                Text(model.scheduleForm.action == .tvInput ?
+                     "Choose the room connected to the TV. It must lead its group when the routine runs." :
+                     "The named room stays fixed in this draft. Playback grouping is resolved by the daemon when the schedule runs; volume targets this room.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.disabled(!model.canSchedule)

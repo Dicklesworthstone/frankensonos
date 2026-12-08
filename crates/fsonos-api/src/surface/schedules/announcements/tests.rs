@@ -126,7 +126,7 @@ fn invalid_recipes_and_conflicting_action_fields_fail_before_io() {
         let req: ScheduleRequest = serde_json::from_value(value_with_conflict).unwrap();
         assert!(req.validate().unwrap_err().detail.contains(name));
     }
-    for kind in ["pause", "volume", "dj_start", "apply_scene"] {
+    for kind in ["pause", "tv_input", "volume", "dj_start", "apply_scene"] {
         let mut req = chime(&["Room0"]);
         req.action = kind.into();
         assert!(req.validate().unwrap_err().detail.contains("announcement"));

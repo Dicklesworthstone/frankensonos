@@ -9,6 +9,9 @@ Choose **New routine**, then choose an action and an explicit destination:
 - **Start the DJ:** a room, saved alias, `all` / `everywhere`, or `all@S1` /
   `all@S2`, with an optional mood; leaving the mood automatic uses the daemon's
   time-of-day program.
+- **Select TV audio** and choose the TV-connected room. The room must lead its
+  group. The daemon checks for a TV input before saving the routine and again
+  when the routine runs. Grouped rooms follow the TV source.
 - **Apply a scene:** an existing scene, including one that loads a native saved
   Sonos playlist or an ordered selection of tracks and episodes. The review
   includes the scene's group, source, volume and mute definition, a native

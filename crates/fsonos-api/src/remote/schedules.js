@@ -35,7 +35,7 @@ const SchedulesRemote = (() => {
     }
     const fields = {
       dj_start: ['zone', 'mood', 'direction'], pause: ['zone', 'fade_secs'],
-      volume: ['zone', 'volume'], apply_scene: ['scene'], announce: ['announcement'],
+      volume: ['zone', 'volume'], tv_input: ['zone'], apply_scene: ['scene'], announce: ['announcement'],
     };
     if (!Object.hasOwn(fields, value.action)) throw new Error('This schedule action is not supported by this remote.');
     for (const field of ['zone', 'mood', 'direction', 'scene', 'volume', 'fade_secs', 'announcement']) {
@@ -79,8 +79,8 @@ const SchedulesRemote = (() => {
   }
 
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-  const ACTIONS = { dj_start: 'Start the DJ', apply_scene: 'Apply a scene', volume: 'Set room volume', pause: 'Pause rooms', announce: 'Make an announcement' };
-  const resolvesRooms = action => action === 'dj_start' || action === 'pause' || action === 'volume';
+  const ACTIONS = { dj_start: 'Start the DJ', apply_scene: 'Apply a scene', volume: 'Set room volume', pause: 'Pause rooms', tv_input: 'Select TV audio', announce: 'Make an announcement' };
+  const resolvesRooms = action => ['dj_start', 'pause', 'volume', 'tv_input'].includes(action);
   const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const draftOf = (action) => ({ action, cadence: 'weekdays', time: '07:30', days: [],
     delay: '45m', at: '', zone: '', scene: '', mood: '', volume: '20', fade_secs: '0',
@@ -319,6 +319,7 @@ const SchedulesRemote = (() => {
         unresolved: errorText(error) });
     }
     const resolution = roomSetsApi().resolutionOf(value, destination.target);
+    if (action === 'tv_input') roomSetsApi().tvRoom(resolution);
     if (typeof value.revision !== 'string' || !/^[a-f0-9]{64}$/.test(value.revision)) {
       throw new Error('Refresh from an updated daemon that can review the physical destination.');
     }
@@ -334,7 +335,9 @@ const SchedulesRemote = (() => {
   async function choices(call, action, retained = null, target = null) {
     if (action === 'apply_scene') return { scenes: scenesOf(await call('scheduleScenes')), rooms: [], moods: [] };
     if (resolvesRooms(action)) {
-      const suggestions = roomSetsApi().suggestionsOf(await call('scheduleRooms'));
+      const suggestions = action === 'tv_input'
+        ? roomsOf(await call('scheduleZones')).filter(room => room.lead).map(room => ({ query: room.target, label: room.roomLabel }))
+        : roomSetsApi().suggestionsOf(await call('scheduleRooms'));
       const rooms = suggestions.map(item => {
         const target = item.query === 'everywhere' ? 'all' : item.query;
         return Object.freeze({ target, lead: true, label: item.label, roomLabel: item.label,
@@ -426,6 +429,7 @@ const SchedulesRemote = (() => {
     }
     const label = draft.action === 'apply_scene' ? `scene “${destination.name}”`
       : draft.action === 'announce' ? announcementDescription(body.announcement)
+      : draft.action === 'tv_input' ? destination.roomLabel
       : draft.action === 'volume' ? `${destination.roomLabel} to ${body.volume}`
         : draft.action === 'dj_start' ? `${destination.label}; ${body.direction == null
           ? `DJ · ${body.mood || 'automatic time-of-day program'} (legacy start behavior retained)`
@@ -831,6 +835,9 @@ const SchedulesRemote = (() => {
       form.append(targets, field('Announcement volume (0–100; blank keeps the default)', 'announcement_volume', { type: 'number', min: 0, max: 100, step: 1 }),
         el('p', { text: 'Each run announces in the selected rooms and restores their music. House volume limits apply when it runs. Speech uses the daemon host’s configured local speech engine.' }));
     }
+    else if (d.action === 'tv_input') form.append(select('TV-connected room', 'zone', [['', 'Choose a room…'],
+      ...(options?.rooms || []).map(room => [room.target, room.roomLabel])]),
+      el('p', { text: 'Choose the room connected to your TV. It must lead its group when the routine runs.' }));
     else form.append(select(d.action === 'volume' ? 'Volume rooms or saved set' : d.action === 'dj_start' ? 'DJ rooms or saved set' : 'Pause rooms or saved set', 'zone', [['', 'Choose a destination…'],
       ...(options?.rooms || []).map((v) => [v.target, d.action === 'volume' ? v.roomLabel : v.label])]),
       el('p', { text: d.action === 'volume' ? 'Choose a room, saved alias, all rooms, or one household. Each selected room gets its own volume adjustment within house limits.'
@@ -860,6 +867,13 @@ const SchedulesRemote = (() => {
     if (!resolvesRooms(planned.body.action)) return null;
     const dj = planned.body.action === 'dj_start', volume = planned.body.action === 'volume';
     const destination = planned.destination, view = destination.resolution;
+    if (planned.body.action === 'tv_input') {
+      return el('section', { class: 'routine-targets', 'aria-label': 'TV input destination' },
+        el('h4', { text: 'TV audio · ' + planned.body.zone }),
+        el('p', { text: view ? 'Currently grouped rooms: ' + view.groups[0].members.map(room => room.room).join(', ')
+          : 'This room is currently unavailable.' }),
+        el('p', { text: 'When the routine runs, its group switches to this room’s TV input.' }));
+    }
     const creatorDefault = planned.action === 'update'
       && (view?.matched === 'here' || planned.body.zone.trim().toLowerCase() === 'here');
     const node = el('section', { class: 'routine-targets',

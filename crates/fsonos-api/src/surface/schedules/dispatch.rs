@@ -241,9 +241,11 @@ fn ready(surface: &Surface, schedule: &Schedule) -> Result<Option<PreparedRun>, 
             surface.scene_sources_ready(&client, &scene, &households)?;
             Ok(Some(PreparedRun::Scene(row)))
         }
-        ScheduleAction::Pause { room, fade_secs: 0 } | ScheduleAction::Volume { room, .. } => {
+        ScheduleAction::TvInput { room }
+        | ScheduleAction::Pause { room, fade_secs: 0 }
+        | ScheduleAction::Volume { room, .. } => {
             targets_ready(&rooms, room)?;
-            controls::prepare(&rooms, &schedule.action)
+            controls::prepare(&*surface.transport, &rooms, &schedule.action)
                 .map(|prepared| Some(PreparedRun::Control(prepared)))
         }
         ScheduleAction::Pause { room, .. } => {

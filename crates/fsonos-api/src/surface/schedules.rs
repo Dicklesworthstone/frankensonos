@@ -347,7 +347,8 @@ pub struct ScheduleRequest {
     /// Wall times are the house's local time.
     pub when: String,
     /// What it does: `dj_start` (zone), `pause` (zone, optional fade_secs),
-    /// `volume` (zone, volume), `apply_scene` (scene), or `announce` (announcement).
+    /// `tv_input` (one home theater zone), `volume` (zone, volume),
+    /// `apply_scene` (scene), or `announce` (announcement).
     pub action: String,
     /// Its room target (every action but apply_scene and announce). DJ starts,
     /// pauses (including fades) and volume accept an alias or `all` / `all@S2`.
@@ -456,6 +457,16 @@ impl ScheduleRequest {
                 ])?;
                 self.dj_action(zone()?)
             }
+            "tv_input" => {
+                refuse(&[
+                    ("scene", scene_set),
+                    ("mood", mood_set),
+                    ("direction", self.direction.is_some()),
+                    ("volume", volume_set),
+                    ("fade_secs", fade_set),
+                ])?;
+                Ok(ScheduleAction::TvInput { room: zone()? })
+            }
             "pause" => {
                 refuse(&[
                     ("scene", scene_set),
@@ -513,7 +524,7 @@ impl ScheduleRequest {
             }
             _ => Err(
                 Failure::invalid(format!("{:?} is not a schedule action", self.action))
-                    .with_hint("Use dj_start, pause, volume, apply_scene or announce."),
+                    .with_hint("Use dj_start, pause, tv_input, volume, apply_scene or announce."),
             ),
         }
     }
@@ -537,7 +548,7 @@ pub struct ScheduleDto {
     pub revision: String,
     /// When it runs, as stored: `weekdays 07:30`, or `once <RFC 3339>`.
     pub when: String,
-    /// `dj_start`, `pause`, `volume`, `apply_scene` or `announce`.
+    /// `dj_start`, `pause`, `tv_input`, `volume`, `apply_scene` or `announce`.
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
@@ -593,6 +604,7 @@ impl ScheduleDto {
                 zone = Some(room.clone());
                 volume = Some(*level);
             }
+            ScheduleAction::TvInput { room } => zone = Some(room.clone()),
             ScheduleAction::ApplyScene { name } => scene = Some(name.clone()),
             ScheduleAction::Announce {
                 source,
@@ -638,6 +650,7 @@ fn action_kind(action: &ScheduleAction) -> &'static str {
     match action {
         ScheduleAction::DjStart { .. } => "dj_start",
         ScheduleAction::Pause { .. } => "pause",
+        ScheduleAction::TvInput { .. } => "tv_input",
         ScheduleAction::Volume { .. } => "volume",
         ScheduleAction::ApplyScene { .. } => "apply_scene",
         ScheduleAction::Announce { .. } => "announce",
@@ -647,6 +660,7 @@ fn action_kind(action: &ScheduleAction) -> &'static str {
 /// The tool a run of `action` is, under the house policy.
 fn action_tool(action: &ScheduleAction) -> &'static str {
     match action {
+        ScheduleAction::TvInput { .. } => "play",
         ScheduleAction::Volume { .. } => "set_volume",
         other => action_kind(other),
     }
@@ -679,6 +693,7 @@ pub fn summary(action: &ScheduleAction) -> String {
             "pause {room} after a {} fade",
             span(Duration::from_secs(u64::from(*fade_secs)))
         ),
+        ScheduleAction::TvInput { room } => format!("select TV audio in {room}"),
         ScheduleAction::Volume { room, level } => format!("set {room}'s volume to {level}"),
         ScheduleAction::ApplyScene { name } => format!("apply the scene {name}"),
         ScheduleAction::Announce {
@@ -1621,6 +1636,12 @@ impl Surface {
                     self.check_mood(client, room, mood)?;
                 }
             }
+            ScheduleAction::TvInput { room } => {
+                let households = self.households()?;
+                let aliases = self.aliases();
+                let rooms = room_view(&households, aliases.as_ref(), client);
+                super::tv_input::plan_tv_input(&*self.transport, &rooms, room)?;
+            }
             // Pauses, including faded pauses, and volume may name room sets.
             ScheduleAction::Pause { room, .. } | ScheduleAction::Volume { room, .. } => {
                 self.rooms_of(client, room)?;
@@ -2044,20 +2065,25 @@ fn fire(
                 .control_prepared_dj(&client, "dj_start", prepared)
                 .and_then(scheduled_control_result)
         }
-        ScheduleAction::Pause { fade_secs: 0, .. } => {
+        ScheduleAction::Pause { fade_secs: 0, .. } | ScheduleAction::TvInput { .. } => {
             let Some(PreparedRun::Control(prepared)) = prepared else {
                 return Err(Failure::new(
                     ErrorCode::Internal,
-                    "scheduled pause has no admitted audience",
+                    "scheduled control has no admitted audience",
                 ));
             };
             surface
                 .control_prepared_set(
                     &client,
-                    "pause",
+                    action_tool(&schedule.action),
                     &prepared.households,
                     prepared.commands,
-                    super::set_runs::Execution::Scheduled,
+                    if matches!(schedule.action, ScheduleAction::TvInput { .. }) {
+                        // Apply playback caps before switching to a source that may already be audible.
+                        super::set_runs::Execution::Reviewed
+                    } else {
+                        super::set_runs::Execution::Scheduled
+                    },
                 )
                 .and_then(scheduled_control_result)
         }
@@ -2526,6 +2552,16 @@ mod tests {
                 fade_secs: 30
             })
         );
+        let tv = ScheduleRequest {
+            zone: Some(" Den@S2 ".into()),
+            ..sched("tv_input")
+        };
+        assert_eq!(
+            tv.action(),
+            Ok(ScheduleAction::TvInput {
+                room: "Den@S2".into()
+            })
+        );
         let volume = ScheduleRequest {
             zone: Some("Patio".into()),
             volume: Some(20),
@@ -2569,6 +2605,15 @@ mod tests {
             ScheduleRequest {
                 fade_secs: Some(601),
                 ..pause.clone()
+            },
+            sched("tv_input"),
+            ScheduleRequest {
+                fade_secs: Some(0),
+                ..tv.clone()
+            },
+            ScheduleRequest {
+                volume: Some(15),
+                ..tv
             },
             sched("reboot"),
         ] {

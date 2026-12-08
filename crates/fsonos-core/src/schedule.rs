@@ -1,4 +1,4 @@
-//! Schedules: apply a scene, start the DJ, pause, set a volume, or announce
+//! Schedules: apply a scene, start the DJ, pause, select TV audio, set a volume, or announce
 //! speech or a chime at set times, once or every week.
 //!
 //! The daemon owns scheduling because Sonos's own alarms can neither start
@@ -354,6 +354,10 @@ pub enum ScheduleAction {
         /// mood-only behavior.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         direction: Option<DjDirection>,
+    },
+    /// Select the named home theater room's TV input.
+    TvInput {
+        room: String,
     },
     /// Pause, fading out over `fade_secs` first.
     Pause {

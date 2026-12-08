@@ -163,6 +163,8 @@ public struct SavedSchedule: Codable, Equatable, Sendable, Identifiable {
         switch action {
         case "dj_start":
             valid = zone.map(scheduleText) == true && scene == nil && volume == nil && fadeSecs == nil && (mood.map(scheduleText) ?? true)
+        case "tv_input":
+            valid = zone.map(scheduleText) == true && scene == nil && mood == nil && volume == nil && fadeSecs == nil
         case "pause":
             valid = zone.map(scheduleText) == true && scene == nil && mood == nil && volume == nil && (fadeSecs ?? 0) <= 600
         case "volume":
@@ -203,17 +205,19 @@ public struct SavedSchedule: Codable, Equatable, Sendable, Identifiable {
 
 public enum ScheduledAction: Equatable, Sendable {
     case djStart(room: RoomID, mood: String?)
+    case tvInput(room: RoomID)
     case pause(room: RoomID, fadeSecs: UInt32)
     case volume(room: RoomID, level: Int)
     case scene(Scene)
 
     public var room: RoomID? {
-        switch self { case .djStart(let room, _), .pause(let room, _), .volume(let room, _): room; case .scene: nil }
+        switch self { case .djStart(let room, _), .pause(let room, _), .tvInput(let room), .volume(let room, _): room; case .scene: nil }
     }
     public var savedScene: Scene? { if case .scene(let scene) = self { scene } else { nil } }
     public var description: String {
         switch self {
         case .djStart(let room, let mood): "Start the DJ at \(room.address)" + (mood.map { " (mood: \($0))" } ?? "")
+        case .tvInput(let room): "Select TV audio in \(room.address)"
         case .pause(let room, let fade): "Pause \(room.address)" + (fade > 0 ? " after a \(fade)-second fade" : "")
         case .volume(let room, let level): "Set \(room.address) to volume \(level)"
         case .scene(let scene): "Apply scene \(scene.name) throughout its saved house scope"
@@ -233,6 +237,8 @@ public enum ScheduledAction: Equatable, Sendable {
                 fields["mood"] = .string(name)
             }
             return fields
+        case .tvInput(let room):
+            return ["action": .string("tv_input"), "zone": .string(room.address)]
         case .pause(let room, let fade):
             guard fade <= 600 else { throw ContractError.invalid("A scheduled pause fade must be at most 600 seconds.") }
             var fields: [String: JSONValue] = ["action": .string("pause"), "zone": .string(room.address)]
@@ -320,6 +326,9 @@ public enum ScheduleCommand: Equatable, Sendable {
         case .add(let draft):
             if let room = draft.action.room {
                 let zones = try await client.zones()
+                if case .tvInput = draft.action, !zones.contains(where: { $0.id == room }) {
+                    throw ContractError.invalid("The scheduled TV room must lead its group. Refresh rooms.")
+                }
                 guard zones.contains(where: { $0.rooms.contains(room) }) else {
                     throw ContractError.invalid("The scheduled room is no longer in its household. Refresh rooms.")
                 }

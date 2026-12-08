@@ -94,7 +94,7 @@ const DashboardRoutines = (() => {
       }
     }
     function beginCreate(action = 'dj_start') {
-      if (!['apply_scene', 'dj_start', 'pause', 'volume', 'announce'].includes(action)) return Promise.resolve(false);
+      if (!['apply_scene', 'dj_start', 'pause', 'volume', 'announce', 'tv_input'].includes(action)) return Promise.resolve(false);
       return loadDraft(S.draftOf(action));
     }
     function beginEdit(id) {

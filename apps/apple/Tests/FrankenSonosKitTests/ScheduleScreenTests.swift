@@ -32,7 +32,7 @@ private final class ScheduleScreenTransport: DaemonTransport, Sendable {
     return model
 }
 
-@Test func scheduleFormHasNoImplicitRoomAndProducesAllFourExactActions() throws {
+@Test func scheduleFormHasNoImplicitRoomAndProducesExactActions() throws {
     let zones = [scheduleZone(), scheduleZone("TEST-B")], scenes = [scheduleTestScene()]
     var form = ScheduleForm()
     #expect(throws: ContractError.self) { try form.draft(zones: zones, scenes: scenes) }
@@ -42,6 +42,10 @@ private final class ScheduleScreenTransport: DaemonTransport, Sendable {
     #expect(try form.draft(zones: zones, scenes: scenes).action == .volume(room: scheduleOtherRoom, level: 40))
     form.action = .pause; form.fadeSeconds = "600"
     #expect(try form.draft(zones: zones, scenes: scenes).action == .pause(room: scheduleOtherRoom, fadeSecs: 600))
+    form.action = .tvInput
+    #expect(try form.draft(zones: zones, scenes: scenes).action == .tvInput(room: scheduleOtherRoom))
+    form.room = RoomID(household: "TEST-B", room: "Hall")
+    #expect(throws: ContractError.self) { try form.draft(zones: zones, scenes: scenes) }
     form.action = .scene; form.scene = scenes[0].name; form.room = nil
     #expect(try form.draft(zones: [], scenes: scenes).action == .scene(scenes[0]))
     form.frequency = .once; form.once = "2028-03-12T07:30:00-04:00"
@@ -83,7 +87,7 @@ private final class ScheduleScreenTransport: DaemonTransport, Sendable {
         try await scheduleScreenWait { model.canManageSchedules }
         #expect(model.scheduleResult?.receipt?.removed == (change == .remove))
     }
-    #expect(await transport.base.writes().count == 7)
+    #expect(await transport.base.writes().count == ScheduleForm.Action.allCases.count + 3)
 }
 
 @Test @MainActor func scheduleScreenWorksWithoutAnyReadableTopologyOrSelectedRoom() async throws {

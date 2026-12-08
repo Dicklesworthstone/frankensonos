@@ -172,9 +172,10 @@ func waitForScheduleGate(_ transport: ScheduleTestTransport) async throws {
     }
 }
 
-@Test func nativeSchedulePayloadsRepresentAllFourActionsWithoutInventingCreator() throws {
+@Test func nativeSchedulePayloadsRepresentActionsWithoutInventingCreator() throws {
     let actions: [(ScheduledAction, [String: JSONValue])] = [
         (.djStart(room: scheduleOtherRoom, mood: " Bright "), ["action": .string("dj_start"), "zone": .string("Studio@TEST-B"), "mood": .string("bright")]),
+        (.tvInput(room: scheduleRoom), ["action": .string("tv_input"), "zone": .string("Studio@TEST-A")]),
         (.pause(room: scheduleRoom, fadeSecs: 600), ["action": .string("pause"), "zone": .string("Studio@TEST-A"), "fade_secs": .integer(600)]),
         (.volume(room: RoomID(household: "TEST-B", room: "Hall"), level: 35), ["action": .string("volume"), "zone": .string("Hall@TEST-B"), "volume": .integer(35)]),
         (.scene(scheduleTestScene()), ["action": .string("apply_scene"), "scene": .string("Evening / Quiet & rest")])]
@@ -211,6 +212,7 @@ func waitForScheduleGate(_ transport: ScheduleTestTransport) async throws {
         (["scene": .string("Unexpected")], []), (["next": .string("tomorrow")], []),
         (["last_fired": .string("now")], []), (["creator": .string("")], []),
         (["when": .string("mon 25:00")], []), (["when": .string("1 07:30")], []),
+        (["action": .string("tv_input"), "fade_secs": .integer(3)], ["mood"]),
         (["action": .string("volume"), "volume": .integer(101)], ["mood"]),
         (["action": .string("pause"), "fade_secs": .integer(601)], ["mood"])]
     for (fields, removed) in corrupt {
@@ -221,7 +223,7 @@ func waitForScheduleGate(_ transport: ScheduleTestTransport) async throws {
 
 @Test func nativeScheduleCreateReadsExactTargetThenStoresOnceForEachAction() async throws {
     let actions: [ScheduledAction] = [.djStart(room: scheduleOtherRoom, mood: "bright"), .pause(room: scheduleRoom, fadeSecs: 90),
-        .volume(room: RoomID(household: "TEST-B", room: "Hall"), level: 25), .scene(scheduleTestScene())]
+        .tvInput(room: scheduleOtherRoom), .volume(room: RoomID(household: "TEST-B", room: "Hall"), level: 25), .scene(scheduleTestScene())]
     for action in actions {
         let transport = ScheduleTestTransport(), session = try CommandReviewSession(client: scheduleClient(transport))
         let review = try await session.prepare(ScheduleCommand.add(ScheduleDraft(time: scheduleWeekdays, action: action)))

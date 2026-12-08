@@ -11,12 +11,13 @@ private func versionedSchedule(_ patch: [String: JSONValue] = [:], removing: [St
     return value
 }
 
-@Test func nativeRoutineTimeEditPreservesAllFiveCompleteSavedActions() throws {
+@Test func nativeRoutineTimeEditPreservesCompleteSavedActions() throws {
     let rows = [
         versionedSchedule(["zone": .string("downstairs"), "direction": .object([
             "constraints": .object(["include_genres": .array([.string("jazz")]), "strict": .bool(true)]),
             "for_secs": .integer(61)
         ])]),
+        versionedSchedule(["action": .string("tv_input"), "zone": .string("Studio@TEST-A")], removing: ["mood"]),
         versionedSchedule(["action": .string("pause"), "zone": .string("all@S2"), "fade_secs": .integer(599)], removing: ["mood"]),
         versionedSchedule(["action": .string("volume"), "volume": .integer(37)], removing: ["mood"]),
         versionedSchedule(["action": .string("apply_scene"), "scene": .string("Evening")], removing: ["zone", "mood"]),

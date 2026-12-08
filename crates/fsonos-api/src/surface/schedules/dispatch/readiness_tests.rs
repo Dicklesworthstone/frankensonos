@@ -22,6 +22,10 @@ struct Replies {
 }
 
 impl Transport for Replies {
+    fn http_get(&self, url: &str) -> Result<String, ProtoError> {
+        self.lan.http_get(url)
+    }
+
     fn soap_post(
         &self,
         host: IpAddr,
@@ -180,6 +184,82 @@ fn pause() -> ScheduleAction {
         room: "Room0".into(),
         fade_secs: 0,
     }
+}
+
+#[test]
+fn tv_routine_saves_without_writing_then_selects_the_returning_theater_once() {
+    use crate::surface::schedules::ScheduleRequest;
+    use fsonos_core::policy::Client;
+
+    let action = ScheduleAction::TvInput {
+        room: "Den@S2".into(),
+    };
+    let sim = SimHousehold::builder()
+        .s2([
+            SimPlayerSpec::new("Den", SimModel::Beam),
+            SimPlayerSpec::new("Office", SimModel::One),
+        ])
+        .spawn()
+        .unwrap();
+    let h = House::from_sim(sim, &action);
+    *h.surface.policy.write().unwrap() = Arc::new(
+        Policy::from_toml("[defaults]\nmax_volume = 25\n[clients.cli]\ncapped = true\n").unwrap(),
+    );
+    let theater = h.sim.player("Den").unwrap();
+    soap::set_volume(&h.sim.lan(), theater.ip, 60).unwrap();
+    let req = ScheduleRequest {
+        when: "weekdays 18:30".into(),
+        action: "tv_input".into(),
+        zone: Some("Den@S2".into()),
+        ..ScheduleRequest::default()
+    };
+    let saved = h.surface.add_schedule(&Client::Cli, &req).unwrap();
+    assert_eq!(saved.action, "tv_input");
+    assert_eq!(saved.zone.as_deref(), Some("Den@S2"));
+    assert_eq!(saved.summary, "select TV audio in Den@S2");
+    assert!(h.surface.schedules(&Client::Cli).unwrap().contains(&saved));
+    assert!(
+        h.surface
+            .add_schedule(
+                &Client::Cli,
+                &ScheduleRequest {
+                    zone: Some("Office@S2".into()),
+                    ..req
+                }
+            )
+            .is_err()
+    );
+    let switches = || {
+        h.sim
+            .soap_log()
+            .into_iter()
+            .filter(|e| e.action == "SetAVTransportURI" || e.action == "Play")
+            .collect::<Vec<_>>()
+    };
+    assert!(switches().is_empty());
+
+    let scheduler = Scheduler::new(&h.surface);
+    h.inventory(Ok(h.without("Den")));
+    h.tick(&scheduler, h.at);
+    assert_eq!(h.recorded(), None);
+    assert!(switches().is_empty());
+    h.inventory(Ok(h.houses.clone()));
+    h.tick(&scheduler, h.at + chrono::TimeDelta::minutes(1));
+    assert_eq!(h.recorded(), Some(h.at));
+    assert!(
+        h.tick(&scheduler, h.at + chrono::TimeDelta::minutes(2))
+            .is_empty()
+    );
+    let sent = switches();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].action, "SetAVTransportURI");
+    assert_eq!(sent[0].room, "Den");
+    assert_eq!(soap::get_volume(&h.sim.lan(), theater.ip).unwrap(), 25);
+    let media = soap::get_media_info(&h.sim.lan(), theater.ip).unwrap();
+    assert_eq!(
+        media.uri,
+        format!("x-sonos-htastream:{}:spdif", theater.uuid)
+    );
 }
 
 #[test]

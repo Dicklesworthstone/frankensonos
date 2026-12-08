@@ -82,7 +82,7 @@ fn automatic_is_distinct_from_legacy_start_and_cannot_have_a_lifetime() {
 
 #[test]
 fn non_dj_actions_refuse_direction_before_any_io() {
-    for action in ["pause", "volume", "apply_scene"] {
+    for action in ["pause", "tv_input", "volume", "apply_scene"] {
         let mut request = request(json!({}));
         request.action = action.into();
         match action {
