@@ -183,6 +183,20 @@ func reviewItem() -> QueueItem { QueueItem(position: 1, title: "Test entry", uri
     #expect(await transport.requests.filter { $0.url?.path == "/zones" }.count == 2)
 }
 
+@Test func tvInputSelectsTheReviewedHomeTheaterRoom() async throws {
+    let transport = ReviewTransport(), zone = reviewZone(house: "TEST-B")
+    let session = try CommandReviewSession(client: reviewClient(transport))
+    let review = try await session.prepare(.tvInput, in: zone)
+    #expect(await transport.writes().isEmpty)
+    _ = try await session.execute(review)
+    let writes = await transport.writes()
+    #expect(writes.count == 1)
+    let write = try #require(writes.first)
+    #expect(write.url?.path == "/tv-input")
+    #expect(try JSONDecoder().decode([String: JSONValue].self, from: #require(write.httpBody))
+            == ["zone": .string("Studio@TEST-B")])
+}
+
 @Test func pauseEverywhereReviewsEveryGroupAndShowsPartialResults() async throws {
     let transport = ReviewTransport(), zone = reviewZone()
     let session = try CommandReviewSession(client: reviewClient(transport))

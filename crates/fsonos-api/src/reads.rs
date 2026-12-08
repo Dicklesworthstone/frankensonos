@@ -101,6 +101,16 @@ pub struct TrackDto {
 }
 
 impl TrackDto {
+    pub(crate) fn source_title(uri: &str, reported: Option<&str>) -> Option<String> {
+        reported
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                uri.starts_with("x-sonos-htastream:")
+                    .then(|| "TV audio".to_owned())
+            })
+    }
+
     /// The track in `position`, or `None` when the group is on nothing.
     #[must_use]
     pub fn from_position(position: &PositionInfo) -> Option<Self> {
@@ -109,7 +119,7 @@ impl TrackDto {
         }
         let meta = position.metadata.as_ref();
         Some(Self {
-            title: meta.map(|m| m.title.clone()).filter(|t| !t.is_empty()),
+            title: Self::source_title(&position.uri, meta.map(|m| m.title.as_str())),
             creator: meta.and_then(|m| m.creator.clone()),
             album: meta.and_then(|m| m.album.clone()),
             uri: position.uri.clone(),
@@ -453,6 +463,15 @@ mod tests {
             metadata: None,
         };
         assert_eq!(TrackDto::from_position(&idle), None);
+        let tv_uri = "x-sonos-htastream:RINCON_TEST:spdif";
+        assert_eq!(
+            TrackDto::source_title(tv_uri, None).as_deref(),
+            Some("TV audio")
+        );
+        assert_eq!(
+            TrackDto::source_title(tv_uri, Some("TV")).as_deref(),
+            Some("TV")
+        );
         let stream = PositionInfo {
             uri: "x-rincon-mp3radio://stream.example.org/a.mp3".into(),
             ..idle

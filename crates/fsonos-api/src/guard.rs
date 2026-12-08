@@ -166,6 +166,7 @@ fn sounding_rooms<'h>(households: &'h [HouseholdState], command: &Command) -> Ve
         | Command::PlayTracks { coordinator, .. }
         | Command::PlaySelection { coordinator, .. }
         | Command::PlayNativeSelection { coordinator, .. }
+        | Command::TvInput { coordinator, .. }
         | Command::PlayLineIn { coordinator, .. }
         | Command::PlayFavorite { coordinator, .. }
         | Command::Transport {

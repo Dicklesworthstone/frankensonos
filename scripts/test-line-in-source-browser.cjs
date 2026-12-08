@@ -37,6 +37,7 @@ async function load(page, kind, set) {
     const call = async (url, body) => {
       calls.push({ url, body });
       if (body !== undefined) {
+        if (url === '/sources/control' && body.source?.kind === 'tv_input') return { done: 'Selected TV audio', changed: true };
         if (url !== (set ? '/sources/control' : '/line-in/play')) throw new Error('Unexpected playback route: ' + url);
         return { done: 'Playing line-in', changed: true, ...(set ? { batch: { complete: true,
           results: groups.map(g => ({ household: g.household, target: g.coordinator, zone: g.coordinator_room,
@@ -44,7 +45,7 @@ async function load(page, kind, set) {
       }
       if (url === '/zones') return structuredClone(zones);
       if (url.startsWith('/rooms/resolve?')) return structuredClone({ target: new URLSearchParams(url.split('?')[1]).get('target'),
-        revision: 'a'.repeat(64), matched: 'alias', groups, rooms: groups.flatMap(g => g.members) });
+        revision: 'a'.repeat(64), matched: set ? 'alias' : 'room', groups, rooms: groups.flatMap(g => g.members) });
       if (url === '/schedules') return [];
       if (url === '/zones/Den%40S2/state') return structuredClone(snapshot);
       if (url === '/zones/Kitchen%40S2/state') return structuredClone({ ...snapshot, zone: kitchen });
@@ -91,12 +92,12 @@ test('phone and dashboard line-in groups and room sets work at mobile and deskto
         assert.equal(await page.getByRole('button', { name: 'Review playback', exact: true }).isDisabled(), true);
         assert.equal(await (kind === 'phone' ? page.getByLabel('Play now or add to queue', { exact: true }) : page.locator('#source-mode')).isVisible(), false);
         await page.getByRole('button', { name: 'Read line-in sources', exact: true }).click();
-        const input = page.getByLabel('Line-in source', { exact: true });
+        const input = kind === 'phone' ? page.getByLabel('Line-in source', { exact: true }) : page.locator('#source-line-in');
         await input.selectOption('RINCON_FIXTURE_INPUT');
         assert.match(await input.locator('option:checked').textContent(), /<img.*Turntable · Record player/);
         assert.match(await page.locator(kind === 'phone' ? '.source-player' : '#source-dialog').innerText(), /Other input: Player unavailable/);
         await page.getByRole('button', { name: 'Review playback', exact: true }).click();
-        const review = page.locator(kind === 'phone' ? '.source-review' : '#source-preview');
+        const review = page.locator(kind === 'phone' ? '.source-review[aria-label]' : '#source-preview');
         await review.waitFor({ state: 'visible' });
         assert.match(await review.innerText(), /signal state are not reported/);
         if (set) { assert.match(await review.innerText(), /Kitchen/); assert.match(await review.innerText(), /queue.*remain|queue stays available/i); }
@@ -111,6 +112,36 @@ test('phone and dashboard line-in groups and room sets work at mobile and deskto
           : [{ url: '/line-in/play', body: { zone: 'Den@S2', source: 'RINCON_FIXTURE_INPUT' } }]);
         assert.equal(await page.evaluate(() => fixture.calls.filter(call => call.url.startsWith('/line-in?')).length), 3);
         assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
+test('phone and dashboard select TV audio from the rendered source picker', {
+  skip: process.env.FSONOS_LINE_IN_CHROMIUM ? false : 'Set FSONOS_LINE_IN_CHROMIUM to run the Chromium component check.',
+}, async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({ executablePath: process.env.FSONOS_LINE_IN_CHROMIUM, headless: true,
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-zygote'] });
+  try {
+    for (const kind of ['phone', 'dashboard']) {
+      const page = await browser.newPage({ viewport: { width: kind === 'phone' ? 320 : 1440, height: 1000 } });
+      try {
+        await load(page, kind, false);
+        if (kind === 'phone') await page.getByLabel('Destination group for music', { exact: true }).selectOption('Den@S2');
+        await (kind === 'phone' ? page.getByLabel('Music source', { exact: true }) : page.locator('#source-type')).selectOption('tv_input');
+        assert.equal(await (kind === 'phone' ? page.getByLabel('Play now or add to queue') : page.locator('#source-mode')).isVisible(), false);
+        await page.getByRole('button', { name: 'Review playback', exact: true }).click();
+        const review = page.locator(kind === 'phone' ? '.source-review[aria-label]' : '#source-preview');
+        assert.match(await review.innerText(), /TV (audio|input)/);
+        assert.match(await review.innerText(), /Den@S2/);
+        const writes = () => page.evaluate(() => fixture.calls.filter(call => call.body !== undefined));
+        assert.equal((await writes()).length, 0);
+        await review.getByRole('button', { name: 'Play now', exact: true }).click();
+        await page.waitForFunction(() => fixture.api.state.result?.status === 'accepted');
+        assert.deepEqual(await writes(), [{ url: '/sources/control', body: {
+          zone: 'Den@S2', expected_revision: 'a'.repeat(64), mode: 'play', source: { kind: 'tv_input' },
+        } }]);
       } finally { await page.close(); }
     }
   } finally { await browser.close(); }

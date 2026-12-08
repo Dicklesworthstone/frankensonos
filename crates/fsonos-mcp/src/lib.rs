@@ -239,6 +239,7 @@ fn configured_server(
             .tool(tools::room_config::ConfigureRooms)
             .tool(tools::ListLineIn)
             .tool(tools::PlayLineIn)
+            .tool(tools::TvInput)
             .tool(tools::GetZone)
             .tool(tools::ListSonosPlaylists)
             .tool(tools::SonosPlaylistContents)

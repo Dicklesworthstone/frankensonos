@@ -351,6 +351,9 @@ import FrankenSonosKit
                                          queuePosition: state.track?.queuePosition, duration: state.track?.durationSecs))
             }
             transport(state, in: zone)
+            Button("Select TV audio", systemImage: "tv") { model.prepare(.tvInput, in: zone) }
+                .buttonStyle(.bordered).disabled(!model.canPrepare)
+                .accessibilityHint("Review switching to the TV input on \(zone.coordinatorRoom).")
             if state.isPlaying && !state.hasPlaybackError && state.track != nil {
                 DisclosureGroup("Fade out and pause") {
                     VStack(alignment: .leading, spacing: 10) {

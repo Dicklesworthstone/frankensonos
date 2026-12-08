@@ -71,6 +71,15 @@ const RoomSetsRemote = (() => {
     return Object.freeze({ target, matched: value.matched, rooms: Object.freeze(rooms), groups: Object.freeze(groups), signature });
   }
 
+  function tvRoom(resolution) {
+    const room = resolution.rooms[0], group = resolution.groups[0];
+    if (resolution.rooms.length !== 1 || resolution.groups.length !== 1
+        || room.player !== group.coordinator || room.room !== group.coordinator_room) {
+      throw new Error('Choose one TV-connected room. It must lead its playback group.');
+    }
+    return room;
+  }
+
   // These are suggestions only. Never infer alias membership from this list.
   function suggestionsOf(value) {
     if (!Array.isArray(value) || value.length > MAX_ROOMS) throw new Error('The room suggestions are unreadable.');
@@ -425,6 +434,6 @@ const RoomSetsRemote = (() => {
       },
     };
   }
-  return { routes, actions, resolutionOf, suggestionsOf, command, resumeState, outcomeOf, sleepOutcome, bedtime, model, coordinated, levelLanes, transport, roomName, MAX_ROOMS };
+  return { routes, actions, resolutionOf, tvRoom, suggestionsOf, command, resumeState, outcomeOf, sleepOutcome, bedtime, model, coordinated, levelLanes, transport, roomName, MAX_ROOMS };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = RoomSetsRemote;

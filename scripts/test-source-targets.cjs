@@ -368,3 +368,31 @@ test('a one-group alias retains its revision and cosmetic source title in the so
   assert.equal(h.writes().length, 1);
   assert.equal(h.writes()[0][1].body.expected_revision, REVISION);
 });
+
+test('phone selects TV on its reviewed group and rejects a grouped member', async () => {
+  const h = fixture();
+  await h.api.refresh();
+  h.api.edit('target', 'Den@S1');
+  h.api.edit('mode', 'end');
+  h.api.edit('sourceType', 'tv_input');
+  assert.equal(h.api.state.mode, 'play');
+  assert.equal(h.api.edit('mode', 'next'), false);
+  const [group] = h.resolution.groups;
+  h.resolution.groups = [group];
+  h.resolution.rooms = [group.members[0]];
+  h.resolution.matched = 'room';
+  assert.equal(await h.api.review(), true, h.api.state.message);
+  const review = h.api.state.pending;
+  assert.equal(h.writes().length, 0);
+  assert.deepEqual(review.targets.entries.map(entry => entry.sourceLabel), ['TV audio from Den@S1']);
+  assert.equal(await h.api.confirm(review), true);
+  assert.deepEqual(h.writes()[0][1].body, { zone: 'Den@S1', expected_revision: REVISION,
+    mode: 'play', source: { kind: 'tv_input' } });
+  assert.equal(await h.api.confirm(review), false);
+  h.api.edit('targetMode', 'set');
+  h.api.edit('targetQuery', 'Office@S1');
+  h.resolution.rooms = [group.members[1]];
+  assert.equal(await h.api.review(), false);
+  assert.match(h.api.state.message, /lead its playback group/);
+  assert.equal(h.writes().length, 1);
+});

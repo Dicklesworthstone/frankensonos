@@ -86,6 +86,7 @@ fn reviewed_source_http_requires_a_revision_and_a_typed_exclusive_source() {
         json!({"kind":"favorite","favorite":"Morning","source_uri":"untrusted"}),
         json!({"kind":"playlist","playlist":"Evening","metadata":"untrusted"}),
         json!({"kind":"line_in","source":"RINCON_INPUT","source_uri":"untrusted"}),
+        json!({"kind":"tv_input","source_uri":"untrusted"}),
     ] {
         let (status, failure) = api.post(
             "/sources/control",
@@ -234,4 +235,85 @@ fn reviewed_line_in_http_delivers_to_each_group_and_fences_stale_reviews() {
             );
         }
     }
+}
+
+#[test]
+fn tv_input_selects_only_the_home_theater_player_without_play_or_queue_edits() {
+    let sim = SimHousehold::builder()
+        .s2([
+            SimPlayerSpec::new("Theater", SimModel::Beam),
+            SimPlayerSpec::new("Office", SimModel::One),
+            SimPlayerSpec::new("Guest", SimModel::Beam),
+        ])
+        .spawn()
+        .unwrap();
+    let lan = sim.lan();
+    let theater = sim.player("Theater").unwrap();
+    let office = sim.player("Office").unwrap();
+    soap::join_group(
+        &lan,
+        sim.player("Guest").unwrap().ip,
+        &PlayerId(office.uuid.clone()),
+    )
+    .unwrap();
+    const STREAM: &str = "x-rincon-mp3radio://example.invalid/music";
+    soap::add_uri_to_queue(&lan, theater.ip, STREAM, "", false).unwrap();
+    let mut house = HouseholdState::default();
+    house.apply_topology(&get_zone_group_state(&lan, theater.ip).unwrap());
+    let surface = Arc::new(Surface::new(
+        Box::new(sim.lan()),
+        Box::new(move |_| Ok(vec![house.clone()])),
+        Policy::default(),
+        Box::new(SystemClock),
+    ));
+    let web = WebPolicy::for_listener("127.0.0.1:0".parse().unwrap(), &[]);
+    let app = fsonos_api::app(
+        &surface,
+        &fsonos_api::Identity::fixed(Client::LoopbackHttp),
+        &web,
+    );
+    let api = Api::serve(app, Arc::new(Mutex::new(Vec::new())), &web);
+    let receipt = |room| api.post("/tv-input", &json!({"zone":room}));
+    let start = sim.soap_log().len();
+    assert_eq!(receipt("Guest").1["code"], "NOT_COORDINATOR");
+    assert_eq!(receipt("Office").1["code"], "NOT_READY");
+    let (status, audience) = api.get("/rooms/resolve?target=Theater");
+    assert_eq!(status, 200);
+    let mut request = json!({
+        "zone":"Theater", "mode":"append", "expected_revision":audience["revision"],
+        "source":{"kind":"tv_input"}
+    });
+    assert_eq!(api.post("/sources/control", &request).0, 422);
+    request["mode"] = json!("play");
+    request["expected_revision"] = json!("0".repeat(64));
+    assert_eq!(api.post("/sources/control", &request).0, 409);
+    request["expected_revision"] = audience["revision"].clone();
+    let (status, result) = api.post("/sources/control", &request);
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["changed"], true);
+
+    let calls = sim.soap_log();
+    let writes: Vec<_> = calls[start..]
+        .iter()
+        .filter(|call| !call.action.starts_with("Get") && call.action != "Browse")
+        .collect();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    let write = writes[0];
+    assert_eq!(write.room, "Theater");
+    assert_eq!(write.action, "SetAVTransportURI");
+    let uri = format!("x-sonos-htastream:{}:spdif", theater.uuid);
+    assert_eq!(
+        write.args,
+        vec![
+            ("InstanceID".to_string(), "0".to_string()),
+            ("CurrentURI".into(), uri.clone()),
+            ("CurrentURIMetaData".into(), String::new()),
+        ]
+    );
+    assert_eq!(soap::get_media_info(&lan, theater.ip).unwrap().uri, uri);
+    let queue =
+        fsonos_proto::content::browse_all(&lan, theater.ip, fsonos_proto::content::QUEUE).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].res.as_ref().unwrap().uri, STREAM);
+    assert_eq!(receipt("Theater").0, 200);
 }

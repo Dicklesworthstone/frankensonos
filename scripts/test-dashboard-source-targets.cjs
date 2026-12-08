@@ -228,3 +228,31 @@ test('dashboard refuses a daemon that cannot bind source commands to its room re
   assert.equal(f.writes().length, 0);
   assert.match(f.source.state.message, /reviewed room identities/);
 });
+
+test('dashboard binds TV selection to the physical group and invalidates a changed review', async () => {
+  const f = await fixture();
+  f.controller.select('Den@S2');
+  f.source.open();
+  f.source.edit('sourceType', 'tv_input');
+  assert.equal(f.source.edit('mode', 'end'), false);
+  let revision = REVISION;
+  f.read(url => {
+    if (!url.startsWith('/rooms/resolve?')) return undefined;
+    const target = new URLSearchParams(url.split('?')[1]).get('target');
+    const group = f.resolution(target).groups.find(g => g.household === 'S2');
+    return { target, matched: 'room', revision, rooms: [group.members[0]], groups: [group] };
+  });
+  f.write(() => ({ done: 'Selected TV audio', changed: true }));
+  const stale = await f.source.review();
+  assert.ok(stale, f.source.state.message);
+  revision = 'b'.repeat(64);
+  assert.equal(await f.source.apply(stale), false);
+  assert.equal(f.writes().length, 0);
+  await f.controller.refresh(true);
+  const review = await f.source.review();
+  assert.ok(review, f.source.state.message);
+  assert.match(Source.effect(review), /TV input on Den@S2/);
+  assert.equal(await f.source.apply(review), true, f.source.state.message);
+  assert.deepEqual(f.writes().map(({ url, body }) => ({ url, body })), [{ url: '/sources/control',
+    body: { zone: 'Den@S2', expected_revision: revision, mode: 'play', source: { kind: 'tv_input' } } }]);
+});

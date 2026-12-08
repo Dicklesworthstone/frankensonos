@@ -578,6 +578,9 @@ impl From<CoreError> for Failure {
             CoreError::TargetChanged(_) => Self::new(ErrorCode::NotCoordinator, detail).with_hint(
                 "Reread the rooms, then issue the command for the intended room.",
             ),
+            CoreError::TvInputUnavailable(_) => Self::new(ErrorCode::NotReady, detail).with_hint(
+                "Choose the Sonos home-theater room connected to the TV.",
+            ),
             CoreError::LineInUnavailable(_) => Self::new(ErrorCode::NotReady, detail).with_hint(
                 "Read line-in sources for the destination room and choose a supported input in the same household.",
             ),

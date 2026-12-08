@@ -227,6 +227,11 @@ pub enum Command {
         selection: NativeTrackSelection,
         destination: fsonos_core::control::TrackBatchDestination,
     },
+    /// Select the physically addressed home-theater coordinator's own TV input.
+    TvInput {
+        coordinator: PlayerId,
+        prepared: fsonos_core::tv_input::PreparedTvInput,
+    },
     /// A native input bound to its physical player and an observed destination.
     /// Never redirected or automatically replayed onto another coordinator.
     PlayLineIn {
@@ -317,6 +322,7 @@ impl Command {
             Self::PlayTracks { .. }
             | Self::PlaySelection { .. }
             | Self::PlayNativeSelection { .. }
+            | Self::TvInput { .. }
             | Self::PlayLineIn { .. }
             | Self::Move { .. }
             | Self::Dj { .. }
@@ -332,6 +338,7 @@ impl Command {
             | Self::PlayTracks { coordinator, .. }
             | Self::PlaySelection { coordinator, .. }
             | Self::PlayNativeSelection { coordinator, .. }
+            | Self::TvInput { coordinator, .. }
             | Self::PlayLineIn { coordinator, .. }
             | Self::PlayFavorite { coordinator, .. }
             | Self::Transport { coordinator, .. }

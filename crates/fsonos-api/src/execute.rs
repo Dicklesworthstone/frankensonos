@@ -223,6 +223,13 @@ fn execute_other<T: Transport + ?Sized>(
         control::locate(households, id).map_or_else(|_| id.0.clone(), |p| p.room_name.clone())
     };
     Ok(match command {
+        Command::TvInput {
+            coordinator,
+            prepared,
+        } => {
+            prepared.select(transport, households, coordinator)?;
+            OutcomeDto::sent(format!("TV input selected in {}", room(coordinator)))
+        }
         Command::PlayLineIn {
             coordinator,
             prepared,

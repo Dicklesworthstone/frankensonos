@@ -1046,6 +1046,11 @@ fn control_request(
         return Ok((path, value(serde_json::to_value(request))?));
     }
     Ok(match command {
+        Command::Play { zone, tv: true, .. } => {
+            let request = ZoneRequest { zone: zone.clone() };
+            request.zone()?;
+            ("/tv-input", value(serde_json::to_value(request))?)
+        }
         Command::Play {
             zone,
             line_in: Some(source),
@@ -1246,6 +1251,14 @@ mod tests {
             .unwrap()
             .command;
         assert!(routable(&read));
+        let tv = crate::Cli::try_parse_from(["fsonos", "play", "Den & Study@S2", "--tv"])
+            .unwrap()
+            .command;
+        assert!(routable(&tv));
+        assert_eq!(
+            control_request(&daemon, &tv).unwrap(),
+            ("/tv-input", serde_json::json!({"zone":"Den & Study@S2"}))
+        );
         for source in ["RINCON_INPUT_RIGHT", "Music Room@S2", "turntable"] {
             let command = crate::Cli::try_parse_from([
                 "fsonos",

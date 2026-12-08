@@ -22,6 +22,10 @@ const SourceTargetsRemote = (() => {
     return [...value.toLowerCase()].map(c => folds.find(([letters]) => letters.includes(c))?.[1]
       ?? (c === '♭' ? ' flat ' : c === '♯' ? ' sharp ' : /[\p{L}\p{N}]/u.test(c) ? c : ' ')).join('').trim().replace(/ +/g, ' ');
   }
+  function prepareTv(mode) {
+    if (mode !== 'play') fail('TV audio is a live input. Choose Play now.');
+    return Object.freeze({ item: Object.freeze({ kind: 'tv_input', container: false }), title: 'TV audio', mode });
+  }
   function prepareNative(kind, raw, mode) {
     if (!['playlist', 'favorite'].includes(kind) || !['play', 'next', 'end'].includes(mode)) fail('Choose a supported source and action.');
     if (!text(raw, 1024) || [...raw.trim()].length > 256 || !nameKey(raw)) fail('Enter the complete saved playlist or favorite title (at most 256 characters).');
@@ -110,12 +114,13 @@ const SourceTargetsRemote = (() => {
     if (!['play', 'next', 'end'].includes(mode) || !item || ['sonos_playlist_track', 'sonos_playlist'].includes(item.kind)) {
       fail('Choose a source link or a complete household source title for this room set.');
     }
-    if (mode !== 'play' && ['stream', 'line_in'].includes(item.kind)) fail('Live sources can play now but cannot join a queue.');
+    if (mode !== 'play' && ['stream', 'line_in', 'tv_input'].includes(item.kind)) fail('Live sources can play now but cannot join a queue.');
     const read = async (route, options = {}) => {
       valid(); const value = await call(route, { ...options, ...(signal ? { signal } : {}) }); valid(); return value;
     };
     const resolve = () => resolveTarget(read, target);
     const resolution = await resolve(), groups = targetGroups(resolution);
+    if (item.kind === 'tv_input') R.tvRoom(resolution);
     if (['sonos_playlist_tracks', 'native_queue_tracks'].includes(item.kind)) {
       const queueSelection = item.kind === 'native_queue_tracks';
       if (!sourceGroup || groups.some(group => group.household !== sourceGroup.household)) {
@@ -156,6 +161,7 @@ const SourceTargetsRemote = (() => {
         sourceLabel: selected.kind === 'sonos_playlist_tracks' ? `${selected.tracks.length} selected track(s) from ${selected.playlistTitle} (${sourceGroup.target})`
           : selected.kind === 'native_queue_tracks' ? `${selected.tracks.length} selected queue occurrence(s) from ${selected.zone}`
           : selected.kind === 'tracks' ? `${selected.tracks.length} ordered track(s)`
+          : selected.kind === 'tv_input' ? 'TV audio from ' + group.target
           : selected.kind === 'line_in' ? player.lineInLabel(selected)
             : selected.id ? `${selected.title} (${selected.id})` : selected.uri });
     }, valid));
@@ -186,7 +192,11 @@ const SourceTargetsRemote = (() => {
       }) });
     }
     let source;
-    if (choice.item.kind === 'line_in') {
+    if (choice.item.kind === 'tv_input') {
+      R.tvRoom(reviewed.resolution);
+      if (choice.mode !== 'play' || reviewed.item !== choice.item) fail('Review the TV input again.');
+      source = { kind: 'tv_input' };
+    } else if (choice.item.kind === 'line_in') {
       lineInHousehold(reviewed.groups);
       if (choice.mode !== 'play' || reviewed.item.kind !== 'line_in' || reviewed.item.player !== choice.item.player
           || !reviewed.entries.length || reviewed.entries.some(entry => entry.item.player !== choice.item.player)) {
@@ -354,6 +364,6 @@ const SourceTargetsRemote = (() => {
     return Object.freeze({ status: 'accepted', detail: [...details, ...nativeNotes].join('\n'), partial: !value.complete, complete: value.complete,
       logged: value.logged, undoable: value.undoable });
   }
-  return { routes, query, nameKey, prepareNative, prepareTracks, reviewGroups, lineInCatalog, inspect, request, result, failure, suggestions: R.suggestionsOf };
+  return { routes, query, nameKey, prepareTv, prepareNative, prepareTracks, reviewGroups, lineInCatalog, inspect, request, result, failure, suggestions: R.suggestionsOf };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = SourceTargetsRemote;

@@ -62,6 +62,7 @@ fn describe(households: &[HouseholdState], command: &Command) -> String {
             selection.positions(),
             room(coordinator)
         ),
+        Command::TvInput { coordinator, .. } => format!("select TV input in {}", room(coordinator)),
         Command::PlayLineIn {
             coordinator,
             prepared,

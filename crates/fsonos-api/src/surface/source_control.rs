@@ -66,6 +66,8 @@ pub enum ReviewedSource {
     Playlist {
         playlist: String,
     },
+    /// The named home-theater room's own TV input.
+    TvInput {},
     /// One exact physical input from the destination household's /line-in read.
     LineIn {
         source: String,
@@ -116,6 +118,7 @@ impl fastapi_openapi::JsonSchema for ReviewedSource {
                 &["kind", "playlist"],
                 vec![("playlist", String::schema())],
             ),
+            variant("tv_input", &["kind"], vec![]),
             variant(
                 "line_in",
                 &["kind", "source"],
@@ -196,6 +199,13 @@ impl ReviewedSourceRequest {
     pub fn validate(&self) -> Result<(), Failure> {
         zone_name("zone", &self.zone)?;
         validate_revision(&self.expected_revision)?;
+        if matches!(self.source, ReviewedSource::TvInput {}) {
+            return if self.mode == ReviewedSourceMode::Play {
+                Ok(())
+            } else {
+                Err(Failure::invalid("TV input supports play only"))
+            };
+        }
         if let ReviewedSource::LineIn { source } = &self.source {
             if self.mode != ReviewedSourceMode::Play {
                 return Err(Failure::invalid(
@@ -231,7 +241,8 @@ impl ReviewedSourceRequest {
                 ReviewedSourceMode::Play,
                 ReviewedSource::Uri { .. }
                 | ReviewedSource::Tracks { .. }
-                | ReviewedSource::LineIn { .. },
+                | ReviewedSource::LineIn { .. }
+                | ReviewedSource::TvInput {},
             ) => "play",
             (ReviewedSourceMode::Play, _) => "play_favorite",
             _ => super::queue::ADD,
@@ -265,6 +276,9 @@ impl ReviewedSourceRequest {
             }
             ReviewedSource::Favorite { favorite } => request.favorite = Some(favorite.clone()),
             ReviewedSource::Playlist { playlist } => request.playlist = Some(playlist.clone()),
+            ReviewedSource::TvInput {} => {
+                return Err(Failure::invalid("TV input supports play only"));
+            }
             ReviewedSource::LineIn { .. } => {
                 return Err(Failure::invalid(
                     "physical line-in inputs support play only",
@@ -314,6 +328,9 @@ impl ReviewedSourceRequest {
                 target,
                 NativeSource::Playlist(playlist.trim()),
             ),
+            ReviewedSource::TvInput {} => Ok(vec![super::tv_input::plan_tv_input(
+                transport, rooms, target,
+            )?]),
             ReviewedSource::LineIn { source } => {
                 plan_line_in(transport, rooms, target, source, true)
             }

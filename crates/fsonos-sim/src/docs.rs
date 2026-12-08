@@ -42,6 +42,12 @@ pub(crate) const ZONE_GROUP_TOPOLOGY: ServiceDef = service(
     "/ZoneGroupTopology/Control",
     "/ZoneGroupTopology/Event",
 );
+const HT_CONTROL: ServiceDef = service(
+    "HTControl",
+    "urn:schemas-upnp-org:service:HTControl:1",
+    "/HTControl/Control",
+    "/HTControl/Event",
+);
 pub(crate) const AUDIO_IN: ServiceDef = service(
     "AudioIn",
     "urn:schemas-upnp-org:service:AudioIn:1",
@@ -84,6 +90,9 @@ const MEDIA_RENDERER: [ServiceDef; 3] = [RENDERING_CONTROL, AV_TRANSPORT, GROUP_
 /// (docs/PROTOCOL.md §2): a Bridge has no MediaServer / MediaRenderer.
 pub(crate) fn services(model: SimModel) -> Vec<ServiceDef> {
     let mut all = TOP_LEVEL.to_vec();
+    if model == SimModel::Beam {
+        all.push(HT_CONTROL);
+    }
     if model.has_line_in() {
         all.push(AUDIO_IN);
     }
@@ -138,6 +147,9 @@ pub(crate) fn device_description(p: &Player, sw_gen: u8) -> String {
         short = m.display_name(),
     );
     let mut top_level = TOP_LEVEL.to_vec();
+    if m == SimModel::Beam {
+        top_level.push(HT_CONTROL);
+    }
     if m.has_line_in() {
         top_level.push(AUDIO_IN);
     }

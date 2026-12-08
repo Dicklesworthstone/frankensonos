@@ -69,6 +69,8 @@ pub enum SimModel {
     Play5Gen2,
     /// Bridge (`ZB100`), S1-only; not a renderer.
     Bridge,
+    /// Beam Gen 1 (`S14`), with a native TV input.
+    Beam,
     /// One (`S13`).
     One,
     /// Play:1 (`S1`, a model number, not the generation).
@@ -81,6 +83,7 @@ impl SimModel {
         match self {
             Self::Play5Gen1 | Self::Play5Gen2 => "Sonos Play:5",
             Self::Bridge => "Sonos Bridge",
+            Self::Beam => "Sonos Beam",
             Self::One => "Sonos One",
             Self::Play1 => "Sonos Play:1",
         }
@@ -92,6 +95,7 @@ impl SimModel {
             Self::Play5Gen1 => "S5",
             Self::Play5Gen2 => "S6",
             Self::Bridge => "ZB100",
+            Self::Beam => "S14",
             Self::One => "S13",
             Self::Play1 => "S1",
         }
@@ -102,6 +106,7 @@ impl SimModel {
         match self {
             Self::Play5Gen1 | Self::Play5Gen2 => "Play:5",
             Self::Bridge => "Bridge",
+            Self::Beam => "Beam",
             Self::One => "One",
             Self::Play1 => "Play:1",
         }

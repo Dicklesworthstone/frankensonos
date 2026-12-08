@@ -83,7 +83,7 @@ mod spotify_search;
 pub use spotify_search::SearchSpotify;
 
 mod line_in;
-pub use line_in::{ListLineIn, PlayLineIn};
+pub use line_in::{ListLineIn, PlayLineIn, TvInput};
 
 mod controls;
 mod documents;

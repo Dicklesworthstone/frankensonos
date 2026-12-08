@@ -21,7 +21,7 @@
 //!   doctor     diagnose the setup (exit 0 / 6 warnings / 7 failures)
 //!   setup      a guided first run on the doctor's checks (--yes for scripts)
 //!   play       play a source URI, `--favorite <name>`, `--playlist <name>`
-//!              or `--line-in <source>` in a room's group
+//!              `--line-in <source>` or `--tv` in a room's group
 //!   pause / resume / next / previous   transport for a room's group
 //!   queue-play play an existing queue position without adding tracks
 //!   queue-tracks quietly queue an ordered selection of tracks or episodes
@@ -308,7 +308,7 @@ enum Command {
         #[command(subcommand)]
         action: policy_cmd::PolicyAction,
     },
-    /// Play a source URI, favorite, saved Sonos playlist or native line-in
+    /// Play a source URI, favorite, saved Sonos playlist, line-in or TV audio
     /// in the selected groups. Search selects one room's group.
     // What --next and --queue add: one source URI, favorite or saved playlist.
     #[command(group(clap::ArgGroup::new("item").args(["source_uri", "favorite", "playlist", "line_in"])))]
@@ -334,6 +334,10 @@ enum Command {
         /// Retains the queue; a live input cannot be queued.
         #[arg(long, value_name = "SOURCE", conflicts_with_all = ["source_uri", "favorite", "playlist", "search", "pick", "title", "next", "queue"])]
         line_in: Option<String>,
+        /// Switch a home theater room to its own optical or HDMI TV input.
+        /// The room must lead its group. Its queue is retained.
+        #[arg(long, conflicts_with_all = ["source_uri", "favorite", "playlist", "line_in", "search", "pick", "title", "next", "queue"])]
+        tv: bool,
         /// Search the library and the room's favorites, and play the best
         /// match (title words, a composer or performer, "bwv 988").
         #[arg(long, value_name = "QUERY", conflicts_with_all = ["source_uri", "favorite", "playlist"])]
@@ -794,6 +798,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let req =
                 fsonos_api::surface::sonos_playlists::PlaySonosPlaylistRequest { zone, playlist };
             let outcome = Direct::survey(global)?.play_sonos_playlist(&req)?;
+            emit_control_outcome(global.json, &outcome)
+        }
+        Command::Play { zone, tv: true, .. } => {
+            let request = ZoneRequest { zone };
+            request.zone()?;
+            let outcome = Direct::survey(global)?.tv_input(&request)?;
             emit_control_outcome(global.json, &outcome)
         }
         Command::Play {
@@ -2074,9 +2084,33 @@ mod tests {
     }
 
     #[test]
-    fn line_in_supports_direct_daemon_tailnet_and_json_modes() {
+    fn tv_input_rejects_queueing_and_other_sources() {
+        assert!(matches!(
+            parse(&["play", "Den@S2", "--tv"]),
+            Command::Play { tv: true, .. }
+        ));
+        for extra in [
+            vec!["spotify:track:abc"],
+            vec!["--favorite", "News"],
+            vec!["--playlist", "SQ:7"],
+            vec!["--line-in", "Office"],
+            vec!["--search", "News"],
+            vec!["--pick", "1"],
+            vec!["--title", "News"],
+            vec!["--next"],
+            vec!["--queue"],
+        ] {
+            let mut args = vec!["fsonos", "play", "Den", "--tv"];
+            args.extend(extra);
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn input_controls_support_direct_daemon_tailnet_and_json_modes() {
         for command in [
             vec!["line-in", "Den@S1"],
+            vec!["play", "Den@S1", "--tv"],
             vec!["play", "Den@S1", "--line-in", "RINCON_INPUT_RIGHT"],
         ] {
             for mode in [vec!["--direct"], vec!["--daemon"]] {

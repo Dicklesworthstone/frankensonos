@@ -1570,7 +1570,7 @@ const SourcePlayerRemote = (() => {
     });
     state.catalog = catalog.state;
     const selected = () => state.groups.find((group) => group.target === state.target);
-    const collective = () => state.targetMode === 'set' || state.sourceType === 'favorite';
+    const collective = () => state.targetMode === 'set' || ['favorite', 'tv_input'].includes(state.sourceType);
     const lineInTarget = () => state.targetMode === 'set' ? state.targetQuery.trim() : state.target;
     const manager = playlistManager({ call,
       catalog: () => state.playlists,
@@ -1625,14 +1625,14 @@ const SourcePlayerRemote = (() => {
       if (manager.state.cached && field !== 'playlist') return false;
       if (field === 'target' && !state.groups.some((group) => group.target === value)) return false;
       if (field === 'targetMode' && !['group', 'set'].includes(value)) return false;
-      if (field === 'mode' && (!Object.hasOwn(modes, value) || state.sourceType === 'line_in' && value !== 'play')) return false;
-      if (field === 'sourceType' && !['link', 'playlist', 'favorite', 'catalog', 'line_in'].includes(value)) return false;
+      if (field === 'mode' && (!Object.hasOwn(modes, value) || ['line_in', 'tv_input'].includes(state.sourceType) && value !== 'play')) return false;
+      if (field === 'sourceType' && !['link', 'playlist', 'favorite', 'catalog', 'line_in', 'tv_input'].includes(value)) return false;
       if (field === 'playlist' && (state.playlistTarget !== state.target || !state.playlists.some(item => item.id === value))) return false;
       if (field === 'lineIn' && (state.lineInStatus !== 'ready' || state.lineInTarget !== lineInTarget()
           || !state.lineInSources.some(item => item.player === value))) return false;
       invalidate(true, field === 'sourceType');
       if (['target', 'targetMode', 'targetQuery', 'sourceType'].includes(field)) { clearPlaylists(); clearLineIn(); }
-      if (field === 'sourceType' && value === 'line_in') state.mode = 'play';
+      if (field === 'sourceType' && ['line_in', 'tv_input'].includes(value)) state.mode = 'play';
       if (field === 'playlist') clearContents();
       if (field === 'findText') state.contentsFind = null;
       state[field] = value; state.message = ''; publish(); return true;
@@ -1912,7 +1912,8 @@ const SourcePlayerRemote = (() => {
           if (state.sourceType === 'line_in' && (state.lineInStatus !== 'ready' || state.lineInTarget !== lineInTarget())) {
             throw new Error('Read the line-in sources for this destination before reviewing playback.');
           }
-          const prepared = state.sourceType === 'line_in' ? prepareLineIn(state.lineIn, state.lineInSources, mode)
+          const prepared = state.sourceType === 'tv_input' ? targets().prepareTv(mode)
+            : state.sourceType === 'line_in' ? prepareLineIn(state.lineIn, state.lineInSources, mode)
             : ['playlist', 'favorite'].includes(state.sourceType)
               ? targets().prepareNative(state.sourceType, state.nativeQuery, mode) : prepare(state.input, state.title, mode);
           const abort = new AbortController(); setReader = abort;
@@ -2132,7 +2133,8 @@ const SourcePlayerRemote = (() => {
     const sourceType = el('select', { 'aria-label': 'Music source' },
       el('option', { value: 'link', text: 'Link or stream' }), el('option', { value: 'playlist', text: 'Saved Sonos playlist' }),
       el('option', { value: 'favorite', text: 'Sonos favorite by title' }),
-      el('option', { value: 'catalog', text: 'Spotify catalog' }), el('option', { value: 'line_in', text: 'Line-in' }));
+      el('option', { value: 'catalog', text: 'Spotify catalog' }), el('option', { value: 'line_in', text: 'Line-in' }),
+      el('option', { value: 'tv_input', text: 'TV audio' }));
     const nativeQuery = el('input', { type: 'text', 'aria-label': 'Favorite or playlist title', maxlength: '256',
       autocomplete: 'off', placeholder: 'The complete title saved in each household' });
     const nativeFields = el('div', { class: 'source-catalog', hidden: true },
@@ -2176,6 +2178,7 @@ const SourcePlayerRemote = (() => {
       el('label', {}, 'Saved Sonos playlist ', playlist), refreshPlaylists, playlistHelp, contentsFields);
     const lineIn = el('select', { 'aria-label': 'Line-in source' });
     const refreshLineIn = el('button', { type: 'button', text: 'Read line-in sources' });
+    const tvHelp = el('p', { class: 'source-help', hidden: true, text: 'Choose the TV-connected room that leads the group.' });
     const lineInDescription = el('p', { class: 'source-help', role: 'status' });
     const lineInFields = el('div', { class: 'source-catalog', hidden: true },
       el('label', {}, 'Line-in source ', lineIn), refreshLineIn, lineInDescription);
@@ -2196,7 +2199,7 @@ const SourcePlayerRemote = (() => {
     const details = el('details', { class: 'zone source-player' }, el('summary', { text: 'Spotify, links, playlists & line-in' }),
       el('div', {}, el('p', { text: 'Search Spotify, choose a saved Sonos playlist, favorite or line-in source, paste a link, or send a direct audio stream. Review the destinations and action before playing or adding music to the queue.' }),
         targetField, el('label', {}, 'Destination selection ', targetMode), targetSetFields,
-        el('label', {}, 'Music source ', sourceType), inputField, titleField, nativeFields, playlistFields, catalogFields, lineInFields,
+        el('label', {}, 'Music source ', sourceType), inputField, titleField, nativeFields, playlistFields, catalogFields, lineInFields, tvHelp,
         modeField, el('div', { class: 'row' }, refresh, review, clear), message, managerHost, consent, result));
     const node = el('section', { class: 'scenes', 'aria-label': 'Spotify, links, Sonos playlists and line-in' }, details);
     let shownGroups = null, shownPlaylists = null, shownPlaylistStatus = '', shownReview = null, shownContents = null, shownContentsBusy = null, shownContentsSelection = null, confirmButton = null;
@@ -2230,6 +2233,7 @@ const SourcePlayerRemote = (() => {
       target.value = state.target; mode.value = state.mode; sourceType.value = state.sourceType;
       const set = state.targetMode === 'set', favorite = state.sourceType === 'favorite';
       const saved = state.sourceType === 'playlist', online = state.sourceType === 'catalog', analog = state.sourceType === 'line_in';
+      const tv = state.sourceType === 'tv_input'; tvHelp.hidden = !tv;
       managerPanel.render(saved && !set && !!state.playlist && state.playlistStatus === 'ready');
       const nativeTitle = favorite || set && saved;
       targetMode.value = state.targetMode; targetField.hidden = set; targetSetFields.hidden = !set;
@@ -2242,8 +2246,8 @@ const SourcePlayerRemote = (() => {
         targetSuggestions.replaceChildren(el('option', { value: '', text: 'Choose a suggestion…' }));
         for (const option of state.targetSuggestions) targetSuggestions.append(el('option', { value: option.query, text: option.label }));
       }
-      inputField.hidden = saved || favorite || online || analog; titleField.hidden = saved || favorite || online || analog;
-      nativeFields.hidden = !nativeTitle; playlistFields.hidden = !saved || set; catalogFields.hidden = !online; lineInFields.hidden = !analog; modeField.hidden = analog || !!state.managing.cached;
+      inputField.hidden = saved || favorite || online || analog || tv; titleField.hidden = saved || favorite || online || analog || tv;
+      nativeFields.hidden = !nativeTitle; playlistFields.hidden = !saved || set; catalogFields.hidden = !online; lineInFields.hidden = !analog; modeField.hidden = analog || tv || !!state.managing.cached;
       if (catalogInput.value !== state.catalog.query) catalogInput.value = state.catalog.query;
       catalogKind.value = state.catalog.kind;
       catalogInput.disabled = busy; catalogKind.disabled = busy;
@@ -2326,11 +2330,11 @@ const SourcePlayerRemote = (() => {
         : state.mode === 'play' ? 'Review playback' : 'Review queue addition';
       for (const [field, element] of [['input', input], ['title', title]]) if (element.value !== state[field]) element.value = state[field];
       for (const element of [target, sourceType, input, title, mode]) element.disabled = writing;
-      mode.disabled = writing || analog;
+      mode.disabled = writing || analog || tv;
       clear.disabled = writing;
       if (state.managing.cached) { target.disabled = true; sourceType.disabled = true; }
       refresh.disabled = busy; review.hidden = !!state.managing.cached; review.disabled = busy || !!state.managing.cached || online && (catalogBusy || !state.catalog.basket.length) || !(set ? state.targetQuery.trim() : state.target)
-        || (online ? false : nativeTitle ? !state.nativeQuery.trim() : saved ? !state.playlist || state.playlistStatus !== 'ready'
+        || (online || tv ? false : nativeTitle ? !state.nativeQuery.trim() : saved ? !state.playlist || state.playlistStatus !== 'ready'
         : analog ? !state.lineIn || state.lineInStatus !== 'ready' || state.lineInTarget !== (set ? state.targetQuery.trim() : state.target) : !state.input.trim());
       message.textContent = state.message || (state.reading ? 'Reading the destination…' : '');
       result.textContent = state.result?.detail || '';
@@ -2353,7 +2357,7 @@ const SourcePlayerRemote = (() => {
             const affected = el('ul', { class: 'source-target-preview', 'aria-label': 'Reviewed source destinations' });
             for (const entry of pending.targets.entries) {
               const q = entry.before.queue;
-              const effect = pending.mode === 'play' ? entry.item.container
+              const effect = entry.item.kind === 'tv_input' ? 'Switch this group to the TV input.' : pending.mode === 'play' ? entry.item.container
                 ? `Replace this group’s ${q.total} queue entries and start the selected source.`
                 : 'Replace the current source and start playback; its queue stays available.'
                 : pending.mode === 'next' && q.playing !== null

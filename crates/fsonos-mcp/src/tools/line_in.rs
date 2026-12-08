@@ -22,6 +22,15 @@ impl Backend {
         })
     }
 
+    pub fn tv_input(&self, request: &ZoneRequest) -> McpResult<FinalCallToolResult> {
+        request
+            .zone()
+            .map_err(|failure| crate::tool_error(&failure))?;
+        self.write("/tv-input", request, || {
+            respond(|| self.surface.tv_input(&self.client, request).map(said))
+        })
+    }
+
     /// A dispatched native-input command never falls back to local speakers.
     pub fn play_line_in(&self, request: &PlayLineInRequest) -> McpResult<FinalCallToolResult> {
         request
@@ -56,6 +65,16 @@ async fn play_line_in(
         backend.play_line_in(&PlayLineInRequest { zone, source })
     })
     .await
+}
+
+#[tool(
+    description = "Switch a home theater room to its own optical or HDMI TV input. Specify the room that leads the group, optionally qualified as Room@S1 or Room@S2. Uses play permission and retains the queue. Check the destination before retrying an uncertain response."
+)]
+async fn tv_input(
+    ctx: &McpContext,
+    zone: String,
+) -> McpResult<CompleteResult<FinalCallToolResult>> {
+    with_backend_off_thread(ctx, move |backend| backend.tv_input(&ZoneRequest { zone })).await
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@
 //! | `POST /favorites/rename` | [`crate::surface::favorite_management::RenameFavoriteRequest`] | renamed native favorite at its observed revision |
 //! | `POST /favorites/remove` | [`crate::surface::favorite_management::RemoveFavoriteRequest`] | exact favorite confirmed absent from its household |
 //! | `GET /line-in?zone=<room>` | | [`crate::LineInSourcesDto`]: native inputs in the destination household |
+//! | `POST /tv-input` | [`crate::ZoneRequest`] | [`crate::OutcomeDto`]: select the home-theater room's local TV input |
 //! | `POST /line-in/play` | [`crate::PlayLineInRequest`] | [`crate::OutcomeDto`]: play a native input while retaining the queue |
 //! | `POST /play/favorite` | [`crate::PlayFavoriteRequest`] | [`crate::OutcomeDto`] |
 //! | `GET /sonos/playlists?zone=<room>` | | native saved Sonos playlists, with household-local SQ: ids |
@@ -678,6 +679,19 @@ fn controls(cx: &Ctx<'_>) -> Vec<RouteEntry> {
             200,
             "Per-group playback or queue insertion results for the reviewed audience",
         ),
+        cx.route(
+            &Op::post(
+                "/tv-input",
+                "tv_input",
+                CONTROL,
+                "Select a home-theater room's TV input (play permission)",
+            ),
+            |s, c, req| {
+                answer(body::<ZoneRequest>(req).and_then(|request| s.tv_input(c, &request)))
+            },
+        )
+        .request_schema::<ZoneRequest>(true)
+        .response_schema::<OutcomeDto>(200, "TV input selected"),
         cx.control_set(
             Op::post(
                 "/play",

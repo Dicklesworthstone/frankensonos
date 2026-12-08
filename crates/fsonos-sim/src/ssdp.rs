@@ -81,6 +81,7 @@ fn server_token(model: SimModel) -> &'static str {
         SimModel::Play5Gen1 => "ZPS5",
         SimModel::Play5Gen2 => "ZPS6",
         SimModel::Bridge => "BR100",
+        SimModel::Beam => "ZPS14",
         SimModel::One => "ZPS13",
         SimModel::Play1 => "ZPS1",
     }

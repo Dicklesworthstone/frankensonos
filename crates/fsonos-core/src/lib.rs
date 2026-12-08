@@ -62,6 +62,7 @@ pub mod sleep;
 pub mod snapshot;
 pub mod store;
 pub mod topology;
+pub mod tv_input;
 pub mod warnings;
 
 pub use rooms::{ControlTarget, known_rooms, resolve_room};
@@ -126,6 +127,9 @@ pub enum CoreError {
     /// The current source cannot be retained as a reusable Sonos favorite.
     #[error("{0}")]
     FavoriteUnavailable(String),
+    /// The selected room does not expose a native home-theater input.
+    #[error("{0}")]
+    TvInputUnavailable(String),
     /// The selected player cannot currently supply a native analog input.
     #[error("{0}")]
     LineInUnavailable(String),

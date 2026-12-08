@@ -368,6 +368,7 @@ fn assert_tool_descriptions(tools: &[Value]) {
         "list_sonos_playlists",
         "list_line_in",
         "play_line_in",
+        "tv_input",
         "sonos_playlist_contents",
         "sonos_playlist_track",
         "sonos_playlist_tracks",

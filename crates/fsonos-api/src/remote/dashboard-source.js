@@ -30,6 +30,7 @@ const DashboardSource = (() => {
           : 'Add to each group’s then-current queue without starting or resuming playback; the observed insertion points are shown below.';
         return `Send these ${review.item.positions.length} tracks, in the order shown, from ${review.targets.sourceGroup.target} to ${count} existing group(s). ${action} The saved playlist and group membership stay unchanged. Each queue is checked again before one request; another controller can still change it after these reads.`;
       }
+      if (review.item.kind === 'tv_input') return 'Switch this playback group to the TV input on ' + review.targets.groups[0].target + '.';
       if (review.item.kind === 'line_in') return `Play the analog input from ${review.item.room} in ${count} existing group(s) within one household. Each current source is replaced; queues and group membership remain available. Cable and signal state are not reported; start your source device yourself.`;
       if (review.mode !== 'play') return `Add this source to ${count} existing group(s) without starting or resuming playback. Each group uses its own queue and current occurrence, shown below.`;
       const native = ['playlist_query', 'favorite_query'].includes(review.item.kind);
@@ -82,7 +83,7 @@ const DashboardSource = (() => {
     const targetSet = () => state.destinationMode === 'set';
     const lineInTarget = () => targetSet() ? state.destinationInput.trim() : state.target;
     const nativeQuery = () => state.sourceType === 'favorite' || targetSet() && state.sourceType === 'playlist';
-    const expanded = () => targetSet() || state.sourceType === 'favorite';
+    const expanded = () => targetSet() || ['favorite', 'tv_input'].includes(state.sourceType);
     const targetCall = (name, args = {}) => {
       const route = { ...P.routes, ...T.routes, state: ['GET', '/zones/{room}/state'], zones: ['GET', '/zones'] }[name];
       if (!route) throw new Error('Unknown source read.');
@@ -154,10 +155,10 @@ const DashboardSource = (() => {
     function edit(field, value) {
       if (manager.state.cached && field !== 'playlist') return false;
       if (!editable() || typeof value !== 'string' || !['sourceType', 'playlist', 'lineIn', 'input', 'title', 'mode', 'destinationMode', 'destinationInput', 'nativeQuery', 'selectionTarget', 'findText'].includes(field)
-          || (field === 'mode' && (!Object.hasOwn(P.modes, value) || state.sourceType === 'line_in' && value !== 'play'))) return false;
+          || (field === 'mode' && (!Object.hasOwn(P.modes, value) || ['line_in', 'tv_input'].includes(state.sourceType) && value !== 'play'))) return false;
       if (field === 'destinationMode' && !['selected', 'set'].includes(value)) return false;
-      if (field === 'sourceType' && !['link', 'playlist', 'catalog', 'line_in', 'favorite'].includes(value)) return false;
-      if (!T && (field === 'selectionTarget' || field === 'destinationMode' && value === 'set' || field === 'sourceType' && value === 'favorite')) return false;
+      if (field === 'sourceType' && !['link', 'playlist', 'catalog', 'line_in', 'favorite', 'tv_input'].includes(value)) return false;
+      if (!T && (field === 'selectionTarget' || field === 'destinationMode' && value === 'set' || field === 'sourceType' && ['favorite', 'tv_input'].includes(value))) return false;
       if (field === 'playlist' && (state.playlistStatus !== 'ready' || state.playlistTarget !== state.target
           || !state.playlists.some(item => item.id === value))) return false;
       if (field === 'lineIn' && (state.lineInStatus !== 'ready' || state.lineInTarget !== lineInTarget()
@@ -166,7 +167,7 @@ const DashboardSource = (() => {
       if (field === 'findText') state.contentsFind = null;
       if (field === 'sourceType') catalog.retire();
       retire(); if (field === 'sourceType' || field === 'destinationMode' || field === 'destinationInput') { clearPlaylists(); clearLineIn(); }
-      if (field === 'sourceType' && value === 'line_in') state.mode = 'play';
+      if (field === 'sourceType' && ['line_in', 'tv_input'].includes(value)) state.mode = 'play';
       if (field === 'playlist') clearContents();
       state[field] = value; state.message = ''; publish(); return true;
     }
@@ -369,7 +370,7 @@ const DashboardSource = (() => {
     const canReview = () => !!(ready() && !manager.state.cached && state.sourceType !== 'catalog' && (!targetSet() || state.destinationInput.trim()) && (nativeQuery()
       ? state.nativeQuery.trim() : state.sourceType === 'playlist'
       ? state.playlist && state.playlistStatus === 'ready' && state.playlistTarget === state.target
-      : state.sourceType === 'line_in' ? state.lineIn && state.lineInStatus === 'ready' && state.lineInTarget === lineInTarget() : state.input.trim()));
+      : state.sourceType === 'tv_input' ? true : state.sourceType === 'line_in' ? state.lineIn && state.lineInStatus === 'ready' && state.lineInTarget === lineInTarget() : state.input.trim()));
     const canReviewCatalog = () => !!(T && ready() && !manager.state.cached && state.sourceType === 'catalog'
       && state.catalog.status !== 'loading' && state.catalog.basket.length && (!targetSet() || state.destinationInput.trim()));
     async function review(prepared = null, catalogBasket = null) {
@@ -377,7 +378,7 @@ const DashboardSource = (() => {
       retire(undefined, true, !!catalogBasket);
       const v = version, at = now(), abort = new AbortController();
       let choice;
-      try { choice = prepared || (nativeQuery() ? T.prepareNative(state.sourceType, state.nativeQuery, state.mode)
+      try { choice = prepared || (state.sourceType === 'tv_input' ? T.prepareTv(state.mode) : nativeQuery() ? T.prepareNative(state.sourceType, state.nativeQuery, state.mode)
         : state.sourceType === 'playlist' ? state.contentsBasket
           ? P.preparePlaylistBasket(state.contentsBasket, state.mode, state.group) : P.preparePlaylist(state.playlist, state.playlists, state.mode)
         : state.sourceType === 'line_in' ? P.prepareLineIn(state.lineIn, state.lineInSources, state.mode)
@@ -542,7 +543,7 @@ const DashboardSource = (() => {
             status: ok ? 'accepted' : receipt?.status || (controller.state.uncertain ? 'uncertain' : 'not_sent'),
             partial: receipt?.partial || false, complete: receipt?.complete,
             mode: reviewed.mode, target: reviewed.targets ? reviewed.target : reviewed.group.label,
-            source: reviewed.catalogBasket ? 'Spotify catalog selection' : reviewed.item.player || reviewed.item.id || reviewed.item.uri || reviewed.item.query, title: reviewed.title,
+            source: reviewed.catalogBasket ? 'Spotify catalog selection' : reviewed.item.kind === 'tv_input' ? 'TV audio' : reviewed.item.player || reviewed.item.id || reviewed.item.uri || reviewed.item.query, title: reviewed.title,
             detail: ok ? detail : receipt?.detail || controller.state.message || 'No command was sent. Review the source again.' });
           state.message = state.result.detail;
         }
@@ -653,6 +654,7 @@ const DashboardSource = (() => {
       }
       $('source-type').value = s.sourceType; $('source-type').disabled = !control.editable();
       const saved = s.sourceType === 'playlist', online = s.sourceType === 'catalog', analog = s.sourceType === 'line_in';
+      const tv = s.sourceType === 'tv_input';
       const set = s.destinationMode === 'set', native = s.sourceType === 'favorite' || set && saved;
       managerPanel.render(saved && !native && !!s.playlist && s.playlistStatus === 'ready');
       $('source-destination-mode').value = s.destinationMode;
@@ -675,11 +677,11 @@ const DashboardSource = (() => {
       }
       $('source-native-field').hidden = !native;
       $('source-native-label').textContent = s.sourceType === 'favorite' ? 'Favorite title' : 'Saved playlist title';
-      for (const id of ['source-link-field', 'source-title-field', 'source-kinds']) $(id).hidden = saved || online || analog || native;
+      for (const id of ['source-link-field', 'source-title-field', 'source-kinds']) $(id).hidden = saved || online || analog || tv || native;
       for (const id of ['source-playlist-field', 'source-playlist-controls']) $(id).hidden = !saved || native;
       for (const id of ['source-line-in-field', 'source-line-in-controls']) $(id).hidden = !analog;
-      $('source-mode-field').hidden = analog || !!s.managing.cached;
-      $('source-mode').disabled = !control.editable() || analog;
+      $('source-mode-field').hidden = analog || tv || !!s.managing.cached;
+      $('source-mode').disabled = !control.editable() || analog || tv;
       $('source-online').hidden = !online;
       if ($('source-catalog-query').value !== s.catalog.query) $('source-catalog-query').value = s.catalog.query;
       $('source-catalog-kind').value = s.catalog.kind;
@@ -768,7 +770,8 @@ const DashboardSource = (() => {
         if (found && shownFind !== s.contentsFind) row.scrollIntoView?.({ block: 'nearest' });
       }
       shownFind = s.contentsFind;
-      $('source-context').textContent = set ? 'Resolve a room, alias, here, all@S1, all@S2, or everywhere before sending one request.' : s.group ? 'Destination: ' + s.group.label
+      $('source-context').textContent = tv && !set && s.group ? 'TV input on ' + s.group.target + ' · ' + s.group.label
+        : tv ? 'Choose the TV-connected room that leads the group.' : set ? 'Resolve a room, alias, here, all@S1, all@S2, or everywhere before sending one request.' : s.group ? 'Destination: ' + s.group.label
         : 'Search Spotify or prepare a source now. Select a listening group before reviewing playback.';
       $('source-review').textContent = s.contentsSelection.length ? s.mode === 'play' ? 'Review selected playback' : 'Review selected queue addition'
         : s.mode === 'play' ? 'Review playback' : 'Review queue addition';
@@ -783,6 +786,7 @@ const DashboardSource = (() => {
           ? `Track ${p.item.position} · ${p.item.playlistTitle} · ${p.item.id}`
           : p.item.kind === 'sonos_playlist_tracks' ? `${p.item.positions.length} selected tracks · ${p.item.playlistTitle} · ${p.item.id}`
           : p.catalogBasket ? `${p.item.tracks.length} ordered Spotify tracks or episodes · live catalog search`
+          : p.item.kind === 'tv_input' ? 'TV audio'
           : p.item.kind === 'line_in' ? 'Line-in · ' + P.lineInLabel(p.item)
           : p.item.kind === 'favorite_query' ? 'Household favorite · ' + p.item.query
           : p.item.kind === 'playlist_query' ? 'Saved Sonos playlist · ' + p.item.query

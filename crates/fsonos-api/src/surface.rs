@@ -74,6 +74,7 @@ pub mod spotify_auth;
 pub mod spotify_search;
 mod track_search;
 mod transport;
+pub(crate) mod tv_input;
 
 pub mod announce;
 mod audience;
@@ -2425,6 +2426,7 @@ fn affected(households: &[HouseholdState], command: &Command) -> Vec<PlayerId> {
         | Command::PlaySelection { coordinator, .. }
         | Command::PlayNativeSelection { coordinator, .. }
         | Command::PlayLineIn { coordinator, .. }
+        | Command::TvInput { coordinator, .. }
         | Command::PlayFavorite { coordinator, .. }
         | Command::Transport { coordinator, .. }
         | Command::Dj { coordinator, .. }

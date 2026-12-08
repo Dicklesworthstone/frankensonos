@@ -387,6 +387,11 @@ impl Direct {
         self.surface.play_sonos_playlist(&Client::Cli, req)
     }
 
+    pub fn tv_input(&self, request: &fsonos_api::ZoneRequest) -> Result<OutcomeDto, Failure> {
+        self.households()?;
+        self.surface.tv_input(&Client::Cli, request)
+    }
+
     /// Native inputs on the selected household, without changing playback.
     pub fn line_in_sources(&self, zone: &str) -> Result<LineInSourcesDto, Failure> {
         self.households()?;

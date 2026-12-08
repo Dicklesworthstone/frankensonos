@@ -1221,6 +1221,17 @@ impl State {
     /// or a Spotify item that does not carry this household's linked-account
     /// parameters and `desc` (800).
     fn check_renderable(&self, p: usize, uri: &str, metadata: &str) -> Result<(), Fault> {
+        if uri.starts_with("x-sonos-htastream:") {
+            let player = &self.players[p];
+            return if player.model == SimModel::Beam
+                && uri == format!("x-sonos-htastream:{}:spdif", player.uuid)
+                && metadata.is_empty()
+            {
+                Ok(())
+            } else {
+                Err(TRANSITION_NOT_AVAILABLE)
+            };
+        }
         if let Some(source) = uri.strip_prefix("x-rincon-stream:") {
             let source = self.find(source).ok_or(TRANSITION_NOT_AVAILABLE)?;
             let input = &self.players[source];

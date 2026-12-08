@@ -190,6 +190,28 @@ fn invalid_sources_are_not_sent_and_local_playback_requires_permission() {
 }
 
 #[test]
+fn tv_input_forwards_the_room_once_even_if_the_reply_is_lost() {
+    let request = ZoneRequest {
+        zone: "Theater@S2".into(),
+    };
+    for answer in [
+        Ok(json!({"done": "Selected TV audio", "changed": true})),
+        Err(Failure::new(ErrorCode::OutcomeUncertain, "reply lost")),
+    ] {
+        let accepted = answer.is_ok();
+        let reply = Arc::new(Reply {
+            calls: Mutex::default(),
+            answer: Some(answer),
+        });
+        assert_eq!(backend(&reply).tv_input(&request).is_ok(), accepted);
+        assert_eq!(
+            *reply.calls.lock().unwrap(),
+            [json!(["POST", "/tv-input", request])]
+        );
+    }
+}
+
+#[test]
 fn line_in_tools_register_required_identity_and_read_write_annotations() {
     let server = fastmcp_server::ServerBuilder::try_new_with_fixed_protocol_policy(
         "line-in-test",
@@ -199,10 +221,12 @@ fn line_in_tools_register_required_identity_and_read_write_annotations() {
     .unwrap()
     .tool(ListLineIn)
     .tool(PlayLineIn)
+    .tool(TvInput)
     .try_build()
     .unwrap();
     let tools = server.tools();
     for (name, required, read_only) in [
+        ("tv_input", vec!["zone"], false),
         ("list_line_in", vec!["zone"], true),
         ("play_line_in", vec!["zone", "source"], false),
     ] {

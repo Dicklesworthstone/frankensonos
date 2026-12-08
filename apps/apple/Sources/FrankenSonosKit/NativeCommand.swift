@@ -11,7 +11,7 @@ public struct CommandReceipt: Equatable, Sendable {
 }
 
 public enum NativeCommand: Equatable, Sendable {
-    case pause, resume, next, previous
+    case pause, resume, next, previous, tvInput
     case pauseEverywhere(WholeHousePause)
     case volume(Int, room: String?), groupVolume(Int), mute(Bool, room: String)
     case adjustGroupVolume(by: Int)
@@ -54,6 +54,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .fadeVolume(let level, let room, let seconds): "Fade \(room) to \(level)% over \(seconds) seconds"
         case .fadePause(let seconds): "Fade out and pause over \(seconds) seconds"
         case .seek: "Seek within this track"
+        case .tvInput: "Select TV audio"
         case .playSource: "Play this source"
         case .playFavorite: "Play this favorite"
         case .queueAdd(_, let next): next ? "Queue next" : "Add to queue"
@@ -129,6 +130,7 @@ public enum NativeCommand: Equatable, Sendable {
         case .scene(_, let fade): "May regroup rooms, replace sources, start or pause music, and change levels and mutes. Review all listed scene settings. Partial outcomes are shown individually." + (fade.map { " Fade scene levels over \($0) seconds where the daemon supports it." } ?? "")
         case .sleep: "Changes this group’s sleep timer, not the remote’s lifetime. The daemon or speaker owns the deadline; its reply says whether a fade is available. Cancellation does not resume playback."
         case .seek: "Checks the current track before seeking. Does not resume paused music."
+        case .tvInput: "Switches this group to the optical or HDMI input on its home theater speaker. The TV can be off when you select it."
         case .playSource(let uri): Self.sourceExplanation(uri, queued: false)
         case .playFavorite, .djStart: "Replaces what this group plays and can change its queue. The daemon applies playback volume caps."
         default: "Controls the selected group's coordinator. Other households remain independent."
@@ -245,6 +247,7 @@ public enum NativeCommand: Equatable, Sendable {
             try require((1...60).contains(seconds), "Choose a fade from 1 to 60 seconds.")
             path = ["pause", "fade"]; body["fade_secs"] = .integer(Int64(seconds))
         case .seek(let secs): path = ["seek"]; body["to_secs"] = .integer(Int64(secs))
+        case .tvInput: path = ["tv-input"]
         case .playSource(let uri): path = ["play"]; body["source_uri"] = .string(try source(uri))
         case .playFavorite(let favorite): path = ["play", "favorite"]; body["favorite"] = .string(try source(favorite))
         case .queueAdd(let uri, let next):

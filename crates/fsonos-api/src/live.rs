@@ -87,7 +87,7 @@ pub fn track(playback: &PlayerPlayback, now: Instant) -> Option<TrackDto> {
     let uri = playback.track_uri.clone().filter(|u| !u.is_empty())?;
     let meta = playback.now_playing.as_ref();
     Some(TrackDto {
-        title: meta.map(|m| m.title.clone()).filter(|t| !t.is_empty()),
+        title: TrackDto::source_title(&uri, meta.map(|m| m.title.as_str())),
         creator: meta.and_then(|m| m.creator.clone()),
         album: meta.and_then(|m| m.album.clone()),
         uri,

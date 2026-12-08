@@ -286,6 +286,14 @@ impl Surface {
             )?;
             self.confirm_source_audience(households, coordinator)?;
         }
+        if let Command::TvInput {
+            coordinator,
+            prepared,
+        } = command
+        {
+            prepared.confirm(&*self.transport, households, coordinator)?;
+            self.confirm_source_audience(households, coordinator)?;
+        }
         if let Command::PlayLineIn {
             coordinator,
             prepared,

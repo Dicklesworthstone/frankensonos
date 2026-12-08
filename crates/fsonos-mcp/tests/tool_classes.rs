@@ -8,7 +8,7 @@ use fsonos_core::policy::{CARRIES, CLASSES, class_of};
 use fsonos_mcp::{Profile, server_with};
 
 /// Mutating tools in no class, and what holds them to the policy instead.
-const HELD_AS_OTHERS: [(&str, &str); 12] = [
+const HELD_AS_OTHERS: [(&str, &str); 13] = [
     (
         "echo",
         "nothing to hold: it answers its text and reaches no speaker",
@@ -24,6 +24,10 @@ const HELD_AS_OTHERS: [(&str, &str); 12] = [
     (
         "control_source",
         "play, play_favorite or add_to_queue; reviewed sources retain the shared operation's policy before discovery or writes",
+    ),
+    (
+        "tv_input",
+        "play; the TV input surface checks playback permission",
     ),
     (
         "play_line_in",
