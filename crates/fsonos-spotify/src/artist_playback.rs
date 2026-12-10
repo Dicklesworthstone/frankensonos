@@ -11,7 +11,7 @@ use asupersync::Cx;
 
 use crate::SpotifyError;
 use crate::client::{
-    Album, ArtistTopTracks, PAGE_LIMIT, Paging, SimplifiedArtist, SimplifiedTrack, decode,
+    Album, FullTrack, PAGE_LIMIT, Paging, SimplifiedArtist, SimplifiedTrack, decode,
 };
 use crate::library::{LibraryItem, Origin};
 use crate::session::Session;
@@ -23,7 +23,7 @@ pub const CATALOG_ALBUM_LIMIT: u32 = 10;
 /// At most this many distinct credited albums have their tracks read.
 pub const MAX_CATALOG_ALBUMS: usize = 3;
 /// Shared across those albums: at most 200 raw entries and six logical reads
-/// including the top-track refusal and album directory. Each later album keeps
+/// including the top-track read and album directory. Each later album keeps
 /// one page of the budget before an earlier album can use extra pages.
 pub const MAX_CATALOG_TRACK_PAGES: usize = 4;
 
@@ -48,10 +48,18 @@ pub struct ArtistPlayback {
     pub albums_read: usize,
 }
 
+// An omitted list is a malformed response, not an empty ranking that permits
+// the catalog fallback. Retain that distinction before selecting any music.
+#[derive(serde::Deserialize)]
+struct TopTracks {
+    tracks: Vec<FullTrack>,
+}
+
 /// Resolve a canonical `spotify:artist:<id>` URI or a bare 22-character artist
-/// id. The top-tracks endpoint is tried first; only a 403/404 selects the
-/// bounded catalog fallback. Authentication, transport and cooldown failures
-/// propagate, and an empty or malformed selection is an error before playback.
+/// id. The top-tracks endpoint is tried first; a 403/404 or a validated list
+/// with no usable tracks selects the bounded catalog fallback. Authentication,
+/// transport, cooldown and malformed-response failures propagate. An empty
+/// catalog selection is an error before playback.
 ///
 /// All URLs are built from the active session's endpoints. Returned `next`
 /// links are never followed. Each logical read uses [`Session::get_brief`]'s
@@ -74,7 +82,7 @@ pub async fn resolve(
     let url = session.endpoints().artist_top_tracks(id);
     match session.get_brief(cx, &url).await {
         Ok(body) => {
-            let top: ArtistTopTracks = decode(&body, "artist top tracks")?;
+            let top: TopTracks = decode(&body, "artist top tracks")?;
             let mut tracks = Vec::new();
             let mut seen = HashSet::new();
             for track in top.tracks {
@@ -101,7 +109,11 @@ pub async fn resolve(
                     break;
                 }
             }
-            selection(id, tracks, SelectionSource::TopTracks, 0)
+            if tracks.is_empty() {
+                catalog(session, cx, id).await
+            } else {
+                selection(id, tracks, SelectionSource::TopTracks, 0)
+            }
         }
         Err(SpotifyError::Api {
             status: 403 | 404, ..

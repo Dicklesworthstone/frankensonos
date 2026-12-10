@@ -242,16 +242,16 @@ fn explicit_artist_playback_skips_restricted_tracks_on_both_catalog_paths() {
             let selected = resolve(&mut session, &cx, ARTIST).await.unwrap();
             assert_eq!(selected.tracks.len(), 1);
             assert_eq!(selected.tracks[0].track_number, Some(3));
-            if fallback {
-                server.tracks(1, &selection[..2]);
-            } else {
+            if !fallback {
                 server.top(&selection[..2]);
+                server.albums(&[album(1)]);
             }
+            server.tracks(1, &selection[..2]);
             let error = resolve(&mut session, &cx, ARTIST).await.unwrap_err();
             assert!(matches!(error, SpotifyError::Decode(_)), "{error}");
             assert!(error.to_string().contains("no playable tracks"));
         });
-        assert_eq!(server.calls().len(), if fallback { 6 } else { 2 });
+        assert_eq!(server.calls().len(), if fallback { 6 } else { 4 });
     }
 }
 
@@ -286,16 +286,15 @@ fn album_restrictions_skip_top_tracks_and_catalog_reads_before_the_album_budget(
             assert_eq!(selected.tracks.len(), 1);
             assert_eq!(selected.tracks[0].track_number, Some(3));
             assert_eq!(selected.albums_read, usize::from(fallback));
-            if fallback {
-                server.albums(&albums);
-            } else {
+            if !fallback {
                 server.top(&top[..2]);
             }
+            server.albums(&albums);
             let error = resolve(&mut session, &cx, ARTIST).await.unwrap_err();
             assert!(error.to_string().contains("no playable tracks"));
         });
         let calls = server.calls();
-        assert_eq!(calls.len(), if fallback { 5 } else { 2 });
+        assert_eq!(calls.len(), if fallback { 5 } else { 3 });
         for number in 1..=3 {
             assert!(
                 calls
@@ -308,7 +307,7 @@ fn album_restrictions_skip_top_tracks_and_catalog_reads_before_the_album_budget(
 }
 
 #[test]
-fn only_a_forbidden_or_missing_top_endpoint_uses_the_catalog_fallback() {
+fn a_forbidden_or_missing_top_endpoint_uses_the_catalog_fallback() {
     for status in [403, 404] {
         let server = Server::new();
         server.refused_top(status);
@@ -629,17 +628,64 @@ fn later_page_api_errors_never_publish_an_earlier_sample_and_retain_cooldown() {
 }
 
 #[test]
-fn empty_top_tracks_do_not_change_to_an_unrequested_selection_policy() {
+fn empty_or_unusable_top_tracks_use_the_bounded_catalog_selection() {
+    let mut unavailable = track(1);
+    unavailable["is_playable"] = false.into();
+    let mut restricted = track(1);
+    restricted["restrictions"] = json!({ "reason": "market" });
+    let mut album_restricted = track(1);
+    album_restricted["album"]["restrictions"] = json!({ "reason": "product" });
+    let mut local = track(1);
+    local["is_local"] = true.into();
+    let mut uncredited = track(1);
+    uncredited["artists"] = json!([artist(OTHER)]);
     for tracks in [
         vec![],
-        vec![{
-            let mut unavailable = track(1);
-            unavailable["is_playable"] = false.into();
-            unavailable
-        }],
+        vec![unavailable],
+        vec![restricted],
+        vec![album_restricted],
+        vec![local],
+        vec![uncredited],
     ] {
         let server = Server::new();
         server.top(&tracks);
+        server.albums(&[album(1)]);
+        server.tracks(1, &[track(3), track(2)]);
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            let selected = resolve(&mut session, &cx, ARTIST).await.unwrap();
+            assert_eq!(selected.source, SelectionSource::CatalogSample);
+            assert_eq!(selected.artist_uri, format!("spotify:artist:{ARTIST}"));
+            assert_eq!(selected.albums_read, 1);
+            assert_eq!(
+                selected
+                    .tracks
+                    .iter()
+                    .map(|track| track.track_number)
+                    .collect::<Vec<_>>(),
+                [Some(3), Some(2)]
+            );
+        });
+        let calls = server.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(calls[0].contains("/top-tracks?market=from_token"));
+        assert!(calls[1].contains("include_groups=album,single&limit=10&offset=0"));
+        assert!(calls[2].contains("limit=50&offset=0"));
+        assert!(calls.iter().all(|call| !call.contains("never-follow")));
+    }
+}
+
+#[test]
+fn empty_catalog_is_an_error_before_any_playback_can_begin() {
+    for empty_top in [false, true] {
+        let server = Server::new();
+        if empty_top {
+            server.top(&[]);
+        } else {
+            server.refused_top(404);
+        }
+        server.albums(&[]);
         runtime().block_on(async {
             let cx = Cx::current().unwrap();
             let mut session = server.session(&cx, true);
@@ -647,24 +693,32 @@ fn empty_top_tracks_do_not_change_to_an_unrequested_selection_policy() {
             assert!(matches!(error, SpotifyError::Decode(_)), "{error}");
             assert!(error.to_string().contains("no playable tracks"));
         });
-        assert_eq!(server.calls().len(), 1);
+        assert_eq!(server.calls().len(), 2);
     }
 }
 
 #[test]
-fn empty_catalog_is_an_error_before_any_playback_can_begin() {
-    let server = Server::new();
-    server.refused_top(404);
-    server.albums(&[]);
-    runtime().block_on(async {
-        let cx = Cx::current().unwrap();
-        let mut session = server.session(&cx, true);
-        assert!(matches!(
-            resolve(&mut session, &cx, ARTIST).await,
-            Err(SpotifyError::Decode(_))
-        ));
-    });
-    assert_eq!(server.calls().len(), 2);
+fn malformed_top_track_envelopes_do_not_authorize_catalog_fallback() {
+    for body in [
+        json!({}),
+        json!({ "tracks": null }),
+        json!({ "tracks": {} }),
+        json!({ "tracks": [null] }),
+    ] {
+        let server = Server::new();
+        server.set(&server.fake().endpoints().artist_top_tracks(ARTIST), &body);
+        server.albums(&[album(1)]);
+        server.tracks(1, &[track(1)]);
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, true);
+            assert!(matches!(
+                resolve(&mut session, &cx, ARTIST).await,
+                Err(SpotifyError::Decode(_))
+            ));
+        });
+        assert_eq!(server.calls().len(), 1, "{body}");
+    }
 }
 
 #[test]
@@ -779,6 +833,25 @@ fn authentication_and_nonfallback_api_errors_are_preserved() {
         ));
     });
     assert_eq!(server.calls().len(), 1);
+}
+
+#[test]
+fn a_revoked_grant_never_authorizes_catalog_fallback() {
+    let server = Server::new();
+    server.refused_top(401);
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        "revoked-refresh".clone_into(&mut server.fake().state.lock().unwrap().refresh);
+        assert!(matches!(
+            resolve(&mut session, &cx, ARTIST).await,
+            Err(SpotifyError::Auth(_))
+        ));
+    });
+    let calls = server.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].contains("/top-tracks?market=from_token"));
+    assert!(calls[1].ends_with("/api/token"));
 }
 
 #[test]

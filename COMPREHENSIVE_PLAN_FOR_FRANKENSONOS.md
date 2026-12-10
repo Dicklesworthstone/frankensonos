@@ -1281,7 +1281,8 @@ DJ changes and queue-backup recalls remain whole-action barriers. See
 
 Explicit Spotify artist links now resolve through the owner's read-only catalog
 session to at most ten tracks. The top-tracks endpoint is preferred; a 403/404
-uses a bounded album sample, with no full-discography or radio claim. CLI,
+or a validated ranking with no usable tracks uses a bounded album sample,
+with no full-discography or radio claim. CLI,
 HTTP, MCP, phone and dashboard share play/next/append behavior. Play stages and
 verifies the entire ordered selection before removing the old queue, then
 starts in NORMAL mode. Next and append remain silent and support exact-range
@@ -1296,9 +1297,11 @@ opening entries are unavailable, uncredited or repeated. Four total track pages
 (200 raw rows) are shared across at most three credited albums, retaining one
 page for each later eligible album. Same-album canonical requests, raw offsets
 and stable totals preserve order and reject inconsistent continuation; a later
-API error fails the entire selection. Successful empty top-track responses
-still do not authorize fallback. Localhost regressions cover the positive
-continuation, fair album budget and later-page failures.
+API error fails the entire selection. An explicitly empty ranking or a ranking
+whose tracks are all unavailable, restricted, local or uncredited now uses the
+same bounded fallback. Missing or malformed ranking data, authorization failures
+and rate limits remain errors. Localhost regressions cover these boundaries,
+positive continuation, the fair album budget and later-page failures.
 
 Show links now use the same guarded play/next/append path. A read-only show
 document supplies its identity and first episode page; the resolver selects

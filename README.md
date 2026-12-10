@@ -1060,7 +1060,9 @@ learned at runtime and kept locally. The full boundary is in
   sets the speaker's own timer, which pauses without a fade.
 - Spotify artist links resolve to up to ten actual tracks through the owner's
   Spotify sign-in: top tracks, or a bounded album sample when that endpoint is
-  unavailable. `fsonos play Kitchen <artist-link>` replaces the queue and plays
+  unavailable or returns a valid ranking with no usable tracks. Malformed
+  responses, authorization failures and rate limits remain errors.
+  `fsonos play Kitchen <artist-link>` replaces the queue and plays
   in order; `--next` and `--queue` add the selection without starting music.
   The phone, dashboard, HTTP and MCP use the same path. The sample is not artist
   radio or a complete discography. Show links use the same actions with up to

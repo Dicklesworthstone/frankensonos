@@ -112,6 +112,73 @@ fn real_worker_resolves_tracks_and_reloads_a_later_sign_in() {
 }
 
 #[test]
+fn real_worker_resolves_an_empty_artist_ranking_to_a_bounded_catalog_sample() {
+    let fake = FakeSpotify::start();
+    let album = "Album00000000000000001";
+    let paths = [
+        format!("/v1/artists/{ARTIST}/top-tracks?market=from_token"),
+        format!(
+            "/v1/artists/{ARTIST}/albums?include_groups=album,single&limit=10&offset=0&market=from_token"
+        ),
+        format!("/v1/albums/{album}/tracks?limit=50&offset=0&market=from_token"),
+    ];
+    let tracks: Vec<_> = (1..=12)
+        .rev()
+        .map(|number| {
+            let id = format!("Track{number:017}");
+            json!({
+                "id": id, "uri": format!("spotify:track:{id}"),
+                "name": format!("Catalog song {number}"),
+                "artists": [{ "id": ARTIST, "name": "Lantern Coast" }],
+                "duration_ms": 210_000, "is_playable": true, "explicit": number == 12,
+            })
+        })
+        .collect();
+    {
+        let mut state = fake.state.lock().unwrap();
+        state.access = "artist-access".into();
+        state
+            .library_pages
+            .insert(paths[0].clone(), json!({ "tracks": [] }).to_string());
+        state.library_pages.insert(
+            paths[1].clone(),
+            json!({
+                "items": [{
+                    "id": album, "uri": format!("spotify:album:{album}"),
+                    "name": "Catalog album", "album_type": "album",
+                    "artists": [{ "id": ARTIST, "name": "Lantern Coast" }],
+                }],
+                "offset": 0, "limit": 10, "total": 1, "next": null,
+            })
+            .to_string(),
+        );
+        state.library_pages.insert(
+            paths[2].clone(),
+            json!({
+                "items": tracks, "offset": 0, "limit": 50, "total": 12, "next": null,
+            })
+            .to_string(),
+        );
+    }
+    let sources = configured(&fake);
+    let found = sources
+        .artist_tracks(&format!("spotify:artist:{ARTIST}"))
+        .unwrap();
+    assert_eq!(found.kind, SourceSelectionKind::CatalogSample);
+    let expected: Vec<_> = (3..=12)
+        .rev()
+        .map(|number| {
+            (
+                format!("spotify:track:Track{number:017}"),
+                format!("Catalog song {number}"),
+            )
+        })
+        .collect();
+    assert_eq!(found.tracks, expected);
+    assert_eq!(fake.stop().log, paths.map(|path| format!("GET {path}")));
+}
+
+#[test]
 fn a_missing_grant_returns_the_authentication_contract_without_network_io() {
     let fake = FakeSpotify::start();
     let mut sources = sources();

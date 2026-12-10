@@ -2,7 +2,8 @@
 
 An artist link selects up to ten playable tracks in Spotify's order. It uses
 the artist's top tracks when available. If Spotify refuses that endpoint with
-403 or 404, it reads a bounded sample from the artist's albums and singles.
+403 or 404, or returns a valid ranking with no usable tracks, it reads a bounded
+sample from the artist's albums and singles.
 The response identifies which selection was used. This is a finite selection,
 not artist radio, a complete discography, or a popularity ranking of the fallback.
 
@@ -72,8 +73,12 @@ requirement, and recheck the destination and queue before sending once.
 
 The resolver keeps distinct tracks credited to the requested artist, skips
 local or explicitly unplayable items, and rejects malformed or inconsistent
-track identities. It returns a complete valid selection or an error. Empty top
-tracks are an error; only the explicit 403/404 response permits catalog fallback.
+track identities. It returns a complete valid selection or an error. A valid,
+explicitly empty top-track list or one containing only unavailable, restricted,
+local or uncredited tracks uses the same catalog fallback as an explicit
+403/404 response. Missing or malformed ranking data, missing or revoked
+authorization, transport failures and rate limits remain errors; they do not
+trigger fallback. An empty catalog selection is also an error.
 The fallback examines the first ten album/single entries and reads at most
 three distinct credited albums. It can continue past unavailable or uncredited
 opening tracks, spending at most four track pages across those albums (200 raw
@@ -87,7 +92,7 @@ counts advance offsets even when an entry is skipped or repeated; changed
 totals, shifted offsets and stalled pages fail the lookup. A later-page API
 error also fails the lookup, preserving rate-limit cooldowns. Returned catalog
 `next` links are never followed. The fallback makes at most six logical reads,
-including the refused top-tracks request and the album directory, within the
+including the initial top-tracks request and the album directory, within the
 existing catalog deadline and per-request retry policy.
 
 This is an explicit playback request, so DJ taste filters and implicit feedback
