@@ -150,7 +150,7 @@ pub(super) fn favorite<'a>(
     let exact: Vec<_> = catalog.iter().filter(|item| item.title == name).collect();
     let selected = match exact.as_slice() {
         [] => favorites::find(catalog, name),
-        [found] => Ok(found),
+        [found] => Ok(*found),
         _ => Err(FavoriteError::Ambiguous {
             query: name.into(),
             candidates: exact.iter().map(|item| item.title.clone()).collect(),
@@ -186,9 +186,14 @@ mod tests {
 
     #[test]
     fn captured_titles_take_precedence_over_positions_and_ids() {
-        let catalog = [item("FV:2/1", "Station"), item("FV:2/2", "1")];
+        let catalog = [
+            item("FV:2/1", "Station"),
+            item("FV:2/2", "1"),
+            item("FV:2/3", "FV:2/1"),
+        ];
         assert_eq!(favorite(&catalog, "1").unwrap().id, "FV:2/2");
-        assert_eq!(favorite(&catalog, "FV:2/1").unwrap().title, "Station");
+        assert_eq!(favorite(&catalog, "FV:2/1").unwrap().id, "FV:2/3");
+        assert_eq!(favorite(&catalog, "FV:2/2").unwrap().title, "1");
         assert_eq!(favorite(&catalog, "sta").unwrap().id, "FV:2/1");
     }
 
@@ -200,5 +205,26 @@ mod tests {
             Err(FavoriteError::Ambiguous { candidates, .. }) if candidates.len() == 2
         ));
         assert_eq!(favorite(&catalog, "FV:2/2").unwrap().id, "FV:2/2");
+    }
+
+    #[test]
+    fn tv_input_favorites_require_the_bound_tv_source_for_every_lookup_form() {
+        for uri in [
+            "x-sonos-htastream:sim-tv:spdif",
+            "X-SONOS-HTASTREAM:sim-tv:spdif",
+            "x-sonos-htastream:",
+        ] {
+            let mut source = item("FV:2/1", "TV Audio");
+            source.uri = Some(uri.into());
+            let catalog = [source];
+            for name in ["TV Audio", "tv audio", "TV", "FV:2/1", "1"] {
+                assert!(matches!(
+                    favorite(&catalog, name),
+                    Err(FavoriteError::Unplayable { title }) if title == "TV Audio"
+                ));
+            }
+        }
+        // A label alone never makes an ordinary stream a device input.
+        assert!(favorite(&[item("FV:2/1", "TV Audio")], "TV Audio").is_ok());
     }
 }

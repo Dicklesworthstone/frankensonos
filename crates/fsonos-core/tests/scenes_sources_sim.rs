@@ -1,7 +1,7 @@
 //! Scene source admission reads real S1/S2 catalogs before any planned write.
 
 use fsonos_core::favorites::FavoriteError;
-use fsonos_core::scenes::{self, SceneError, SceneOp, ScenePlan};
+use fsonos_core::scenes::{self, ApplyOptions, SceneError, SceneOp, ScenePlan};
 use fsonos_core::{CoreError, HouseholdState, control, resolve_room};
 use fsonos_proto::control as soap;
 use fsonos_proto::topology::get_zone_group_state;
@@ -242,6 +242,92 @@ fn unsupported_spotify_kinds_are_refused_before_even_reading_a_catalog() {
             ));
         }
         assert_eq!(sim.soap_log().len(), before);
+        sim.shutdown();
+    }
+}
+
+/// A catalog can change after admission. Model a formerly ordinary favorite
+/// that now points at a physical TV input, retaining the real Browse exchange.
+struct TvFavorite<'a>(&'a SimLan);
+
+impl Transport for TvFavorite<'_> {
+    fn soap_post(
+        &self,
+        host: IpAddr,
+        path: &str,
+        action: &str,
+        body: &str,
+    ) -> Result<String, ProtoError> {
+        self.0.soap_post(host, path, action, body).map(|reply| {
+            reply.replace(
+                "x-rincon-mp3radio://stream.example.invalid/sim.mp3",
+                "x-sonos-htastream:sim-tv:spdif",
+            )
+        })
+    }
+}
+
+#[test]
+fn tv_favorites_refuse_at_admission_and_after_a_catalog_changes_before_execution() {
+    for generation in [1, 2] {
+        let (sim, lan, households) = fixture(generation);
+        let member = resolve_room(&households, "Member")
+            .unwrap()
+            .player
+            .id
+            .clone();
+        let lead = resolve_room(&households, "Lead").unwrap().player.id.clone();
+        let changed = TvFavorite(&lan);
+        let proposed = plan(favorite(&member, "Sim Radio"), &member);
+        let before = sim.soap_log().len();
+        assert!(matches!(
+            scenes::check_sources(&changed, &households, &proposed),
+            Err(SceneError::Favorite(FavoriteError::Unplayable { .. }))
+        ));
+        only_reads(&sim, before);
+
+        for start in [true, false] {
+            let source = SceneOp::Favorite {
+                coordinator: lead.clone(),
+                name: "Sim Radio".into(),
+                start,
+            };
+            let dependent = if start {
+                SceneOp::Play {
+                    coordinator: lead.clone(),
+                }
+            } else {
+                SceneOp::Pause {
+                    coordinator: lead.clone(),
+                }
+            };
+            let planned = ScenePlan {
+                ops: vec![source.clone(), dependent.clone()],
+                notes: Vec::new(),
+            };
+            // It was valid at readiness; the execution lookup must refuse the
+            // changed resource before selecting it or silencing existing music.
+            scenes::check_sources(&lan, &households, &planned).unwrap();
+            let before = sim.soap_log().len();
+            let report = scenes::apply(&changed, &households, &planned, &ApplyOptions::default());
+            assert!(!report.is_complete());
+            assert!(report.done.is_empty());
+            assert_eq!(report.failed.len(), 2);
+            assert_eq!(report.failed[0].0, source);
+            assert_eq!(report.failed[1].0, dependent);
+            assert!(report.failed[1].1.starts_with("not sent:"));
+            only_reads(&sim, before);
+
+            let host = sim.player("Lead").unwrap().ip;
+            assert_eq!(
+                soap::get_transport_info(&lan, host).unwrap().state,
+                TransportState::Playing
+            );
+            assert_eq!(
+                soap::get_media_info(&lan, host).unwrap().uri,
+                "test:existing-music"
+            );
+        }
         sim.shutdown();
     }
 }
