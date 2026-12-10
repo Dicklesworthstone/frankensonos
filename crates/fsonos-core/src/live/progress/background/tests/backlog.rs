@@ -199,3 +199,78 @@ fn live_notifications_and_due_renewals_continue_beside_a_blocked_read() {
         fixture.finish();
     }
 }
+
+#[test]
+fn continuous_callback_backlog_releases_renewal_slots_for_the_fifth_room() {
+    for generation in [1, 2] {
+        let mut fixture = Fixture::new(generation, false);
+        let due = Instant::now()
+            .checked_sub(Duration::from_secs(1000))
+            .unwrap();
+        let services: Vec<_> = (0..5)
+            .map(|index| (index, Service::RenderingControl))
+            .collect();
+        listen(&mut fixture, &services, due);
+        fixture.engine.renew(&mut fixture.model, Instant::now());
+        wait_for(|| {
+            fixture
+                .sim
+                .gena_log()
+                .iter()
+                .filter(|entry| matches!(entry.event, GenaEvent::Renewed { .. }))
+                .count()
+                == 4
+        });
+        let address = fixture.model.sink.as_ref().unwrap().local_addr();
+        for sequence in 0..320 {
+            queue_unrouted_event(address, sequence);
+        }
+        let deadline = Instant::now() + WAIT;
+        let mut sequence = 320;
+        loop {
+            pump::turn(&fixture.engine, &mut fixture.model);
+            if fixture
+                .model
+                .rec
+                .subscriptions
+                .next_due()
+                .is_some_and(|next| next > Instant::now())
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "callback backlog stalled lease completion"
+            );
+            // Every turn consumes 256 burst events plus two final receives.
+            // Replenish exactly that amount so intake stays nonempty without
+            // overflowing the callback queue or depending on producer timing.
+            for _ in 0..258 {
+                queue_unrouted_event(address, sequence);
+                sequence += 1;
+            }
+        }
+        assert_eq!(
+            fixture
+                .sim
+                .gena_log()
+                .iter()
+                .filter(|entry| matches!(entry.event, GenaEvent::Renewed { .. }))
+                .count(),
+            5
+        );
+        assert!(
+            fixture
+                .model
+                .sink
+                .as_ref()
+                .unwrap()
+                .recv_event(Duration::ZERO)
+                .unwrap()
+                .is_some(),
+            "renewals completed without ever draining callback intake"
+        );
+        fixture.engine.release(&mut fixture.model);
+        fixture.finish();
+    }
+}

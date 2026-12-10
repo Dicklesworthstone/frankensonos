@@ -24,6 +24,10 @@ pub(super) fn turn(engine: &Engine, model: &mut Model) {
     if engine.stop.load(Ordering::Acquire) {
         return;
     }
+    // A busy callback inbox must not retain completed renewal/cleanup slots
+    // forever. Only actual stream replacements still need the drained-inbox
+    // boundary in next_event, so queued old-SID evidence cannot be overtaken.
+    engine.poll_renewals_buffered(model);
     // Refresh time after potentially slow survey/event processing, not from
     // the beginning of the outer loop. Accepted initial events disarm their
     // watchdogs before this pass chooses which subscriptions need recovery.

@@ -2316,6 +2316,12 @@ One listener's failure or route change leaves the other listeners available;
 bounded callback intake gives each network a turn. An unavailable route has no
 substitute URL on another interface, and partial listener failures remain
 visible in health and doctor. See [Callback routing and recovery](docs/CALLBACK_RECOVERY.md).
+Completed same-SID renewals, new subscriptions and cleanup are also processed
+after every bounded callback burst, so continuous notifications cannot retain
+all lease-worker slots. Renewals preserve their live sequence cursor and new
+subscriptions replay their retained initial events. A viable replacement of an
+existing stream still waits for buffered old-SID evidence to drain; superseded
+or cancelled replacements are retired without that wait.
 The new Rust socket and simulator regressions await execution because the
 existing `asupersync` dependency compilation is still killed in this environment.
 

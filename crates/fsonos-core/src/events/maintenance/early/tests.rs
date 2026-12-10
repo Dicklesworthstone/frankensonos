@@ -245,6 +245,58 @@ fn wait_for(mut ready: impl FnMut() -> bool) {
 }
 
 #[test]
+fn a_new_role_adopts_and_replays_its_prefix_while_later_callbacks_remain_queued() {
+    for generation in [1, 2] {
+        let mut f = Fixture::new(generation);
+        let initial = f.begin();
+        assert!(f.subs.hold_early(&initial));
+        let first = f.volume(69, &initial.sid);
+        assert!(f.subs.hold_early(&first));
+        set_volume(&*f.provider.inner, f.want.host, 70).unwrap();
+        wait_for(|| {
+            f.sim.gena_log().iter().any(|entry| {
+                matches!(
+                    entry.event,
+                    fsonos_sim::GenaEvent::Delivered {
+                        seq: 2,
+                        status: 200,
+                        ..
+                    }
+                )
+            })
+        });
+        f.provider.gate.released.store(true, Ordering::Release);
+        let mut subscribed = 0;
+        wait_for(|| {
+            subscribed += f
+                .subs
+                .poll_renewals_buffered(false)
+                .iter()
+                .map(|(report, _)| report.subscribed)
+                .sum::<usize>();
+            f.subs.maintenance.jobs.is_empty()
+        });
+        assert_eq!(subscribed, 1);
+        let mut playback = Playback::default();
+        for expected in [0, 1] {
+            let replayed = f.subs.take_early().unwrap();
+            assert_eq!(replayed.seq, expected);
+            f.apply(&mut playback, &replayed);
+            assert!(f.subs.route(&replayed).is_none());
+        }
+        assert!(f.subs.take_early().is_none());
+        assert_eq!(playback.of(&f.want.player).unwrap().volume, Some(69));
+        let second = f.receive(&initial.sid);
+        assert_eq!(second.seq, 2);
+        f.apply(&mut playback, &second);
+        assert_eq!(playback.of(&f.want.player).unwrap().volume, Some(70));
+        assert_eq!(f.provider.subscribed.load(Ordering::Relaxed), 1);
+        assert!(f.provider.retired.lock().unwrap().is_empty());
+        f.finish();
+    }
+}
+
+#[test]
 fn a_count_overflow_recovers_the_lost_tail_without_waiting_for_another_event() {
     for generation in [1, 2] {
         let mut f = Fixture::new(generation);

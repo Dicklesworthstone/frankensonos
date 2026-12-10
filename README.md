@@ -138,6 +138,9 @@ Hosts connected to multiple speaker networks serve events on each required
 local address. Each player receives a callback URL on its own route, and a
 listener failure on one network leaves the others running. Health and doctor
 report partial failures while the daemon retries the unavailable listener.
+Ordinary subscription renewals, new subscriptions and cleanup continue even
+under sustained callback traffic, preserving accepted event order while freeing
+the bounded worker slots for other rooms.
 See [Callback routing and recovery](docs/CALLBACK_RECOVERY.md).
 
 Before starting a source or queue, resuming, or silently loading music, the

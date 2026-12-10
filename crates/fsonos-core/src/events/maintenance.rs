@@ -128,12 +128,39 @@ impl Completion {
                 .then(|| (plan.want.clone(), next.sid.clone()))
         })
     }
+
+    fn superseded(&self, plan: &Plan, subs: &Subscriptions) -> bool {
+        let Baseline::Active(before) = &plan.baseline else {
+            return false;
+        };
+        self.next.as_ref().is_some_and(|next| {
+            next.sid != before.sid
+                && subs.active.iter().any(|current| {
+                    Arc::ptr_eq(&current.epoch, &before.epoch)
+                        && current.last_seq != before.last_seq
+                })
+        })
+    }
+
+    fn needs_drained_inbox(&self, plan: &Plan, subs: &Subscriptions) -> bool {
+        let (Baseline::Active(before), Some(next)) = (&plan.baseline, &self.next) else {
+            // A new role has no old stream whose queued events it can overtake.
+            return false;
+        };
+        let preserves_cursor = next.sid == before.sid
+            && (self.report.renewed > 0 || Arc::ptr_eq(&before.epoch, &next.epoch));
+        // Already-observed old-stream progress rejects the replacement in
+        // adopt(). Retire that stale result without waiting for intake to idle.
+        !preserves_cursor && !self.superseded(plan, subs)
+    }
 }
 
 struct Job {
     plan: Plan,
     cancelled: Arc<AtomicBool>,
     output: Mutex<Receiver<Completion>>,
+    /// At most one replacement waits for queued old-stream evidence per slot.
+    completion: Option<Completion>,
     cleanup: SyncSender<Option<Lease>>,
     finalized: bool,
     /// An early callback for this service was dropped before SID adoption.
@@ -189,7 +216,12 @@ impl Workers {
         }
     }
 
-    fn reap(&mut self, subs: &mut Subscriptions, stopping: bool) -> Vec<(Report, Instant)> {
+    fn reap(
+        &mut self,
+        subs: &mut Subscriptions,
+        stopping: bool,
+        buffered: bool,
+    ) -> Vec<(Report, Instant)> {
         self.retire.reap();
         if !stopping {
             self.prune_early(&mut subs.active, Instant::now());
@@ -206,20 +238,31 @@ impl Workers {
             // be lost by a worker finishing between try_recv and removal.
             let finished = job.thread.is_finished();
             if !job.finalized {
-                let result = match job
-                    .output
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .try_recv()
-                {
-                    Ok(result) => Some(result),
-                    Err(TryRecvError::Disconnected) => {
-                        Some(job.plan.failed("lease worker stopped"))
+                let result = job.completion.take().or_else(|| {
+                    match job
+                        .output
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .try_recv()
+                    {
+                        Ok(result) => Some(result),
+                        Err(TryRecvError::Disconnected) => {
+                            Some(job.plan.failed("lease worker stopped"))
+                        }
+                        Err(TryRecvError::Empty) => None,
                     }
-                    Err(TryRecvError::Empty) => None,
-                };
+                });
                 if let Some(result) = result {
                     let valid = !stopping && !job.cancelled.load(Ordering::Acquire);
+                    if buffered
+                        && valid
+                        && job.plan.current(subs)
+                        && result.needs_drained_inbox(&job.plan, subs)
+                    {
+                        job.completion = Some(result);
+                        self.jobs.push(job);
+                        continue;
+                    }
                     let lossy = if job.early_loss {
                         result.orphan(&job.plan)
                     } else {
@@ -350,6 +393,7 @@ impl Workers {
                 plan,
                 cancelled,
                 output: Mutex::new(output),
+                completion: None,
                 cleanup,
                 finalized: false,
                 early_loss: false,
@@ -392,11 +436,8 @@ fn adopt(
             .position(|a| Arc::ptr_eq(&a.epoch, &before.epoch)),
         Baseline::Pending { .. } => None,
     };
-    if let Baseline::Active(before) = &plan.baseline
+    if result.superseded(plan, subs)
         && let Some(index) = old
-        && let Some(next) = &result.next
-        && next.sid != before.sid
-        && subs.active[index].last_seq != before.last_seq
     {
         // The replacement's initial snapshot can predate an accepted event
         // from the old stream. Their sequence spaces cannot order each other.
@@ -530,9 +571,20 @@ impl Subscriptions {
     }
 
     pub(crate) fn poll_renewals(&mut self, stopping: bool) -> Vec<(Report, Instant)> {
+        self.reap_renewals(stopping, false)
+    }
+
+    /// Finish cursor-preserving renewals, new roles, and rejected/cleanup work
+    /// even when callbacks never stop arriving. A viable stream replacement
+    /// still waits for normal intake to consume all buffered old-SID evidence.
+    pub(crate) fn poll_renewals_buffered(&mut self, stopping: bool) -> Vec<(Report, Instant)> {
+        self.reap_renewals(stopping, true)
+    }
+
+    fn reap_renewals(&mut self, stopping: bool, buffered: bool) -> Vec<(Report, Instant)> {
         self.defer_event_refresh();
         let mut workers = std::mem::take(&mut self.maintenance);
-        let reports = workers.reap(self, stopping);
+        let reports = workers.reap(self, stopping, buffered);
         self.maintenance = workers;
         reports
     }

@@ -934,6 +934,14 @@ impl Engine {
         self.lease_reports(m, reports);
     }
 
+    fn poll_renewals_buffered(&self, m: &mut Model) {
+        let reports = m
+            .rec
+            .subscriptions
+            .poll_renewals_buffered(self.stop.load(Ordering::Acquire));
+        self.lease_reports(m, reports);
+    }
+
     fn lease_reports(&self, m: &mut Model, reports: Vec<(crate::events::Report, Instant)>) {
         if reports.is_empty() {
             return;

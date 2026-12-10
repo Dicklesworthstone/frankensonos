@@ -51,7 +51,7 @@ fn drain(mut workers: Workers, provider: &Provider, deadline: Instant) {
     // The original stop flag and cancellation stay set on the lease jobs.
     let cleanup_stop = Arc::new(AtomicBool::new(false));
     while Instant::now() < deadline {
-        let _ = workers.reap(&mut empty, true);
+        let _ = workers.reap(&mut empty, true, false);
         if idle(&workers) {
             break;
         }

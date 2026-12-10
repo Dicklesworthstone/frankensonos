@@ -623,4 +623,5 @@ fn lease_admission_does_not_adopt_a_ready_result_ahead_of_buffered_callbacks() {
     }
 }
 
+mod backlog;
 mod deferred;
