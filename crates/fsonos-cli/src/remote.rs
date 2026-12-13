@@ -6,8 +6,11 @@
 //! requests the CLI's under the house policy
 //! (`fsonos_api::identity::CLI_TOKEN`). A command finds the daemon through
 //! that file (or `FSONOS_HTTP_ADDR` when set) and checks it with
-//! `GET /health` within [`PROBE`]. With no file, or no answer, it runs
-//! directly, so the CLI never waits on a daemon that is not there.
+//! `GET /health` within [`PROBE`]. If that probe fails while a daemon
+//! holds the data directory's lock, the command reports NOT_READY instead
+//! of starting a second controller. Startup without readable daemon metadata
+//! follows the same rule. With no owner and no file or answer, the CLI runs
+//! directly.
 //! `--daemon` requires the daemon; `--direct` never asks it. From another
 //! machine, `--daemon-url` (`FSONOS_DAEMON_URL`) names the daemon by URL,
 //! Tailscale Serve's HTTPS one included: every command goes there, as the
@@ -63,8 +66,8 @@ use response::parse_response;
 /// The daemon's address file in the data directory.
 pub const DAEMON_FILE: &str = "daemon.json";
 
-/// How long the `GET /health` probe may take before the command runs
-/// directly.
+/// How long the `GET /health` probe may take before an unowned daemon is
+/// considered unavailable.
 pub const PROBE: Duration = Duration::from_millis(150);
 
 /// How long a command through the daemon may take.
@@ -242,8 +245,9 @@ pub struct Daemon {
 
 impl Daemon {
     /// The daemon to send commands to: `None` to run directly (`--direct`,
-    /// no daemon known, or none answering), or, when the caller `require`s
-    /// one, why there is none.
+    /// no daemon known, or an unowned daemon not answering), or, when the
+    /// caller `require`s one, why there is none. A live data-directory owner
+    /// prevents automatic fallback to direct control.
     pub fn find(global: &GlobalArgs, require: bool) -> Result<Option<Self>, Failure> {
         if global.direct {
             return Ok(None);
@@ -256,7 +260,8 @@ impl Daemon {
         };
         match daemon.healthy() {
             Ok(()) => Ok(Some(daemon)),
-            Err(why) => refuse(
+            Err(why) => direct_fallback(
+                global,
                 require,
                 &format!("no daemon answered at {}: {why}", daemon.addr),
             ),
@@ -274,7 +279,8 @@ impl Daemon {
             .and_then(|a| a.trim().parse::<SocketAddr>().ok())
             .filter(|a| a.port() != 0 && !a.ip().is_unspecified());
         let Some(addr) = explicit.or(file.as_ref().map(|f| f.http)) else {
-            return refuse(
+            return direct_fallback(
+                global,
                 require,
                 "no daemon is known: `fsonos serve` writes daemon.json when it starts",
             );
@@ -307,8 +313,12 @@ impl Daemon {
         let token = vouched.map(|f| f.cli_token);
         if token.is_none() && !require {
             // Without the token its answers would be a local process's, not
-            // the CLI's: run directly so the policy reads the same.
-            return Ok(None);
+            // the CLI's. Only an unowned data directory permits direct control.
+            return direct_fallback(
+                global,
+                false,
+                "the daemon address has no matching local caller token",
+            );
         }
         Ok(Some(Self {
             addr: Endpoint::Socket(addr),
@@ -661,6 +671,57 @@ fn same_routes(daemon: Option<&Path>, command: Option<&Path>) -> bool {
         (Some(d), Some(c)) => canonical(d) == canonical(c),
         _ => false,
     }
+}
+
+/// Observe ownership without creating a directory or rewriting its lock file.
+/// The short-lived probe lock is released before returning; this is not a
+/// reservation for a later direct command.
+fn daemon_owns_data_dir(global: &GlobalArgs) -> Result<bool, Failure> {
+    let Some(dir) = global.data_dir() else {
+        return Ok(false);
+    };
+    let inspect = || -> io::Result<bool> {
+        let file = match std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(DAEMON_LOCK))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    };
+    inspect().map_err(|error| {
+        Failure::new(
+            ErrorCode::NotReady,
+            format!("cannot check the daemon's data-directory lock: {error}"),
+        )
+        .with_hint("Check access to the data directory before retrying. No direct command was sent.")
+    })
+}
+
+/// A missing endpoint or token can be the owner's startup/shutdown window,
+/// not permission to open a second controller against the same house.
+fn direct_fallback(
+    global: &GlobalArgs,
+    require: bool,
+    why: &str,
+) -> Result<Option<Daemon>, Failure> {
+    if daemon_owns_data_dir(global)? {
+        return Err(Failure::new(
+            ErrorCode::NotReady,
+            format!("{why}; a daemon still owns this data directory"),
+        )
+        .with_hint(
+            "Wait for the daemon to finish starting or stopping, then retry. \
+             No direct command was sent.",
+        ));
+    }
+    refuse(require, why)
 }
 
 /// `Ok(None)` (run directly), or the failure a caller requiring the daemon
@@ -1670,6 +1731,172 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn local_args(dir: &Path) -> GlobalArgs {
+        use clap::Parser;
+        crate::Cli::try_parse_from(["fsonos", "--data-dir", dir.to_str().unwrap(), "zones"])
+        .unwrap()
+        .global
+    }
+
+    #[test]
+    fn a_failed_probe_cannot_bypass_the_owner_and_a_later_healthy_command_runs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let DirLock::Held(_owner) = lock_data_dir(dir.path()).unwrap() else {
+            panic!("the daemon owns its data directory");
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let file = DaemonFile {
+            http: listener.local_addr().unwrap(),
+            cli_token: "test-local-daemon-token".into(),
+            pid: std::process::id(),
+            routes: None,
+            serve: None,
+        };
+        write_daemon_file(dir.path(), &file).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in [
+                json_response(503, r#"{"status":"busy"}"#),
+                json_response(200, r#"{"status":"ok"}"#),
+                json_response(200, r#"{"done":"paused","changed":true,"notes":[]}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut headers = Vec::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                    headers.push(line.trim_end().to_lowercase());
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let _ = stream.write_all(&response);
+                requests.push((first, headers, body));
+            }
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err(), "the command was not replayed");
+            requests
+        });
+        let global = local_args(dir.path());
+        let refused = Daemon::find(&global, false).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotReady);
+        assert!(refused.detail.contains("still owns this data directory"));
+        // An explicit retry starts with another read-only probe. The failed
+        // selection sent no speaker command to the daemon or to a direct path.
+        let daemon = Daemon::find(&global, false)
+            .unwrap()
+            .expect("the recovered daemon receives the requested command");
+        let request = serde_json::json!({"zone": "Room@S1"});
+        let outcome: serde_json::Value = daemon.post("/pause", &request).unwrap();
+        assert_eq!(outcome["done"], "paused");
+        let requests = worker.join().unwrap();
+        assert!(requests[0].0.starts_with("GET /health "));
+        assert!(requests[1].0.starts_with("GET /health "));
+        assert!(requests[2].0.starts_with("POST /pause "));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&requests[2].2).unwrap(),
+            request
+        );
+        let token_header = format!("{}: {}", fsonos_api::identity::CLI_TOKEN, file.cli_token);
+        assert!(requests[2].1.contains(&token_header.to_lowercase()));
+    }
+
+    #[test]
+    fn startup_ownership_without_usable_metadata_prevents_automatic_direct_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let DirLock::Held(_owner) = lock_data_dir(dir.path()).unwrap() else {
+            panic!("the daemon owns its data directory");
+        };
+        let global = local_args(dir.path());
+        for metadata in [None, Some("{partial")] {
+            if let Some(contents) = metadata {
+                std::fs::write(dir.path().join(DAEMON_FILE), contents).unwrap();
+            }
+            for require in [false, true] {
+                let failure = Daemon::find(&global, require).unwrap_err();
+                assert_eq!(failure.code, ErrorCode::NotReady);
+                assert!(failure.detail.contains("still owns this data directory"));
+                assert!(failure.hint.contains("No direct command was sent"));
+            }
+        }
+        let mut direct = global;
+        direct.direct = true;
+        assert!(Daemon::find(&direct, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_new_owner_with_stale_daemon_metadata_cannot_select_direct_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let file = DaemonFile {
+            http: unused.local_addr().unwrap(),
+            cli_token: "stale-test-daemon-token".into(),
+            pid: 42,
+            routes: None,
+            serve: None,
+        };
+        drop(unused);
+        write_daemon_file(dir.path(), &file).unwrap();
+        let DirLock::Held(_owner) = lock_data_dir(dir.path()).unwrap() else {
+            panic!("a new daemon is starting with the previous daemon's metadata");
+        };
+        let failure = Daemon::find(&local_args(dir.path()), false).unwrap_err();
+        assert_eq!(failure.code, ErrorCode::NotReady);
+        assert!(failure.detail.contains("still owns this data directory"));
+        assert!(failure.hint.contains("No direct command was sent"));
+    }
+
+    #[test]
+    fn unowned_stale_metadata_keeps_the_existing_dead_daemon_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let file = DaemonFile {
+            http: unused.local_addr().unwrap(),
+            cli_token: "stale-test-daemon-token".into(),
+            pid: 42,
+            routes: None,
+            serve: None,
+        };
+        drop(unused);
+        write_daemon_file(dir.path(), &file).unwrap();
+        let global = local_args(dir.path());
+        assert!(!daemon_owns_data_dir(&global).unwrap());
+        assert!(Daemon::find(&global, false).unwrap().is_none());
+        assert_eq!(
+            Daemon::find(&global, true).unwrap_err().code,
+            ErrorCode::NotReady
+        );
+        assert!(!dir.path().join(DAEMON_LOCK).exists());
+    }
+
+    #[test]
+    fn ownership_checks_never_create_paths_or_turn_inspection_errors_into_direct_control() {
+        let parent = tempfile::tempdir().unwrap();
+        let absent = parent.path().join("not-created");
+        let global = local_args(&absent);
+        assert!(Daemon::find(&global, false).unwrap().is_none());
+        assert!(!absent.exists());
+
+        // An unusable existing lock must not be treated as an absent owner.
+        std::fs::create_dir(parent.path().join(DAEMON_LOCK)).unwrap();
+        let failure = Daemon::find(&local_args(parent.path()), false).unwrap_err();
+        assert_eq!(failure.code, ErrorCode::NotReady);
+        assert!(failure.detail.contains("cannot check"));
+        assert!(failure.hint.contains("No direct command was sent"));
+    }
+
     #[test]
     fn a_dead_daemon_is_noticed_within_the_probe() {
         // A port nothing listens on: the probe fails fast, never hangs.
@@ -1807,7 +2034,9 @@ mod tests {
     fn a_simulator_command_asks_only_a_daemon_under_the_same_routes_file() {
         use clap::Parser;
         let dir = scratch_dir("confined");
-        std::fs::create_dir_all(&dir).unwrap();
+        let DirLock::Held(_owner) = lock_data_dir(&dir).unwrap() else {
+            panic!("the daemon owns its data directory");
+        };
         let routes = dir.join("routes.toml");
         std::fs::write(&routes, "[routes]\n").unwrap();
         let (dir_s, routes_s) = (dir.to_str().unwrap(), routes.to_str().unwrap());

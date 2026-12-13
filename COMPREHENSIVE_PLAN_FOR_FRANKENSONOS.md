@@ -1918,8 +1918,13 @@ new Rust tests remain unexecuted, and static review is not a runtime pass.
 
 [`d-cli-daemon-client`] The CLI uses a running daemon's warm state when one
 answers (`zones` in under 100 ms) and otherwise falls back to direct LAN mode
-with the cached inventory. Every command takes `--json`; shell completions
-complete room names; `--daemon` and `--direct` force a mode.
+with the cached inventory only when no matching local daemon owns the data directory.
+A failed short health probe or unavailable startup metadata while the daemon
+lock is held returns `NOT_READY` to CLI and forwarded stdio MCP calls. A later
+explicit retry can reach the recovered daemon without starting an independent
+controller during its startup or shutdown drain. Every command takes `--json`;
+shell completions complete room names; `--daemon` and `--direct` force a mode.
+Existing simulator-route confinement remains in force.
 
 Local daemon replies are decoded incrementally. CLI and forwarded stdio MCP
 calls finish when a complete length-delimited or chunked response arrives,

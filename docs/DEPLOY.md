@@ -224,10 +224,16 @@ completion. The drain budget does not bound every preceding scheduler or
 network cleanup step.
 
 The daemon also retains `daemon.json` until draining ends. Automatic CLI
-commands therefore keep reaching the stopping daemon and its explicit refusal,
-instead of falling back to direct speaker control while earlier commands are
-still running. A lost reply remains uncertain: inspect playback and the action
-log before another command. Shutdown never automatically replays accepted work.
+commands keep reaching the stopping daemon and its explicit refusal. If its
+short health probe fails while the data directory's daemon lock is held, CLI
+and forwarded stdio MCP calls report `NOT_READY` instead of starting a second
+controller. Startup with missing, incomplete or stale daemon metadata follows
+the same rule for the selected routes configuration. Simulator-route confinement
+is unchanged. A later explicit retry can use the recovered daemon; no failed
+command is replayed automatically. Direct fallback remains available when no
+daemon owns the data directory, and `--direct` keeps its explicit meaning.
+A lost reply remains uncertain: inspect playback and the action log before
+another command. Shutdown never automatically replays accepted work.
 
 A DJ that was playing keeps playing across a restart: serve keeps its queues
 in `dj-feeds.json` in the data directory and feeds them on, unless the queue
