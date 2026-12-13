@@ -1,11 +1,11 @@
-//! Read-only artist discovery when the app cannot use Spotify's top tracks.
+//! Read-only artist discovery when Spotify's top tracks are unavailable or empty.
 //! The fallback is a catalog sample, not a substitute popularity ranking.
 
 use super::{
     ARTIST_TRACKS, Artist, LibraryItem, Origin, Reader, TasteRead, endpoints_own, valid_taste_track,
 };
 use crate::SpotifyError;
-use crate::client::{Album, ArtistTopTracks, PAGE_LIMIT, Paging, SimplifiedTrack, decode};
+use crate::client::{Album, FullTrack, PAGE_LIMIT, Paging, SimplifiedTrack, decode};
 use crate::expand::halts;
 use crate::session::Session;
 use asupersync::Cx;
@@ -19,6 +19,13 @@ const MAX_CATALOG_ALBUMS: usize = 3;
 /// At most 200 raw rows across the three albums. Later eligible albums retain
 /// one page each, so an unavailable opening cannot consume their opportunity.
 const MAX_CATALOG_TRACK_PAGES: usize = 4;
+
+// An absent list is malformed evidence, not an empty ranking that permits a
+// different catalog read. Keep this stricter than legacy wire defaults.
+#[derive(serde::Deserialize)]
+struct RankedTracks {
+    tracks: Vec<FullTrack>,
+}
 
 #[derive(serde::Deserialize)]
 struct CatalogTracks {
@@ -110,7 +117,9 @@ impl Reader<'_> {
     /// Up to three distinct playable tracks per artist. A 403/404 from the
     /// optional top-tracks endpoint selects the catalog path for the rest
     /// of this pass, avoiding a refused request for every followed artist.
-    /// Failed artists remain unread so the sync retains their cached tracks.
+    /// A valid ranking with no usable tracks samples only that artist's catalog;
+    /// later artists still get their own ranking. Failed artists remain unread
+    /// so the sync retains their cached tracks.
     /// Only attempted artists advance the proposed cursor; publication makes
     /// that scheduling change durable together with the accepted candidates.
     pub(super) async fn artist_tracks(&mut self, artists: &[&Artist]) -> ArtistSamples {
@@ -167,26 +176,39 @@ impl Reader<'_> {
             let url = self.session.endpoints().artist_top_tracks(artist_id);
             match self.session.get_brief(self.cx, &url).await {
                 Ok(body) => {
-                    let top: ArtistTopTracks = decode(&body, "artist top tracks")?;
+                    let top: RankedTracks = decode(&body, "artist top tracks")?;
                     for track in &top.tracks {
                         self.unavailable(track.unavailable_uri());
                     }
                     let mut seen = HashSet::new();
-                    let tracks: Vec<_> = top
-                        .tracks
-                        .iter()
-                        .filter_map(|track| track.library_item(Origin::Taste, None))
-                        .filter(valid_taste_track)
-                        .filter(|track| seen.insert(track.source_uri.clone()))
-                        .take(ARTIST_TRACKS)
-                        .collect();
+                    let mut tracks = Vec::new();
+                    for track in &top.tracks {
+                        if track.is_local
+                            || track.is_playable == Some(false)
+                            || track.restrictions.is_some()
+                            || track.album.restrictions.is_some()
+                        {
+                            continue;
+                        }
+                        let item = track
+                            .library_item(Origin::Taste, None)
+                            .filter(valid_taste_track)
+                            .ok_or_else(|| {
+                                SpotifyError::Decode(
+                                    "invalid track in the artist top-track sample".into(),
+                                )
+                            })?;
+                        if seen.insert(item.source_uri.clone()) {
+                            tracks.push(item);
+                        }
+                        if tracks.len() == ARTIST_TRACKS {
+                            break;
+                        }
+                    }
                     if tracks.is_empty() {
-                        // A bounded sample with no playable music cannot
-                        // prove that this artist's accepted music disappeared.
-                        // Retain it and let later artists have their turn.
-                        return Err(SpotifyError::Decode(
-                            "no playable tracks in the artist top-track sample".into(),
-                        ));
+                        // An empty ranking does not establish that the catalog
+                        // has no music or that the next artist lacks rankings.
+                        return self.artist_catalog(artist_id).await;
                     }
                     for track in &tracks {
                         self.available(&track.source_uri);

@@ -861,7 +861,10 @@ their standing preferences on every surface and in the daemon. What is on
 - Followed/top-artist track discovery starts with an accepted full refresh and
   finishes its finite backlog in bounded background passes. Each pass attempts
   at most 50 artists and samples three tracks per artist with the existing
-  top-tracks/catalog fallback. Stable IDs distinguish namesakes; captured taste
+  top-tracks/catalog fallback. Valid empty or wholly unusable rankings also
+  sample that artist's catalog without disabling rankings for later artists.
+  Missing or malformed rankings and failed requests retain their error behavior.
+  Stable IDs distinguish namesakes; captured taste
   signals retain their weights and guest-credit behavior without rereading saved
   music or the followed/top directories. Failed or deferred artist reads yield
   to later ones and preserve cached music; fresh explicit track denials retire

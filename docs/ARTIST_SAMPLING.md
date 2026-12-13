@@ -8,8 +8,12 @@ manual or daily full refreshes.
 
 This is small catalog sampling. Each attempted artist contributes at most three
 distinct playable tracks. The existing artist top-tracks endpoint is preferred;
-a 403/404 uses the bounded album-catalog fallback. Sampling does not crawl an
-entire discography, control Spotify playback, or request new write permissions.
+a 403/404 uses the bounded album-catalog fallback. A valid ranking that is empty
+or contains no usable tracks also samples that artist's catalog, while later
+artists still try their own rankings. Missing or malformed ranking data and
+server, authentication or rate-limit failures remain failed reads. Sampling does
+not crawl an entire discography, control Spotify playback, or request new write
+permissions.
 
 The fallback reads one album-directory page and samples at most three distinct
 albums credited to the artist. It shares a budget of four 50-track pages across

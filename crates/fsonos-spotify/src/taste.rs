@@ -17,8 +17,9 @@
 //! DJ counts it as heard, so it doesn't come straight back. A followed or
 //! top artist the owner never saved anything by brings a few tracks into
 //! the pool (as taste tracks), so following an artist is enough for the DJ
-//! to play them. Apps without the top-tracks endpoint use a bounded sample
-//! from that artist's albums and singles instead.
+//! to play them. Apps without the top-tracks endpoint, and artists whose ranking
+//! contains no usable tracks, use a bounded sample from that artist's albums
+//! and singles instead.
 //!
 //! A grant without the taste scopes reads none of this and fails nothing:
 //! the DJ's taste is the library alone, and [`TasteRead::missing_scopes`]
@@ -115,7 +116,7 @@ pub struct TasteRead {
     /// Durable followed-artist membership, separate from published music.
     pub followed_continuation: FollowedArtistContinuation,
     /// Tracks of followed or top artists the owner saved nothing by: their
-    /// top tracks, or a catalog sample when that endpoint is unavailable.
+    /// top tracks, or a catalog sample when the ranking has no usable music.
     pub artist_tracks: usize,
     /// Distinct artists whose bounded sample was attempted in this pass.
     pub artist_reads: usize,
@@ -881,8 +882,15 @@ mod tests {
         assert!(
             read.artist_tracks_unread
                 .as_deref()
-                .is_some_and(|detail| detail.contains("no playable tracks")),
-            "an empty sample retains that artist's previous music: {read:?}"
+                .is_some_and(|detail| detail.contains("api error 404")),
+            "an unavailable catalog retains that artist's previous music: {read:?}"
+        );
+        assert!(
+            fake.log
+                .iter()
+                .any(|line| line.contains("FakeArtist000000000003/albums")),
+            "an empty ranking tries that artist's catalog: {:?}",
+            fake.log
         );
         let theirs: Vec<&LibraryItem> = taste
             .tracks

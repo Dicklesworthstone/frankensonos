@@ -719,3 +719,67 @@ fn captured_top_and_followed_weights_handle_guest_credits_without_rewriting_save
         store.close().unwrap();
     });
 }
+
+#[test]
+fn an_empty_ranking_finishes_a_reopened_artist_cohort_from_its_catalog() {
+    let server = Server::new();
+    populate(&server, 51);
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let file = server.data.join("artist-empty-ranking.db");
+        let mut store = SqliteStore::open(&file).unwrap();
+        let first = full(&server, &cx, &mut store).await;
+        assert_eq!(first.library.candidates, 50);
+        assert_eq!(
+            (first.artist_samples.completed, first.artist_samples.pending),
+            (50, 1)
+        );
+        let personal = personal_reads(&server);
+        store.close().unwrap();
+
+        server.set(
+            &format!("/v1/artists/{}/top-tracks", id(50)),
+            json!({ "tracks": [] }),
+        );
+        catalog(&server, 50);
+        let mut store = SqliteStore::open(&file).unwrap();
+        let accepted = receipt(&store);
+        let result = pending(&server, &cx, &mut store, Some(&first.artist_samples)).await;
+        assert_eq!(
+            (
+                result.artist_samples.completed,
+                result.artist_samples.pending,
+                result.artist_samples.attempted,
+            ),
+            (51, 0, 1),
+        );
+        assert_eq!((result.library.candidates, result.library.retired), (53, 0));
+        assert_eq!(result.artist_samples.cycle, first.artist_samples.cycle);
+        assert_ne!(receipt(&store), accepted);
+        assert_eq!(personal_reads(&server), personal);
+        let owner = id(50);
+        let new_tracks = store
+            .library()
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.artist_id.as_deref() == Some(owner.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(new_tracks.len(), 3);
+        assert!(
+            new_tracks
+                .iter()
+                .all(|row| row.taste_weight == Some(crate::taste::ARTIST_PM))
+        );
+        store.close().unwrap();
+
+        let mut store = SqliteStore::open(&file).unwrap();
+        assert_eq!(store.library().unwrap().len(), 53);
+        let before = server.calls("/v1/");
+        let idle = pending(&server, &cx, &mut store, Some(&result.artist_samples)).await;
+        assert_eq!(idle.artist_samples.attempted, 0);
+        assert_eq!(idle.artist_samples.pending, 0);
+        assert_eq!(server.calls("/v1/"), before);
+        store.close().unwrap();
+    });
+    assert_eq!(server.calls("/v1/albums/PendingAlbum50/tracks").len(), 1);
+}

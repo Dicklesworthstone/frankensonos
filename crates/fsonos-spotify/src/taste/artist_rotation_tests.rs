@@ -381,7 +381,12 @@ fn empty_or_unplayable_top_samples_retain_accepted_music_and_continue_rotation()
                 second
                     .notes
                     .iter()
-                    .any(|note| note.contains("no playable tracks in the artist top-track sample"))
+                    .any(|note| note.contains("api error 404"))
+            );
+            assert_eq!(
+                server.calls(&format!("/v1/artists/{}/albums", id(1))).len(),
+                1,
+                "an empty ranking must try the catalog before retaining earlier music"
             );
             assert_eq!(
                 samples(&server).len(),
