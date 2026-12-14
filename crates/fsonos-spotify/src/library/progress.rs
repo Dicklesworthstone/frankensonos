@@ -11,7 +11,7 @@ use fsonos_core::store::{MAX_SPOTIFY_LIBRARY_PROGRESS_BYTES, SpotifyLibraryOwner
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_FIELD: usize = 16 * 1024;
 
@@ -71,6 +71,10 @@ struct PageProof {
     // observations and keep their original successful-page fingerprints.
     #[serde(default)]
     album_unavailable: bool,
+    // Restricted saved albums are complete album denials even when their
+    // track page is absent. Keep the evidence on every page that supplied it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unavailable_albums: Vec<String>,
     spawned: Vec<Fetch>,
     item_start: usize,
     item_count: usize,
@@ -131,14 +135,28 @@ fn fingerprint(
     total: Option<u32>,
     items: &[LibraryItem],
     unavailable: &[String],
+    unavailable_albums: &[String],
     spawned: &[Fetch],
 ) -> Result<[u8; 32], SpotifyError> {
     let next = spawned
         .iter()
         .map(|fetch| fetch.canonical(endpoints))
         .collect::<Result<Vec<_>, _>>()?;
-    let meaningful = serde_json::to_vec(&(raw_count, total, items, unavailable, next))
-        .map_err(|error| invalid(&format!("library page proof: {error}")))?;
+    // Preserve existing checkpoints when no album denial was recorded. Older
+    // pages that skipped a restriction will differ when they are reverified.
+    let meaningful = if unavailable_albums.is_empty() {
+        serde_json::to_vec(&(raw_count, total, items, unavailable, next))
+    } else {
+        serde_json::to_vec(&(
+            raw_count,
+            total,
+            items,
+            unavailable,
+            next,
+            unavailable_albums,
+        ))
+    }
+    .map_err(|error| invalid(&format!("library page proof: {error}")))?;
     Ok(sha256(&meaningful))
 }
 
@@ -235,7 +253,21 @@ impl LibraryProgress {
         }
         let mut progress: Self = serde_json::from_str(encoded).ok()?;
         progress.read.endpoints = endpoints.clone();
-        progress.valid(owner_id, endpoints, now).then_some(progress)
+        let legacy = progress.version == 2;
+        if legacy {
+            progress.version = VERSION;
+        }
+        if !progress.valid(owner_id, endpoints, now) {
+            return None;
+        }
+        if legacy {
+            // Retain the expensive intake, but recheck even pages an older
+            // release already verified without recording album restrictions.
+            progress.verification_required = progress.pages() > 0;
+            progress.checked = 0;
+            progress.ready = false;
+        }
+        Some(progress)
     }
 
     pub(crate) fn observe_catalog(&mut self, revision: Option<u64>) {
@@ -348,7 +380,7 @@ impl LibraryProgress {
         let item_start = self.read.items.len();
         let unavailable_start = self.read.unavailable.len();
         let previous_pending = self.read.pending.len();
-        self.read.ingest(body)?;
+        let unavailable_albums = self.read.ingest_atomic(body)?;
         let spawned: Vec<_> = self
             .read
             .pending
@@ -364,11 +396,13 @@ impl LibraryProgress {
             total,
             items,
             unavailable,
+            &unavailable_albums,
             &spawned,
         )?;
         self.proofs.push(PageProof {
             fetch,
             album_unavailable: false,
+            unavailable_albums,
             spawned,
             item_start,
             item_count: items.len(),
@@ -398,6 +432,7 @@ impl LibraryProgress {
         self.proofs.push(PageProof {
             fetch,
             album_unavailable: true,
+            unavailable_albums: Vec::new(),
             spawned: Vec::new(),
             item_start: self.read.items.len(),
             item_count: 0,
@@ -482,6 +517,7 @@ impl LibraryProgress {
                 .items
                 .len()
                 .saturating_add(self.read.unavailable.len())
+                .saturating_add(self.read.unavailable_albums.len())
                 > ITEM_BUDGET
             || self.read.requested.len() > PAGE_BUDGET
             || self.read.pages != self.proofs.len()
@@ -537,6 +573,7 @@ impl LibraryProgress {
                 if proof.raw_count != 0
                     || proof.item_count != 0
                     || proof.unavailable_count != 0
+                    || !proof.unavailable_albums.is_empty()
                     || !proof.spawned.is_empty()
                     || proof.total != proof.fetch.total()
                     || !unavailable_fingerprint(endpoints, &proof.fetch)
@@ -547,18 +584,34 @@ impl LibraryProgress {
                 replay.unavailable_albums.insert(album.uri.clone());
                 continue;
             }
-            if !fingerprint(
-                endpoints,
-                proof.raw_count,
-                proof.total,
-                &self.read.items[item_start..next_item],
-                &self.read.unavailable[unavailable_start..next_unavailable],
-                &proof.spawned,
-            )
-            .is_ok_and(|digest| digest == proof.digest)
+            if (!proof.unavailable_albums.is_empty()
+                && !matches!(proof.fetch, Fetch::SavedAlbums(..)))
+                || !u32::try_from(proof.unavailable_albums.len())
+                    .is_ok_and(|count| count <= proof.raw_count)
+                || !proof
+                    .unavailable_albums
+                    .iter()
+                    .all(|uri| uri.strip_prefix("spotify:album:").is_some_and(valid_id))
+                || !proof
+                    .unavailable_albums
+                    .windows(2)
+                    .all(|pair| pair[0] < pair[1])
+                || !fingerprint(
+                    endpoints,
+                    proof.raw_count,
+                    proof.total,
+                    &self.read.items[item_start..next_item],
+                    &self.read.unavailable[unavailable_start..next_unavailable],
+                    &proof.unavailable_albums,
+                    &proof.spawned,
+                )
+                .is_ok_and(|digest| digest == proof.digest)
             {
                 return false;
             }
+            replay
+                .unavailable_albums
+                .extend(proof.unavailable_albums.iter().cloned());
             item_start = next_item;
             unavailable_start = next_unavailable;
             let Some(end) = offset(proof.fetch.url())

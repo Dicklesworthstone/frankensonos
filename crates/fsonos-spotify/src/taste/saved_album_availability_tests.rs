@@ -595,3 +595,6 @@ fn an_older_saved_absence_cannot_retire_a_newer_catalog_recovery() {
         store.close().unwrap();
     });
 }
+
+#[path = "saved_album_restriction_tests.rs"]
+mod restrictions;

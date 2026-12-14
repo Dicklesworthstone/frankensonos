@@ -256,7 +256,7 @@ pub struct LibraryRead {
     // account-bound read publishes. Absence alone is never a denial.
     unavailable: Vec<String>,
     // Keep raw page rows for checkpoint verification, but do not publish any
-    // saved-album prefix after its hydration endpoint reports 404 or 410.
+    // saved-album prefix after a provider restriction or a 404/410 hydration.
     #[serde(default)]
     unavailable_albums: HashSet<String>,
     pages: usize,
@@ -316,7 +316,7 @@ impl LibraryRead {
     /// page leaves its request and all previously accepted items unchanged,
     /// so a corrected response can be ingested without skipping any music.
     pub fn ingest(&mut self, body: &[u8]) -> Result<(), SpotifyError> {
-        self.ingest_atomic(body)
+        self.ingest_atomic(body).map(|_| ())
     }
 
     /// Accept a 404 or 410 from the outstanding album-tracks request. A
@@ -332,6 +332,16 @@ impl LibraryRead {
         };
         if self.pages >= intake::PAGE_BUDGET {
             return Err(intake::invalid("library read exceeded its page budget"));
+        }
+        if !self.unavailable_albums.contains(&album.uri)
+            && self
+                .items
+                .len()
+                .saturating_add(self.unavailable.len())
+                .saturating_add(self.unavailable_albums.len())
+                >= intake::ITEM_BUDGET
+        {
+            return Err(intake::invalid("library read exceeded its item budget"));
         }
         self.unavailable_albums.insert(album.uri.clone());
         self.pending.pop_front();

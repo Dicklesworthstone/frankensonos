@@ -35,6 +35,16 @@ fn empty() -> Value {
     json!({ "items": [], "offset": 0, "total": 0, "next": null })
 }
 
+fn restricted_album(id: &str, position: u32, total: u32) -> Value {
+    json!({
+        "items": [{ "album": {
+            "id": id, "uri": format!("spotify:album:{id}"),
+            "name": "Unavailable album", "total_tracks": 2,
+            "restrictions": { "reason": "market" }
+        }}], "offset": position, "total": total, "next": null
+    })
+}
+
 fn fresh() -> LibraryProgress {
     let mut progress = LibraryProgress::new(OWNER, &Endpoints::default(), NOW);
     progress.nonce = "test-progress-nonce".into();
@@ -219,6 +229,10 @@ fn restricted_albums_keep_saved_page_offsets_and_invalidate_hydration_proofs() {
     resumed.claim().unwrap();
     assert_eq!(resumed.tracks(), 0);
     assert_eq!(
+        resumed.unavailable_albums(),
+        ["spotify:album:RestrictedAlbum"]
+    );
+    assert_eq!(
         resumed.next_url(),
         Some(Endpoints::default().saved_albums(1).as_str())
     );
@@ -248,6 +262,112 @@ fn restricted_albums_keep_saved_page_offsets_and_invalidate_hydration_proofs() {
     assert!(!encoded.contains("\"restrictions\""));
     let restored_previous = restored(&previous);
     assert!(!restored_previous.matches(0, &bytes(&restricted)).unwrap());
+}
+
+#[test]
+fn restricted_album_proofs_record_every_page_and_detect_identity_changes() {
+    let first = restricted_album("RestrictedAlbum", 0, 2);
+    let later = restricted_album("RestrictedAlbum", 1, 2);
+    let mut progress = fresh();
+    progress.ingest(&bytes(&first)).unwrap();
+    progress.ingest(&bytes(&empty())).unwrap();
+    progress.ingest(&bytes(&later)).unwrap();
+    let mut resumed = restored(&progress);
+    resumed.claim().unwrap();
+    assert_eq!(resumed.tracks(), 0);
+    for (index, original, position) in [(0, first, 0), (2, later, 1)] {
+        assert!(resumed.matches(index, &bytes(&original)).unwrap());
+        let replacement = restricted_album("DifferentRestrictedAlbum", position, 2);
+        assert!(!resumed.matches(index, &bytes(&replacement)).unwrap());
+        assert_eq!(
+            resumed.proofs[index].unavailable_albums,
+            ["spotify:album:RestrictedAlbum"],
+            "repeated evidence belongs to each page, not just its first appearance"
+        );
+    }
+    assert_eq!(
+        resumed.unavailable_albums(),
+        ["spotify:album:RestrictedAlbum"]
+    );
+}
+
+#[test]
+fn malformed_restricted_albums_leave_the_entire_page_pending() {
+    let valid = restricted_album("RestrictedAlbum", 0, 1);
+    for (field, value) in [
+        ("id", json!("MismatchedAlbum")),
+        ("id", json!("")),
+        ("uri", json!("spotify:track:RestrictedAlbum")),
+        ("restrictions", json!({ "reason": false })),
+    ] {
+        let mut page = valid.clone();
+        let mut malformed = page["items"][0].clone();
+        malformed["album"][field] = value;
+        page["items"].as_array_mut().unwrap().push(malformed);
+        page["total"] = json!(2);
+        let mut progress = fresh();
+        let before = progress.encode().unwrap();
+        assert!(progress.ingest(&bytes(&page)).is_err(), "{field}");
+        assert_eq!(progress.encode().unwrap(), before);
+        assert!(progress.unavailable_albums().is_empty());
+        progress.ingest(&bytes(&valid)).unwrap();
+        assert_eq!(restored(&progress).unavailable_albums().len(), 1);
+    }
+}
+
+#[test]
+fn restricted_album_denials_cannot_be_changed_or_added_without_page_evidence() {
+    let mut progress = fresh();
+    progress
+        .ingest(&bytes(&restricted_album("RestrictedAlbum", 0, 1)))
+        .unwrap();
+    let snapshot = serde_json::to_value(&progress).unwrap();
+    for mutation in 0..5 {
+        let mut changed = snapshot.clone();
+        match mutation {
+            0 => changed["read"]["unavailable_albums"] = json!([]),
+            1 => changed["read"]["unavailable_albums"] = json!(["spotify:album:Invented"]),
+            2 => changed["proofs"][0]["unavailable_albums"] = json!([]),
+            3 => {
+                changed["proofs"][0]["unavailable_albums"] = json!(["spotify:album:Invented"]);
+                changed["read"]["unavailable_albums"] = json!(["spotify:album:Invented"]);
+            }
+            _ => changed["proofs"][0]["album_unavailable"] = json!(true),
+        }
+        assert!(
+            LibraryProgress::restore(&changed.to_string(), OWNER, &Endpoints::default(), NOW)
+                .is_none(),
+            "mutation {mutation}"
+        );
+    }
+}
+
+#[test]
+fn older_checkpoints_reverify_previously_unrecorded_album_restrictions() {
+    let page = restricted_album("RestrictedAlbum", 0, 1);
+    let mut progress = fresh();
+    progress.ingest(&bytes(&page)).unwrap();
+    progress.ingest(&bytes(&empty())).unwrap();
+    // Recreate the previous projection after verification already accepted
+    // the restricted page: no album identity survived its absent tracks.
+    progress.version = 2;
+    progress.read.unavailable_albums.clear();
+    let proof = &mut progress.proofs[0];
+    proof.unavailable_albums.clear();
+    proof.digest = fingerprint(&Endpoints::default(), 1, Some(1), &[], &[], &[], &[]).unwrap();
+    progress.verification_required = true;
+    progress.checked = 1;
+    let mut resumed = restored(&progress);
+    assert_eq!(resumed.version, VERSION);
+    assert_eq!(
+        resumed.pages(),
+        2,
+        "migration preserves the retained intake"
+    );
+    assert_eq!(resumed.next_check(), Some(0));
+    resumed.claim().unwrap();
+    assert!(!resumed.matches(0, &bytes(&page)).unwrap());
+    assert!(resumed.verification_required);
 }
 
 #[test]

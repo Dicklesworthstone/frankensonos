@@ -99,7 +99,9 @@ impl LibraryRead {
         Ok(())
     }
 
-    pub(super) fn ingest_atomic(&mut self, body: &[u8]) -> Result<(), SpotifyError> {
+    /// Return this page's complete album denials, including identities that
+    /// an earlier page already denied, so each page has independent evidence.
+    pub(super) fn ingest_atomic(&mut self, body: &[u8]) -> Result<Vec<String>, SpotifyError> {
         if self.pages >= PAGE_BUDGET {
             return Err(invalid("library read exceeded its page budget"));
         }
@@ -124,8 +126,16 @@ impl LibraryRead {
         if !fits(self.requested.len(), staged.pending.len(), PAGE_BUDGET) {
             return Err(invalid("library read exceeded its page budget"));
         }
-        let retained = self.items.len().saturating_add(self.unavailable.len());
-        let incoming = staged.items.len().saturating_add(staged.unavailable.len());
+        let retained = self
+            .items
+            .len()
+            .saturating_add(self.unavailable.len())
+            .saturating_add(self.unavailable_albums.len());
+        let incoming = staged
+            .items
+            .len()
+            .saturating_add(staged.unavailable.len())
+            .saturating_add(staged.unavailable_albums.len());
         if !fits(retained, incoming, ITEM_BUDGET) {
             return Err(invalid("library read exceeded its item budget"));
         }
@@ -147,8 +157,12 @@ impl LibraryRead {
         }
         self.items.extend(staged.items);
         self.unavailable.extend(staged.unavailable);
+        let mut unavailable_albums: Vec<_> = staged.unavailable_albums.into_iter().collect();
+        unavailable_albums.sort_unstable();
+        self.unavailable_albums
+            .extend(unavailable_albums.iter().cloned());
         self.pages += 1;
-        Ok(())
+        Ok(unavailable_albums)
     }
 }
 

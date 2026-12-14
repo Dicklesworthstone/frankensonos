@@ -2,12 +2,34 @@
 //! Album metadata still comes from the owner's save, including its timestamp.
 
 use super::coverage::Coverage;
+use super::intake::invalid;
 use super::{Fetch, LibraryRead};
 use crate::SpotifyError;
 use crate::client::SavedAlbum;
 
 impl LibraryRead {
     pub(super) fn saved_album(&mut self, saved: SavedAlbum) -> Result<(), SpotifyError> {
+        if let Some(restrictions) = &saved.album.restrictions {
+            // Album-level denials retire the entire old completion cache,
+            // including movements absent from this save's embedded page.
+            // Only a canonical identity and well-formed restriction can
+            // authorize that negative evidence.
+            if saved.album.id.is_empty()
+                || saved.album.id.len() > 128
+                || !saved
+                    .album
+                    .id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric())
+                || saved.album.uri != format!("spotify:album:{}", saved.album.id)
+                || restrictions
+                    .get("reason")
+                    .is_some_and(|reason| !reason.is_string())
+            {
+                return Err(invalid("saved album has malformed restriction evidence"));
+            }
+            self.unavailable_albums.insert(saved.album.uri.clone());
+        }
         if let Some(page) = &saved.album.tracks {
             self.unavailable
                 .extend(page.items.iter().filter_map(|track| {
@@ -281,7 +303,11 @@ mod tests {
 
     #[test]
     fn declared_album_restrictions_skip_embedded_tracks_and_hydration() {
-        for embedded in [None, Some(page(&[1, 2, 3], 0, None))] {
+        for embedded in [
+            None,
+            Some(page(&[1], 0, None)),
+            Some(page(&[1, 2, 3], 0, None)),
+        ] {
             let mut body = saved(embedded);
             body["items"][0]["album"]["restrictions"] = json!({ "reason": "market" });
             let mut read = LibraryRead::default();
@@ -292,6 +318,10 @@ mod tests {
                 "restricted saves need no track fetch"
             );
             assert_eq!(read.pages_read(), 2);
+            assert_eq!(
+                read.unavailable_albums,
+                std::collections::HashSet::from([format!("spotify:album:{ALBUM}")])
+            );
             assert!(read.into_items().is_empty());
         }
     }
