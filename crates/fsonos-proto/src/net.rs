@@ -952,14 +952,70 @@ fn query_socket(iface: Option<Ipv4Addr>) -> Result<UdpSocket, ProtoError> {
     UdpSocket::from_std(socket.into()).map_err(|e| network("multicast query", e))
 }
 
-/// One socket's half of a multicast survey: the query went out already;
-/// collect its reply datagrams until `wait` (counted from `started`) passes.
-async fn collect_replies<T: Default>(
-    mut socket: UdpSocket,
+/// Responses retained on one query socket, including optional follow-up queries
+/// and the next timer the pure discovery state needs.
+trait QueryReplies: Default {
+    fn receive(&mut self, datagram: &[u8], elapsed: Duration) -> Vec<Vec<u8>>;
+
+    fn poll(&mut self, _elapsed: Duration) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    fn next_deadline(&self) -> Option<Duration> {
+        None
+    }
+}
+
+impl QueryReplies for Vec<Advert> {
+    fn receive(&mut self, datagram: &[u8], _elapsed: Duration) -> Vec<Vec<u8>> {
+        if let Some(advert) = ssdp::parse_response(datagram)
+            && advert.st.eq_ignore_ascii_case(ssdp::SONOS_ST)
+            && !self.iter().any(|found| found.location == advert.location)
+        {
+            self.push(advert);
+        }
+        Vec::new()
+    }
+}
+
+impl QueryReplies for mdns::Discovery {
+    fn receive(&mut self, datagram: &[u8], elapsed: Duration) -> Vec<Vec<u8>> {
+        mdns::Discovery::receive(self, datagram, elapsed)
+    }
+
+    fn poll(&mut self, elapsed: Duration) -> Vec<Vec<u8>> {
+        mdns::Discovery::poll(self, elapsed)
+    }
+
+    fn next_deadline(&self) -> Option<Duration> {
+        mdns::Discovery::next_deadline(self)
+    }
+}
+
+async fn send_queries(
+    socket: &mut UdpSocket,
+    target: SocketAddr,
     started: Instant,
     wait: Duration,
-    on_datagram: &impl Fn(&mut T, &[u8]),
-) -> T {
+    queries: Vec<Vec<u8>>,
+) {
+    for query in queries {
+        let left = wait.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        let _ = timeout(wall_now(), left, socket.send_to(&query, target)).await;
+    }
+}
+
+/// Drive one query link within its finite survey budget, using the same socket
+/// for initial responses, missing-record questions and scheduled refreshes.
+async fn collect_replies<T: QueryReplies>(
+    mut socket: UdpSocket,
+    target: SocketAddr,
+    started: Instant,
+    wait: Duration,
+) -> (T, Duration) {
     // Receive whole datagrams: mDNS responses carrying many additional
     // records legitimately exceed 4096 octets (UDP over IPv4 allows payloads
     // up to 65507), and a smaller buffer silently truncates them.
@@ -968,13 +1024,24 @@ async fn collect_replies<T: Default>(
     loop {
         let left = wait.saturating_sub(started.elapsed());
         if left.is_zero() {
-            return collected;
+            return (collected, started.elapsed());
+        }
+        let queries = collected.poll(started.elapsed());
+        send_queries(&mut socket, target, started, wait, queries).await;
+        let deadline = collected.next_deadline().unwrap_or(wait).min(wait);
+        let left = deadline.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            continue;
         }
         match timeout(wall_now(), left, socket.recv_from(&mut buf)).await {
-            Ok(Ok((n, _from))) => on_datagram(&mut collected, &buf[..n]),
+            Ok(Ok((n, _from))) => {
+                let queries = collected.receive(&buf[..n], started.elapsed());
+                send_queries(&mut socket, target, started, wait, queries).await;
+            }
             // A socket whose link dropped mid-survey contributes what it
             // collected; the other interfaces' halves decide the survey.
-            Ok(Err(_)) | Err(_) => return collected,
+            Ok(Err(_)) => return (collected, started.elapsed()),
+            Err(_) => {}
         }
     }
 }
@@ -1011,16 +1078,15 @@ async fn all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
 }
 
 /// Send a multicast query out of every LAN interface (twice each: UDP may
-/// drop one) and hand every reply datagram to `on_datagram` until `wait` has
+/// drop one) and reduce every reply datagram until `wait` has
 /// passed. A host with one interface behaves exactly as before; one with a
 /// speaker VLAN plus a main LAN asks both. Reduce packets as they arrive
 /// and keep each socket's results separate: mDNS names are link-local.
-async fn multicast_query<T: Default>(
+async fn multicast_query<T: QueryReplies>(
     target: SocketAddr,
     message: &[u8],
     wait: Duration,
-    on_datagram: impl Fn(&mut T, &[u8]),
-) -> Result<Vec<T>, ProtoError> {
+) -> Result<Vec<(T, Duration)>, ProtoError> {
     let mut sockets: Vec<UdpSocket> = Vec::new();
     for ip in lan_ipv4s() {
         if let Ok(socket) = query_socket(Some(ip)) {
@@ -1052,7 +1118,7 @@ async fn multicast_query<T: Default>(
     let started = Instant::now();
     let collections: Vec<_> = sockets
         .into_iter()
-        .map(|socket| collect_replies(socket, started, wait, &on_datagram))
+        .map(|socket| collect_replies::<T>(socket, target, started, wait))
         .collect();
     Ok(all(collections).await)
 }
@@ -1065,83 +1131,46 @@ async fn search(
     wait: Duration,
 ) -> Result<Vec<Advert>, ProtoError> {
     let message = ssdp::m_search(mx_secs);
-    let scopes = multicast_query(
-        target,
-        message.as_bytes(),
-        wait,
-        |found: &mut Vec<Advert>, datagram| {
-            if let Some(advert) = ssdp::parse_response(datagram)
-                && advert.st.eq_ignore_ascii_case(ssdp::SONOS_ST)
-                && !found.iter().any(|f| f.location == advert.location)
-            {
-                found.push(advert);
-            }
-        },
-    )
-    .await?;
+    let scopes = multicast_query::<Vec<Advert>>(target, message.as_bytes(), wait).await?;
     let mut locations = std::collections::HashSet::new();
     Ok(scopes
         .into_iter()
-        .flatten()
+        .flat_map(|(adverts, _elapsed)| adverts)
         .filter(|advert| locations.insert(advert.location.clone()))
         .collect())
 }
 
-/// One link's timed cache. The socket edge supplies the clock; the shared
-/// browser only receives packets and elapsed durations.
-struct MdnsWindow {
-    started: Instant,
-    browser: franken_dns::Browser,
-}
-
-impl Default for MdnsWindow {
-    fn default() -> Self {
-        Self {
-            started: Instant::now(),
-            browser: franken_dns::Browser::new(
-                franken_dns::Name::from_dotted(mdns::SONOS_SERVICE).expect("constant service name"),
-            ),
-        }
-    }
-}
-
-/// DNS-SD allows PTR, SRV, TXT and A replies in different packets on one
-/// link. Refresh duplicates and expire TTLs throughout the collection window;
-/// repeated answers cannot fill an append-only log and hide later withdrawals.
+/// DNS-SD records may span packets. Each query link has an independent bounded
+/// browser, with duplicate refresh, exact goodbyes and elapsed TTL expiry.
 async fn mdns_search(
     target: SocketAddr,
     wait: Duration,
 ) -> Result<Vec<mdns::SonosAdvert>, ProtoError> {
-    let scopes = multicast_query(
-        target,
-        &mdns::query(),
-        wait,
-        |window: &mut MdnsWindow, datagram| {
-            let _ = window.browser.ingest(0, datagram, window.started.elapsed());
-        },
-    )
-    .await?;
-    Ok(mdns_adverts_by_link(
-        scopes
-            .into_iter()
-            .map(|mut window| {
-                // A quiet link must expire too, even when no later packet arrived
-                // to trigger cache maintenance. Each socket has its own scope.
-                let _ = window.browser.advance(window.started.elapsed());
-                window
-                    .browser
-                    .records(0)
-                    .map(mdns::project_record)
-                    .collect()
-            })
-            .collect(),
-    ))
+    let scopes = multicast_query::<mdns::Discovery>(target, &mdns::query(), wait).await?;
+    Ok(finish_mdns_scopes(scopes))
 }
 
-fn mdns_adverts_by_link(scopes: Vec<Vec<mdns::Record>>) -> Vec<mdns::SonosAdvert> {
+fn finish_mdns_scopes(scopes: Vec<(mdns::Discovery, Duration)>) -> Vec<mdns::SonosAdvert> {
+    // Every link uses the same survey clock. A socket that failed early still
+    // ages while the other links finish, so its records must expire at the
+    // completed survey's time rather than the time that socket stopped.
+    let finished = scopes
+        .iter()
+        .map(|(_, elapsed)| *elapsed)
+        .max()
+        .unwrap_or_default();
+    mdns_adverts_by_link(
+        scopes
+            .into_iter()
+            .map(|(discovery, _)| discovery.finish(finished))
+            .collect(),
+    )
+}
+
+fn mdns_adverts_by_link(scopes: Vec<Vec<mdns::SonosAdvert>>) -> Vec<mdns::SonosAdvert> {
     let mut found = Vec::new();
-    for records in scopes {
-        for advert in mdns::sonos_adverts_from_records(&records) {
+    for adverts in scopes {
+        for advert in adverts {
             if !found.contains(&advert) {
                 found.push(advert);
             }
@@ -2024,25 +2053,146 @@ fn mdns_target_sends_the_query_and_parses_the_fixture_reply_s1() {
 }
 
 #[test]
+fn mdns_target_resolves_ptr_only_answers_with_follow_up_questions() {
+    let records: Vec<_> =
+        franken_dns::decode(include_bytes!("../tests/fixtures/mdns_response_s2.bin"))
+            .unwrap()
+            .records()
+            .cloned()
+            .collect();
+    let responder = std::net::UdpSocket::bind("127.0.0.1:0").expect("responder");
+    let target = responder.local_addr().expect("address");
+    responder
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    let answering = thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut asked = std::collections::BTreeSet::new();
+        loop {
+            let Ok((n, from)) = responder.recv_from(&mut buf) else {
+                break;
+            };
+            let query = franken_dns::decode(&buf[..n]).expect("valid DNS question");
+            let mut answers = Vec::new();
+            for question in query.questions {
+                asked.insert(question.qtype);
+                answers.extend(
+                    records
+                        .iter()
+                        .filter(|record| {
+                            record.name == question.name && record.rr_type() == question.qtype
+                        })
+                        .cloned(),
+                );
+            }
+            if !answers.is_empty() {
+                let has_address = answers
+                    .iter()
+                    .any(|record| record.rr_type() == franken_dns::TYPE_A);
+                let packet = franken_dns::encode(&franken_dns::Message {
+                    flags: 0x8400,
+                    answers,
+                    ..franken_dns::Message::default()
+                })
+                .unwrap();
+                responder.send_to(&packet, from).expect("reply");
+                if has_address {
+                    break;
+                }
+            }
+        }
+        asked
+    });
+    let lan = Lan::start().expect("lan").with_mdns_target(target);
+    let found = lan.mdns_search(Duration::from_secs(2)).expect("discovery");
+    let resolved = found
+        .iter()
+        .find(|advert| advert.addr.is_some())
+        .expect("the A lookup must complete the PTR-only answer");
+    assert_eq!(resolved.port, Some(1443));
+    assert!(
+        resolved.household.is_some(),
+        "the TXT lookup must complete the player"
+    );
+    let asked = answering.join().expect("responder thread");
+    for rr_type in [
+        franken_dns::TYPE_PTR,
+        franken_dns::TYPE_SRV,
+        franken_dns::TYPE_TXT,
+        franken_dns::TYPE_A,
+    ] {
+        assert!(asked.contains(&rr_type), "missing question type {rr_type}");
+    }
+}
+
+#[test]
+fn mdns_early_link_completion_ages_records_until_the_survey_finishes() {
+    let fixture =
+        franken_dns::decode(include_bytes!("../tests/fixtures/mdns_response_s2.bin")).unwrap();
+    for (ttl, expected) in [(2, 0), (5, 1)] {
+        let mut packet = fixture.clone();
+        for record in packet
+            .answers
+            .iter_mut()
+            .chain(&mut packet.authorities)
+            .chain(&mut packet.additionals)
+        {
+            record.ttl = ttl;
+        }
+        let mut early = mdns::Discovery::default();
+        early.receive(&franken_dns::encode(&packet).unwrap(), Duration::ZERO);
+        early.poll(Duration::from_secs(1));
+        // This link stopped at one second, but the other link kept the survey
+        // open until three seconds. Only records still valid then survive.
+        let found = finish_mdns_scopes(vec![
+            (early, Duration::from_secs(1)),
+            (mdns::Discovery::default(), Duration::from_secs(3)),
+        ]);
+        assert_eq!(found.len(), expected, "record TTL {ttl} seconds");
+    }
+}
+
+#[test]
 fn mdns_goodbyes_and_addresses_are_local_to_the_query_link() {
     let fixture = include_bytes!("../tests/fixtures/mdns_response_s2.bin");
-    let first = mdns::parse_message(fixture).unwrap().records;
+    let first = franken_dns::decode(fixture).unwrap();
     let mut other = first.clone();
-    for rr in &mut other {
-        if let mdns::RecordData::A(addr) = &mut rr.data {
+    for rr in other
+        .answers
+        .iter_mut()
+        .chain(&mut other.authorities)
+        .chain(&mut other.additionals)
+    {
+        if let franken_dns::RecordData::A(addr) = &mut rr.data {
             *addr = Ipv4Addr::new(198, 51, 100, 99);
         }
     }
-    let expected = mdns::sonos_adverts_from_records(&first);
-    let on_other = mdns::sonos_adverts_from_records(&other);
+    let collect = |packets: &[franken_dns::Message]| {
+        let mut discovery = mdns::Discovery::default();
+        for packet in packets {
+            discovery.receive(&franken_dns::encode(packet).unwrap(), Duration::ZERO);
+        }
+        discovery.finish(Duration::from_secs(2))
+    };
+    let expected = collect(std::slice::from_ref(&first));
+    let on_other = collect(std::slice::from_ref(&other));
     assert_ne!(expected[0].addr, on_other[0].addr);
-    let found = mdns_adverts_by_link(vec![first.clone(), first.clone(), other.clone()]);
+    let found = mdns_adverts_by_link(vec![expected.clone(), expected.clone(), on_other.clone()]);
     assert_eq!(found, [expected[0].clone(), on_other[0].clone()]);
 
-    for rr in &mut other {
+    let mut goodbye = other.clone();
+    for rr in goodbye
+        .answers
+        .iter_mut()
+        .chain(&mut goodbye.authorities)
+        .chain(&mut goodbye.additionals)
+    {
         rr.ttl = 0;
     }
-    assert_eq!(mdns_adverts_by_link(vec![first, other]), expected);
+    assert_eq!(
+        mdns_adverts_by_link(vec![expected.clone(), collect(&[other, goodbye])]),
+        expected
+    );
 }
 
 #[test]
@@ -2137,28 +2287,52 @@ fn a_query_socket_pins_egress_to_one_interface() {
 
 #[test]
 fn all_waits_for_every_future() {
+    #[derive(Default)]
+    struct PacketCount(usize);
+
+    impl QueryReplies for PacketCount {
+        fn receive(&mut self, _: &[u8], _: Duration) -> Vec<Vec<u8>> {
+            self.0 += 1;
+            Vec::new()
+        }
+    }
+
     let rt = RuntimeBuilder::current_thread()
         .with_reactor(create_reactor().expect("reactor"))
         .build()
         .expect("runtime");
     rt.block_on(async {
-        let count = |n: &mut usize, _: &[u8]| *n += 1;
         let surveys = (0..3)
             .map(|_| {
-                collect_replies(
+                collect_replies::<PacketCount>(
                     query_socket(None).expect("socket"),
+                    SocketAddr::from(([127, 0, 0, 1], 9)),
                     Instant::now(),
                     Duration::from_millis(1),
-                    &count,
                 )
             })
             .collect();
-        assert_eq!(all(surveys).await, vec![0; 3]);
+        let counts: Vec<_> = all(surveys)
+            .await
+            .into_iter()
+            .map(|(count, _)| count.0)
+            .collect();
+        assert_eq!(counts, vec![0; 3]);
     });
 }
 
 #[test]
 fn a_multicast_query_reaches_a_listener_on_the_same_host() {
+    #[derive(Default)]
+    struct Packets(Vec<Vec<u8>>);
+
+    impl QueryReplies for Packets {
+        fn receive(&mut self, datagram: &[u8], _: Duration) -> Vec<Vec<u8>> {
+            self.0.push(datagram.to_vec());
+            Vec::new()
+        }
+    }
+
     // One responder, one survey: the query leaves every interface and the
     // loopback-bound listener answers them all; the survey merges the
     // replies into one find per answering socket path.
@@ -2182,17 +2356,12 @@ fn a_multicast_query_reaches_a_listener_on_the_same_host() {
         .build()
         .expect("runtime");
     let got = rt.block_on(async {
-        multicast_query(
-            target,
-            b"query",
-            Duration::from_millis(300),
-            |packets: &mut Vec<Vec<u8>>, d| packets.push(d.to_vec()),
-        )
-        .await
-        .expect("query")
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
+        multicast_query::<Packets>(target, b"query", Duration::from_millis(300))
+            .await
+            .expect("query")
+            .into_iter()
+            .flat_map(|(packets, _)| packets.0)
+            .collect::<Vec<_>>()
     });
     answering.join().expect("responder thread");
     let heard = *heard.lock().expect("heard");

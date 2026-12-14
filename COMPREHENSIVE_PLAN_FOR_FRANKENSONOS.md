@@ -123,6 +123,7 @@ and a library split so the four implementation lanes own disjoint crates:
 
 ```
 crates/
+  franken-dns    Product-neutral DNS codec and scoped, clock-injected mDNS browser.
   fsonos-types    Pure domain vocabulary (Player, ZoneGroup, Track, ...). No I/O.
   fsonos-proto    LANE A: SSDP discovery, UPnP/SOAP control, GENA eventing, DIDL.
   fsonos-core     LANE B: inventory, topology, grouping, control orchestration,
@@ -216,6 +217,14 @@ pure logic (encoding, selection, DTOs) which needs no franken deps.
 ### LANE A — `fsonos-proto` (interoperability protocol layer)
 
 Owner goal: talk to the owner's players exactly as SoCo/node-sonos do.
+
+The standalone `franken-dns` crate supplies bounded, lossless DNS messages and
+a deterministic mDNS browser with caller-owned packets, time and interface
+scopes. The live Sonos transport uses that browser for duplicate refresh,
+TTL expiry, exact goodbyes, cache-flush replacement and missing-record queries
+within the survey deadline. Sonos metadata interpretation remains in this lane.
+See [DNS and mDNS discovery](docs/DNS_DISCOVERY.md) for the public API and tests
+supporting upstream bead `frankensonos-fos-ucr-24-glf` (GitHub issue #11).
 
 - **SSDP discovery.** `M-SEARCH` for `urn:schemas-upnp-org:device:ZonePlayer:1`
   on `239.255.255.250:1900`; collect `LOCATION` URLs; fetch and parse each

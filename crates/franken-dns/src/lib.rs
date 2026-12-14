@@ -14,7 +14,10 @@
 mod browser;
 pub mod dns;
 
-pub use browser::{Browser, BrowserError, BrowserLimits, Endpoint, Event, Service};
+pub use browser::{
+    Browser, BrowserError, BrowserLimits, Discovery, DiscoveryUpdate, Endpoint, Event, Query,
+    Service,
+};
 
 pub use dns::{
     CLASS_IN, Error, MAX_MESSAGE_SIZE, MAX_NAME_WIRE, MAX_POINTER_HOPS, MAX_QUESTIONS, MAX_RECORDS,

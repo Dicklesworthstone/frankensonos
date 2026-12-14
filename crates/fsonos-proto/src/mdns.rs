@@ -11,6 +11,7 @@
 
 use crate::ProtoError;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 /// The mDNS multicast group and port.
 pub const MDNS_ADDR: &str = "224.0.0.251:5353";
@@ -22,8 +23,8 @@ pub const SONOS_SERVICE: &str = "_sonos._tcp.local";
 /// off, one question, the unicast-response (QU) class bit set. Both
 /// generations answer this pattern (S1 players ignore raw ephemeral-port
 /// probes; the capture notes in `docs/PROTOCOL.md` §1 record the
-/// difference), so it is the one query [`crate::net::Lan::mdns_search`]
-/// sends.
+/// difference), so [`crate::net::Lan::mdns_search`] uses this for its initial
+/// browse and retains QU on detail lookups and retries.
 #[must_use]
 pub fn query() -> Vec<u8> {
     let message = franken_dns::Message {
@@ -157,6 +158,74 @@ pub struct SonosAdvert {
     pub addr: Option<Ipv4Addr>,
 }
 
+/// One link's finite discovery window. The transport supplies packet arrival
+/// times and the window's final elapsed time; the browser owns no sockets.
+pub(crate) struct Discovery {
+    browser: franken_dns::Discovery,
+}
+
+impl Default for Discovery {
+    fn default() -> Self {
+        let service = franken_dns::Name::from_dotted(SONOS_SERVICE).expect("static service name");
+        let mut browser = franken_dns::Discovery::new(service);
+        browser
+            .add_scope(0, Duration::ZERO)
+            .expect("the initial discovery scope fits the browser limits");
+        Self { browser }
+    }
+}
+
+impl Discovery {
+    pub(crate) fn receive(&mut self, datagram: &[u8], elapsed: Duration) -> Vec<Vec<u8>> {
+        // Malformed datagrams do not discard the valid records already seen.
+        self.browser
+            .ingest(0, datagram, elapsed)
+            .map(unicast_queries)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn poll(&mut self, elapsed: Duration) -> Vec<Vec<u8>> {
+        self.browser
+            .poll(elapsed)
+            .map(unicast_queries)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn next_deadline(&self) -> Option<Duration> {
+        self.browser.next_deadline()
+    }
+
+    pub(crate) fn finish(mut self, elapsed: Duration) -> Vec<SonosAdvert> {
+        // Expire records even if no packet arrived after their TTL or goodbye.
+        let _ = self.poll(elapsed);
+        sonos_adverts_from_records(
+            &self
+                .browser
+                .records(0)
+                .map(project_record)
+                .collect::<Vec<_>>(),
+        )
+    }
+}
+
+/// The Sonos transport listens on an ephemeral socket, and S1 needs QU even
+/// on retries. Keep that compatibility policy out of the general DNS browser.
+fn unicast_queries(update: franken_dns::DiscoveryUpdate) -> Vec<Vec<u8>> {
+    update
+        .queries
+        .into_iter()
+        .map(|query| {
+            let mut message =
+                franken_dns::decode(&query.bytes).expect("the browser encodes valid DNS questions");
+            for question in &mut message.questions {
+                question.unicast_response = true;
+            }
+            franken_dns::encode(&message)
+                .expect("changing only QU preserves the browser's DNS bounds")
+        })
+        .collect()
+}
+
 /// Extract Sonos player advertisements from one response. For a discovery
 /// window whose replies span multiple datagrams, use
 /// [`sonos_adverts_from_records`] after collecting their resource records.
@@ -173,20 +242,47 @@ pub fn sonos_adverts(msg: &DnsMessage) -> Vec<SonosAdvert> {
 /// in any particular order. A PTR-only response can therefore be completed
 /// by SRV/TXT/A records from subsequent responses.
 ///
-/// Records apply in wire order with latest-record-wins semantics. A TTL-zero
-/// goodbye never resurrects a value: a PTR goodbye removes the player, and a
-/// SRV/TXT/A goodbye invalidates exactly that value (no fallback to an older,
-/// staler record for the same name and type). A later alive record — a new
-/// PTR for the player, or a fresh SRV/TXT/A — rediscovers or repopulates it.
+/// This text-model compatibility helper has no arrival clock or cache-flush
+/// metadata. It selects the latest surviving record and applies goodbyes only
+/// to matching data. Live discovery uses the scoped `franken-dns` browser for
+/// elapsed TTLs, cache-flush replacement and the one-second goodbye grace.
 #[must_use]
 pub fn sonos_adverts_from_records(records: &[Record]) -> Vec<SonosAdvert> {
-    // The latest record (in wire order) for one name and type; the caller
-    // checks whether it is alive or a TTL-zero goodbye.
+    fn same_data(left: &RecordData, right: &RecordData) -> bool {
+        match (left, right) {
+            (RecordData::Ptr(left), RecordData::Ptr(right)) => left.eq_ignore_ascii_case(right),
+            (
+                RecordData::Srv {
+                    port: left_port,
+                    target: left_target,
+                },
+                RecordData::Srv {
+                    port: right_port,
+                    target: right_target,
+                },
+            ) => left_port == right_port && left_target.eq_ignore_ascii_case(right_target),
+            _ => left == right,
+        }
+    }
+
+    // A goodbye for an old address must not erase a newer address on the
+    // same hostname. Record identity includes the RDATA, not just name/type.
     fn latest<'a>(records: &'a [Record], name: &str, rr_type: u16) -> Option<&'a Record> {
         records
             .iter()
+            .enumerate()
             .rev()
-            .find(|r| r.rr_type == rr_type && r.name.eq_ignore_ascii_case(name))
+            .find(|(index, record)| {
+                record.ttl > 0
+                    && record.rr_type == rr_type
+                    && record.name.eq_ignore_ascii_case(name)
+                    && !records[index + 1..].iter().any(|later| {
+                        later.rr_type == rr_type
+                            && later.name.eq_ignore_ascii_case(name)
+                            && same_data(&record.data, &later.data)
+                    })
+            })
+            .map(|(_, record)| record)
     }
 
     let mut out: Vec<SonosAdvert> = Vec::new();
@@ -786,12 +882,11 @@ mod tests {
     }
 
     #[test]
-    fn an_a_goodbye_invalidates_the_address_without_removing_the_player() {
+    fn an_old_address_goodbye_preserves_the_newer_address() {
         let wire = build_response("Sonos-000E58A00001", &["vers=1"], 1443, [192, 0, 2, 11]);
         let response = parse_message(&wire).unwrap();
         let mut records = response.records.clone();
-        // A newer alive A, then an A goodbye: latest wins, so the address is
-        // gone — it must not fall back to either older A record.
+        // A newer address remains alive when the old address says goodbye.
         let mut newer_a = response.records[3].clone();
         newer_a.data = RecordData::A(Ipv4Addr::new(192, 0, 2, 12));
         records.push(newer_a);
@@ -801,7 +896,7 @@ mod tests {
         let adverts = sonos_adverts_from_records(&records);
         assert_eq!(adverts.len(), 1);
         assert_eq!(adverts[0].port, Some(1443));
-        assert_eq!(adverts[0].addr, None);
+        assert_eq!(adverts[0].addr, Some(Ipv4Addr::new(192, 0, 2, 12)));
         // A fresh A after the goodbye repopulates the address.
         let mut alive_a = response.records[3].clone();
         alive_a.data = RecordData::A(Ipv4Addr::new(192, 0, 2, 13));
@@ -871,5 +966,175 @@ mod tests {
         let adverts = sonos_adverts_from_records(&records);
         assert_eq!(adverts[0].household.as_deref(), Some("Sonos_TEST"));
         assert_eq!(adverts[0].uuid.as_deref(), Some("RINCON_FFFFFFFFFFFF01400"));
+    }
+
+    fn packet_with_records(records: Vec<franken_dns::Record>) -> Vec<u8> {
+        franken_dns::encode(&franken_dns::Message {
+            flags: 0x8400,
+            answers: records,
+            ..franken_dns::Message::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn live_browser_duplicate_bursts_do_not_hide_s1_or_s2_goodbyes() {
+        for fixture in [
+            &include_bytes!("../tests/fixtures/mdns_response_s1.bin")[..],
+            &include_bytes!("../tests/fixtures/mdns_response_s2.bin")[..],
+        ] {
+            let message = franken_dns::decode(fixture).unwrap();
+            let mut discovery = Discovery::default();
+            // More wire records than the former append-only collection limit.
+            for _ in 0..600 {
+                discovery.receive(fixture, Duration::ZERO);
+            }
+            let observed = sonos_adverts_from_records(
+                &discovery
+                    .browser
+                    .records(0)
+                    .map(project_record)
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(observed, sonos_adverts(&parse_message(fixture).unwrap()));
+            assert!(discovery.browser.records(0).count() <= message.records().count());
+            let mut goodbye: Vec<_> = message
+                .records()
+                .filter(|record| matches!(record.data, franken_dns::RecordData::Ptr(_)))
+                .cloned()
+                .collect();
+            for record in &mut goodbye {
+                record.ttl = 0;
+            }
+            discovery.receive(&packet_with_records(goodbye), Duration::from_secs(1));
+            assert!(discovery.finish(Duration::from_secs(3)).is_empty());
+        }
+    }
+
+    #[test]
+    fn live_browser_expires_records_at_the_end_of_a_quiet_window() {
+        let message =
+            franken_dns::decode(include_bytes!("../tests/fixtures/mdns_response_s2.bin")).unwrap();
+        let records: Vec<_> = message
+            .records()
+            .cloned()
+            .map(|mut record| {
+                record.ttl = 1;
+                record
+            })
+            .collect();
+        let packet = packet_with_records(records);
+        let mut discovery = Discovery::default();
+        discovery.receive(&packet, Duration::ZERO);
+        assert_eq!(discovery.browser.services().len(), 1);
+        assert!(discovery.finish(Duration::from_secs(2)).is_empty());
+    }
+
+    #[test]
+    fn live_browser_keeps_a_new_address_after_the_old_address_goodbye() {
+        let fixture = include_bytes!("../tests/fixtures/mdns_response_s2.bin");
+        let message = franken_dns::decode(fixture).unwrap();
+        let old = message
+            .records()
+            .find(|record| record.rr_type() == TYPE_A)
+            .unwrap();
+        let mut replacement = old.clone();
+        replacement.data = franken_dns::RecordData::A(Ipv4Addr::new(198, 51, 100, 77));
+        let mut goodbye = old.clone();
+        goodbye.ttl = 0;
+        let mut discovery = Discovery::default();
+        discovery.receive(fixture, Duration::ZERO);
+        discovery.receive(
+            &packet_with_records(vec![replacement]),
+            Duration::from_millis(500),
+        );
+        discovery.receive(
+            &packet_with_records(vec![goodbye]),
+            Duration::from_millis(600),
+        );
+        let adverts = discovery.finish(Duration::from_secs(2));
+        assert_eq!(adverts.len(), 1);
+        assert_eq!(adverts[0].addr, Some(Ipv4Addr::new(198, 51, 100, 77)));
+    }
+
+    #[test]
+    fn live_browser_keeps_record_classes_and_query_links_separate() {
+        let message =
+            franken_dns::decode(include_bytes!("../tests/fixtures/mdns_response_s2.bin")).unwrap();
+        let mut first_link = Discovery::default();
+        let mut second_link = Discovery::default();
+        let mut foreign_class = Discovery::default();
+        let (names, addresses): (Vec<_>, Vec<_>) = message
+            .records()
+            .cloned()
+            .partition(|record| record.rr_type() != TYPE_A);
+        first_link.receive(&packet_with_records(names), Duration::ZERO);
+        second_link.receive(&packet_with_records(addresses), Duration::ZERO);
+        let foreign = message
+            .records()
+            .cloned()
+            .map(|mut record| {
+                record.class = 3;
+                record
+            })
+            .collect();
+        foreign_class.receive(&packet_with_records(foreign), Duration::ZERO);
+        let first = first_link.finish(Duration::from_secs(2));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].addr, None);
+        assert!(second_link.finish(Duration::from_secs(2)).is_empty());
+        assert!(foreign_class.finish(Duration::from_secs(2)).is_empty());
+    }
+
+    #[test]
+    fn live_browser_retries_request_unicast_for_s1_followups() {
+        let response =
+            franken_dns::decode(include_bytes!("../tests/fixtures/mdns_response_s1.bin")).unwrap();
+        let pointer = franken_dns::Message {
+            flags: 0x8400,
+            answers: response
+                .records()
+                .filter(|record| record.rr_type() == TYPE_PTR)
+                .cloned()
+                .collect(),
+            ..franken_dns::Message::default()
+        };
+        let mut discovery = Discovery::default();
+        let initial = discovery.receive(&franken_dns::encode(&pointer).unwrap(), Duration::ZERO);
+        let retry = discovery.poll(Duration::from_secs(1));
+        for queries in [initial, retry] {
+            let questions: Vec<_> = queries
+                .iter()
+                .flat_map(|packet| franken_dns::decode(packet).unwrap().questions)
+                .collect();
+            assert!(questions.iter().any(|question| question.qtype == TYPE_SRV));
+            assert!(questions.iter().any(|question| question.qtype == TYPE_TXT));
+            assert!(questions.iter().all(|question| question.unicast_response));
+        }
+    }
+
+    #[test]
+    fn active_discovery_uses_latest_receipts_during_replacement_grace() {
+        let mut discovery = Discovery::default();
+        discovery.receive(
+            &build_response("Sonos-000E58A00001", &["bootseq=9"], 1400, [192, 0, 2, 10]),
+            Duration::ZERO,
+        );
+        discovery.receive(
+            &build_response(
+                "Sonos-000E58A00001",
+                &["bootseq=10"],
+                1443,
+                [192, 0, 2, 200],
+            ),
+            Duration::from_millis(500),
+        );
+        // Both versions are still live. Sorted complete snapshots would favor
+        // the old address/port; the Sonos projection needs positive receipt order.
+        let found = discovery.finish(Duration::from_millis(500));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].addr, Some(Ipv4Addr::new(192, 0, 2, 200)));
+        assert_eq!(found[0].port, Some(1443));
+        assert_eq!(found[0].boot_seq, Some(10));
     }
 }

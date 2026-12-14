@@ -63,6 +63,33 @@ Only IN-class PTR, SRV, TXT, A, and AAAA records in successful, untruncated
 standard responses enter discovery. Query known answers and unsupported record
 types cannot announce services. Such valid packets can still advance expiration.
 
+## Active query driver
+
+`Discovery` adds query scheduling around the same `Browser` cache. Register
+each link with `add_scope(scope, elapsed)`, transmit the returned `queries` on
+their original scope, and pass admitted packets to `ingest(scope, packet,
+elapsed)`. Call `poll(elapsed)` at `next_deadline()` even when no packet arrives.
+Both methods return `DiscoveryUpdate`, containing queries and the existing
+complete-service events. `records(scope)` still exposes partial observations
+in receipt order; `services()` keeps its complete-only contract.
+
+The driver asks for a service's missing SRV and TXT records and then its target's
+A and AAAA records. Unanswered questions retry with increasing intervals.
+Accepted positive records get exact 80%-of-TTL refresh deadlines, followed by
+5%-of-TTL intervals; an early browse retry does not move that deadline. Questions
+use QU initially and QM on retries. A transport with a compatibility requirement,
+such as Sonos S1 on an ephemeral socket, can retain QU in every returned query.
+
+`remove_scope(scope)` retires both the cache observations and pending questions,
+including a link that never received an answer. Registration and cache usage
+respect `BrowserLimits`. Rejected packets leave the accepted cache/time intact;
+keep calling `poll` to service deadlines after a rejection. Shared browse PTRs
+for the configured service ignore an incorrectly set cache-flush flag, so a
+second service instance cannot withdraw the first.
+
+See the [hosted discovery guide](../../docs/DNS_DISCOVERY.md) for a standalone
+example and the Sonos transport's same-interface, finite-window integration.
+
 ## Wire data and limits
 
 `decode` and `encode` retain message flags, section boundaries,

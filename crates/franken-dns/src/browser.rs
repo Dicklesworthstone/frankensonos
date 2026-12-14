@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
+mod discovery;
+pub use discovery::{Discovery, DiscoveryUpdate, Query};
+
 const MAX_SCOPES: usize = 256;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const GRACE: Duration = Duration::from_secs(1);
@@ -15,6 +18,7 @@ pub enum BrowserError {
     Wire(crate::Error),
     Limit(&'static str),
     TimeWentBackwards,
+    UnknownScope(u64),
 }
 
 impl From<crate::Error> for BrowserError {
@@ -29,6 +33,9 @@ impl std::fmt::Display for BrowserError {
             Self::Wire(error) => std::fmt::Display::fmt(error, formatter),
             Self::Limit(reason) => write!(formatter, "mDNS browser limit: {reason}"),
             Self::TimeWentBackwards => formatter.write_str("mDNS time went backwards"),
+            Self::UnknownScope(scope) => {
+                write!(formatter, "unregistered mDNS discovery scope {scope}")
+            }
         }
     }
 }
@@ -112,6 +119,8 @@ struct Cached {
     received_at: Duration,
     received_order: u64,
     expires_at: Duration,
+    refresh_due: Duration,
+    refresh_interval: Duration,
     bytes: usize,
 }
 
@@ -198,7 +207,14 @@ impl Browser {
         let mut next_order = self.next_order;
         expire(&mut staged, now);
         if message.is_response() && message.flags & 0x7a0f == 0 {
-            cache_records(&mut staged, scope, message.records(), now, &mut next_order)?;
+            cache_records(
+                &mut staged,
+                scope,
+                message.records(),
+                now,
+                &mut next_order,
+                &self.service_type,
+            )?;
         }
         self.accept(staged, now, next_order)
     }
@@ -356,6 +372,7 @@ fn cache_records<'a>(
     records: impl Iterator<Item = &'a Record>,
     now: Duration,
     next_order: &mut u64,
+    service_type: &Name,
 ) -> Result<(), Error> {
     let mut incoming: BTreeMap<CacheKey, Incoming> = BTreeMap::new();
     for record in records {
@@ -382,7 +399,10 @@ fn cache_records<'a>(
             },
             data: record.data.clone(),
         };
-        let flush = record.ttl > 0 && record.cache_flush;
+        // Browse PTR records are shared. A nonconforming flush flag from one
+        // instance must not withdraw the other instances of this service type.
+        let shared_ptr = record.name == *service_type && matches!(&record.data, RecordData::Ptr(_));
+        let flush = record.ttl > 0 && record.cache_flush && !shared_ptr;
         incoming
             .entry(key)
             .and_modify(|entry| {
@@ -437,6 +457,9 @@ fn cache_records<'a>(
                     received_at: now,
                     received_order: entry.order,
                     expires_at: deadline(now, entry.ttl)?,
+                    refresh_due: now
+                        .saturating_add(Duration::from_secs(u64::from(entry.ttl)) / 5 * 4),
+                    refresh_interval: Duration::from_secs(u64::from(entry.ttl)) / 20,
                     bytes: entry.bytes,
                 },
             );
