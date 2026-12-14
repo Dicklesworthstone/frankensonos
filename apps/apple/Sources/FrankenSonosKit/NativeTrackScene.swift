@@ -60,7 +60,7 @@ extension SceneDefinition {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         var fields = try JSONDecoder().decode([JSONValue].self, from: encoder.encode(groups))
-        for (index, saved) in groups.enumerated() where saved.source.kind == "line_in" {
+        for (index, saved) in groups.enumerated() where saved.source.kind == "line_in" && retainedSources[index] == nil {
             try saved.source.validateLineIn()
             guard case .object(var group) = fields[index], let player = saved.source.name else { throw ClientError.unreadable }
             group["source"] = .object(["kind": .string("line_in"), "name": .string(player)])
@@ -72,6 +72,14 @@ extension SceneDefinition {
                 throw ContractError.invalid("The native selection no longer matches its reviewed scene source.")
             }
             group["source"] = selection.sceneRequest
+            fields[index] = .object(group)
+        }
+        for (index, original) in retainedSources {
+            guard fields.indices.contains(index), case .object(var group) = fields[index],
+                  try groups[index].source.sameSavedSource(as: original.source) else {
+                throw ContractError.invalid("The saved source no longer matches its reviewed scene edit.")
+            }
+            group["source"] = .object(["kind": .string("saved"), "name": .string(original.coordinator)])
             fields[index] = .object(group)
         }
         return fields
@@ -95,7 +103,7 @@ extension SceneDefinition {
         let current = try await client.zones()
         try Task.checkCancellation()
         let relevant = zones.filter { zone in
-            zone.rooms.contains(where: { roomAddresses.contains($0.address) })
+                zone.rooms.contains(where: { resolvedRoomAddresses.contains($0.address) })
                 || seen.contains(where: { $0.zone.sameGroup(as: zone) })
         }
         guard relevant.allSatisfy({ before in current.contains(where: { before.sameGroup(as: $0) }) }) else {

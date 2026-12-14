@@ -98,6 +98,8 @@ import FrankenSonosKit
         }.buttonStyle(.borderedProminent).foregroundStyle(RemoteStyle.accentInk)
             .disabled(!model.canPrepare || model.panelLoading)
         Menu {
+            Button("Edit saved scene", systemImage: "pencil") { model.editSceneDraft(scene) }
+                .disabled(model.house?.snapshot?.zones.isEmpty != false)
             Button("Replace with current house", systemImage: "camera") {
                 model.updateSceneCaptureName(scene.name); model.prepareSceneCapture(replacing: scene)
             }.disabled(model.house?.snapshot?.zones.isEmpty != false)

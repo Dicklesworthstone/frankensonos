@@ -77,14 +77,16 @@ public struct ZoneState: Codable, Equatable, Sendable {
     /// establish that the speaker has no source loaded.
     public let trackError: String?
     public let shuffle: Bool?
+    public let crossfade: Bool?
     public let `repeat`: String?
     public init(zone: Zone, transportState: String, volume: Int?, mute: Bool?,
                 groupVolume: Int?, track: Track?, shuffle: Bool?, repeat repeatMode: String?,
-                transportStatus: String? = nil, trackError: String? = nil) {
+                transportStatus: String? = nil, trackError: String? = nil, crossfade: Bool? = nil) {
         self.zone = zone; self.transportState = transportState; self.transportStatus = transportStatus
         self.volume = volume; self.mute = mute; self.groupVolume = groupVolume; self.track = track
         self.trackError = trackError
         self.shuffle = shuffle; self.repeat = repeatMode
+        self.crossfade = crossfade
     }
     public var isPlaying: Bool { transportState == "playing" }
     public var hasPlaybackError: Bool { transportStatus == "ERROR_OCCURRED" }
@@ -313,15 +315,16 @@ public struct Scene: Codable, Equatable, Sendable, Identifiable {
         public let track: UInt32
         public let positionSecs: UInt32
         public let playMode: QueuePlaybackMode?
+        public let crossfade: Bool?
         public let bootSeq: UInt32?
         public let total: UInt32?
 
         public init(coordinator: String, household: String? = nil, updateId: UInt32, track: UInt32,
                     positionSecs: UInt32, playMode: QueuePlaybackMode? = nil, bootSeq: UInt32? = nil,
-                    total: UInt32? = nil) {
+                    total: UInt32? = nil, crossfade: Bool? = nil) {
             self.coordinator = coordinator; self.household = household; self.updateId = updateId
             self.track = track; self.positionSecs = positionSecs; self.playMode = playMode; self.bootSeq = bootSeq
-            self.total = total
+            self.total = total; self.crossfade = crossfade
         }
 
         public var summary: String {

@@ -20,7 +20,8 @@ import FrankenSonosKit
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
-                    Text(model.sceneDraftReplacing == nil ? "Your custom scene" : "A new definition for this scene")
+                    Text(model.sceneDraft.editingScene != nil ? "Edit saved scene" :
+                        (model.sceneDraftReplacing == nil ? "Your custom scene" : "A new definition for this scene"))
                         .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
                     Button("Keep draft") { model.closeSceneDraft() }.buttonStyle(.bordered)
@@ -29,7 +30,11 @@ import FrankenSonosKit
                 TextField("Scene name", text: Binding(get: { model.sceneDraft.name }, set: { value in
                     var draft = model.sceneDraft; draft.name = value; model.updateSceneDraft(draft)
                 })).textFieldStyle(.roundedBorder).accessibilityLabel("Custom scene name")
-                if let previous = model.sceneDraftReplacing {
+                    .disabled(model.sceneDraft.editingScene != nil)
+                if let previous = model.sceneDraft.editingScene {
+                    Text("Editing “\(previous.name)” keeps its name for existing routines. Change its rooms, levels and playback settings, keep the saved music, or explicitly choose a new source. Saving leaves current playback alone.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if let previous = model.sceneDraftReplacing {
                     Text("This starts a new definition for “\(previous.name)”. Add every setting you want to keep. The captured definition stays saved until you review and confirm its replacement.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
@@ -82,7 +87,7 @@ import FrankenSonosKit
             }
             Text("Saving stores this definition without changing playback. A scene with the same name will be shown in the review before replacement.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Review custom scene", systemImage: "checklist") { model.prepareSceneDraft() }
+            Button(model.sceneDraft.editingScene == nil ? "Review custom scene" : "Review changes", systemImage: "checklist") { model.prepareSceneDraft() }
                 .buttonStyle(.borderedProminent).foregroundStyle(RemoteStyle.accentInk)
                 .disabled(!model.canManageScenes || rooms.isEmpty)
         }.remoteCard().disabled(!model.canSchedule)
@@ -91,6 +96,7 @@ import FrankenSonosKit
     private func sourceLabel(_ source: SceneSourceKind) -> String {
         switch source {
         case .keep: "Keep music"
+        case .saved: "Keep saved source"
         case .favorite: "Favorite"
         case .uri: "Music link"
         case .dj: "DJ"
@@ -173,7 +179,8 @@ import FrankenSonosKit
                     ForEach(rooms) { room in
                         Text(room.address).tag(Optional(room))
                             .disabled(usedByOthers.contains(room) || (group.source == .nativeTracks
-                                && group.nativeSelection?.zone.household != room.household))
+                                && group.nativeSelection?.zone.household != room.household)
+                                || (group.source == .saved && group.savedCoordinator != room))
                     }
                 }.pickerStyle(.menu)
                 if let coordinator = group.coordinator {
@@ -195,10 +202,17 @@ import FrankenSonosKit
                     filter = ""
                     update { value in
                         value.source = source; value.value = ""; value.lineInSelection = nil
-                        if source == .tvInput { value.playback = .unchanged }
+                        if source == .saved {
+                            value.playback = value.savedGroup?.playing == nil ? .unchanged : (value.savedGroup?.playing == true ? .playing : .paused)
+                        }
+                        else if source == .tvInput { value.playback = .unchanged }
                         else if source != .keep && value.playback == .unchanged { value.playback = .playing }
                     }
                 })) {
+                    if group.savedGroup != nil {
+                        Text("Keep the saved source").tag(SceneSourceKind.saved)
+                            .disabled(group.coordinator != group.savedCoordinator)
+                    }
                     Text("Keep current source").tag(SceneSourceKind.keep)
                     Text("Sonos favorite").tag(SceneSourceKind.favorite)
                     Text("TV audio").tag(SceneSourceKind.tvInput)
@@ -208,11 +222,14 @@ import FrankenSonosKit
                     if group.nativeSelection != nil { Text("Selected native playlist tracks").tag(SceneSourceKind.nativeTracks) }
                 }.pickerStyle(.menu)
                 sourceFields(group)
-                if group.source != .tvInput {
+                if group.source != .tvInput && !(group.source == .saved && group.savedGroup?.source.kind == "tv_input") {
                     Picker("Playback", selection: Binding(get: { self.group?.playback ?? .unchanged }, set: { playback in update { $0.playback = playback } })) {
                         if group.source == .keep { Text("Leave unchanged").tag(ScenePlayback.unchanged) }
+                        if group.source == .saved { Text("Keep saved playback setting").tag(ScenePlayback.unchanged) }
                         Text("Play").tag(ScenePlayback.playing)
-                        Text([SceneSourceKind.nativeTracks, .lineIn].contains(group.source) ? "Prepare silently" : "Pause").tag(ScenePlayback.paused)
+                        Text([SceneSourceKind.nativeTracks, .lineIn].contains(group.source)
+                            || (group.source == .saved && ["queue", "queue_backup", "tracks", "sonos_playlist", "sonos_playlist_tracks", "line_in"].contains(group.savedGroup?.source.kind ?? ""))
+                            ? "Prepare silently" : "Pause").tag(ScenePlayback.paused)
                     }.pickerStyle(.menu)
                 }
                 Button("Remove this group", systemImage: "minus.circle", role: .destructive) {
@@ -225,6 +242,19 @@ import FrankenSonosKit
 
     @ViewBuilder private func sourceFields(_ group: SceneGroupDraft) -> some View {
         switch group.source {
+        case .saved:
+            if let saved = group.savedGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Retain this scene’s saved music").font(.subheadline.weight(.semibold))
+                    Text("The saved source stays on its original leading room. You can change its group members, room levels, mutes and playback setting. Choose another source to move the music to a different leading room.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    DisclosureGroup("Saved source and recall behavior") {
+                        SceneDetails(scene: .init(name: "Saved source", saved: 0,
+                            groups: [.init(coordinator: saved.coordinator, members: [], source: saved.source, playing: saved.playing)],
+                            volumes: [:], mutes: [:])).padding(.top, 8)
+                    }
+                }
+            }
         case .nativeTracks:
             if let selection = group.nativeSelection {
                 VStack(alignment: .leading, spacing: 8) {
@@ -413,7 +443,7 @@ import FrankenSonosKit
                         DisclosureGroup("Show the previous settings") { SceneDetails(scene: previous).padding(.top, 12) }
                     }
                     Divider()
-                    Text("The scene store and source choices are checked again before sending. Another controller can still edit between that check and the save. A lost acknowledgement will not be retried.")
+                    Text("The scene and room identities are checked again before saving. The save also requires the reviewed scene revision, so a newer edit is preserved. A lost acknowledgement will not be retried.")
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             }

@@ -951,6 +951,32 @@ public struct RemoteResult: Identifiable, Sendable {
         invalidateSceneChoices()
     }
 
+    public func editSceneDraft(_ scene: Scene) {
+        guard canManageScenes else { return }
+        guard scenes.contains(scene) else {
+            sceneDraftProblem = "This saved scene is no longer in the current list. Refresh scenes."
+            return
+        }
+        actionPhase = .preparing; sceneMutationAction = true
+        let token = epoch, client = client, barrier = cancellation
+        actionTask = Task { [weak self] in
+            defer { self?.actionFinished() }
+            do {
+                await barrier?.value
+                try Task.checkCancellation()
+                let draft = try await client.editingDraft(for: scene)
+                guard let self, self.active && self.epoch == token && !Task.isCancelled else { return }
+                self.sceneDraft = draft; self.sceneDraftReplacing = scene
+                self.sceneComposerOpen = true; self.sceneDraftProblem = nil
+                self.invalidateSceneChoices()
+            } catch {
+                if let self, self.epoch == token && !Task.isCancelled {
+                    self.sceneDraftProblem = error.localizedDescription
+                }
+            }
+        }
+    }
+
     public func openSceneDraft() {
         guard canSchedule else { return }
         sceneComposerOpen = true

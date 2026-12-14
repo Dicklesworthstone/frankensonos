@@ -119,4 +119,148 @@ extension DaemonClient {
         guard scene.name.utf8.elementsEqual(name.utf8) else { throw ContractError.invalid("The daemon returned a different saved scene.") }
         return scene
     }
+
+    /// Load an editable copy without reconstructing private renderer metadata.
+    /// The saved revision, source references and physical rooms remain bound to
+    /// this draft until a new edit is explicitly opened.
+    public func editingDraft(for scene: Scene) async throws -> SceneDraft {
+        _ = try scene.validated()
+        let revision = try SceneMutationObservation.revisionForChange(scene)
+        let current = try await self.scene(named: scene.name)
+        guard current == scene,
+              try SceneMutationObservation.revisionForChange(current).utf8.elementsEqual(revision.utf8) else {
+            throw ContractError.invalid("The saved scene changed. Refresh scenes before editing it.")
+        }
+        let zones = try await self.zones()
+        let references = Set(scene.groups.flatMap { [$0.coordinator] + $0.members }
+            + Array(scene.volumes.keys) + Array(scene.mutes.keys))
+        var rooms: [String: SonosPlaylistAudience.Room] = [:]
+        for reference in references.sorted() {
+            try Task.checkCancellation()
+            let audience = try await sceneRoom(reference, zones: zones)
+            rooms[reference] = audience.rooms[0]
+        }
+        try Task.checkCancellation()
+        return try SceneDraft(editing: SceneEditingContext(original: current, rooms: rooms), zones: zones)
+    }
+
+    func sceneRoom(_ reference: String, zones: [Zone]) async throws -> SonosPlaylistAudience {
+        let audience = try await get(SonosPlaylistAudience.self, ["rooms", "resolve"],
+            query: [.init(name: "target", value: reference)])
+        try Task.checkCancellation()
+        guard audience.matched == "room", audience.rooms.count == 1,
+              let room = audience.rooms.first,
+              let zone = zones.first(where: { $0.household == room.household && $0.members.contains(room.room) }),
+              try audience.zones(for: zone, target: reference, in: zones).count == 1 else {
+            throw ContractError.invalid("A saved scene reference no longer identifies one exact room: \(reference). Refresh the house before editing.")
+        }
+        return audience
+    }
+}
+
+/// A source reference belongs to one observed saved row. Public source fields
+/// are only a preview; the daemon copies the complete source from this revision.
+struct SceneEditingContext: Equatable, Sendable {
+    let original: Scene
+    let rooms: [String: SonosPlaylistAudience.Room]
+
+    func room(_ reference: String) -> RoomID? {
+        rooms[reference].map { RoomID(household: $0.household, room: $0.room) }
+    }
+
+    func reference(for room: RoomID, retaining original: String?) -> String {
+        guard let original, self.room(original) == room else { return room.address }
+        // Stored canonical references retain their scope. A legacy player ID
+        // or generation label becomes the daemon's current qualified name;
+        // the separate saved-source pointer always retains the exact old key.
+        return original.utf8.elementsEqual(room.room.utf8) || original.utf8.elementsEqual(room.address.utf8)
+            ? original : room.address
+    }
+
+    func settings<T>(_ values: [RoomID: T], preserving original: [String: T]) throws -> [String: T] {
+        var result: [String: T] = [:]
+        for (room, value) in values {
+            let previous = original.keys.filter { self.room($0) == room }
+            guard previous.count <= 1 else {
+                throw ContractError.invalid("The saved scene has repeated settings for one physical room. Read it again before editing.")
+            }
+            let reference = reference(for: room, retaining: previous.first)
+            guard result.updateValue(value, forKey: reference) == nil else {
+                throw ContractError.invalid("Two scene rooms have the same saved reference. Refresh the house.")
+            }
+        }
+        return result
+    }
+}
+
+extension SceneDraft {
+    init(editing context: SceneEditingContext, zones: [Zone]) throws {
+        self.init()
+        let scene = context.original
+        name = scene.name; editing = context
+        func room(_ reference: String) throws -> RoomID {
+            guard let room = context.room(reference) else {
+                throw ContractError.invalid("A saved scene room could not be resolved: \(reference).")
+            }
+            return room
+        }
+        groups = try scene.groups.map { saved in
+            var draft = SceneGroupDraft()
+            draft.coordinator = try room(saved.coordinator)
+            draft.members = Set(try saved.members.map(room))
+            guard draft.members.count == saved.members.count else {
+                throw ContractError.invalid("A saved scene group names the same physical room more than once.")
+            }
+            draft.savedGroup = saved; draft.savedCoordinator = draft.coordinator
+            draft.source = .saved
+            draft.playback = saved.playing.map { $0 ? .playing : .paused } ?? .unchanged
+            return draft
+        }
+        for (reference, value) in scene.volumes {
+            guard volumes.updateValue(value, forKey: try room(reference)) == nil else {
+                throw ContractError.invalid("The saved scene repeats a room volume. Read it again before editing.")
+            }
+        }
+        for (reference, value) in scene.mutes {
+            guard mutes.updateValue(value, forKey: try room(reference)) == nil else {
+                throw ContractError.invalid("The saved scene repeats a room mute. Read it again before editing.")
+            }
+        }
+        _ = try definition(zones: zones)
+    }
+}
+
+extension SceneDefinition {
+    var resolvedRoomAddresses: Set<String> {
+        Set(roomAddresses.map { editing?.room($0)?.address ?? $0 })
+    }
+
+    func editingRooms(client: DaemonClient, zones: [Zone]) async throws -> [String: SonosPlaylistAudience] {
+        guard let editing else { return [:] }
+        var observations: [String: SonosPlaylistAudience] = [:]
+        for reference in roomAddresses.sorted() {
+            try Task.checkCancellation()
+            let audience = try await client.sceneRoom(reference, zones: zones)
+            let actual = audience.rooms[0]
+            let expected = editing.rooms[reference] ?? editing.rooms.values.first(where: {
+                RoomID(household: $0.household, room: $0.room).address.utf8.elementsEqual(reference.utf8)
+            })
+            if let expected {
+                guard actual.player.utf8.elementsEqual(expected.player.utf8),
+                      actual.household.utf8.elementsEqual(expected.household.utf8),
+                      actual.room.utf8.elementsEqual(expected.room.utf8) else {
+                    throw ContractError.invalid("A saved scene room now identifies a different speaker. Refresh the house and open the edit again.")
+                }
+            }
+            observations[reference] = audience
+        }
+        return observations
+    }
+}
+
+extension Scene.Source {
+    func sameSavedSource(as other: Self) throws -> Bool {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self) == encoder.encode(other)
+    }
 }
