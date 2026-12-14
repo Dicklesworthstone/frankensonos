@@ -87,36 +87,43 @@ fn text_name(name: &franken_dns::Name) -> String {
         .join(".")
 }
 
+/// Preserve the existing Sonos text model at the shared codec/cache boundary.
+pub(crate) fn project_record(record: franken_dns::Record) -> Record {
+    use franken_dns::RecordData as Data;
+
+    Record {
+        name: text_name(&record.name),
+        rr_type: record.rr_type(),
+        ttl: record.ttl,
+        data: match record.data {
+            Data::Ptr(name) => RecordData::Ptr(text_name(&name)),
+            Data::Srv { port, target, .. } => RecordData::Srv {
+                port,
+                target: text_name(&target),
+            },
+            Data::Txt(values) => RecordData::Txt(
+                values
+                    .into_iter()
+                    .map(|value| String::from_utf8_lossy(&value).into_owned())
+                    .collect(),
+            ),
+            Data::A(address) => RecordData::A(address),
+            _ => RecordData::Other,
+        },
+    }
+}
+
 /// Parse a DNS message into the existing Sonos-facing text model. Wire parsing
 /// and bounds are shared with the standalone `franken-dns` crate. Call its
 /// `decode` directly when section boundaries, classes or binary labels matter.
 pub fn parse_message(bytes: &[u8]) -> Result<DnsMessage, ProtoError> {
-    use franken_dns::RecordData as Data;
-
     let message = franken_dns::decode(bytes)
         .map_err(|error| ProtoError::Malformed(format!("mdns: {error}")))?;
     let records = message
         .records()
-        .map(|record| Record {
-            name: text_name(&record.name),
-            rr_type: record.rr_type(),
-            ttl: record.ttl,
-            data: match &record.data {
-                Data::Ptr(name) => RecordData::Ptr(text_name(name)),
-                Data::Srv { port, target, .. } => RecordData::Srv {
-                    port: *port,
-                    target: text_name(target),
-                },
-                Data::Txt(values) => RecordData::Txt(
-                    values
-                        .iter()
-                        .map(|value| String::from_utf8_lossy(value).into_owned())
-                        .collect(),
-                ),
-                Data::A(address) => RecordData::A(*address),
-                _ => RecordData::Other,
-            },
-        })
+        .filter(|record| record.class == franken_dns::CLASS_IN)
+        .cloned()
+        .map(project_record)
         .collect();
     Ok(DnsMessage {
         id: message.id,
@@ -382,6 +389,83 @@ mod tests {
         ]
         .concat();
         assert_eq!(bytes, expected);
+    }
+
+    fn cached_adverts(browser: &franken_dns::Browser) -> Vec<SonosAdvert> {
+        sonos_adverts_from_records(&browser.records(0).map(project_record).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn recent_lower_sorting_replacements_remain_latest_in_the_sonos_adapter() {
+        use std::time::Duration;
+        let instance = "Sonos-000E58A00001";
+        let old = build_response(instance, &["bootseq=9"], 1443, [192, 0, 2, 200]);
+        let new = build_response(instance, &["bootseq=10"], 1400, [192, 0, 2, 10]);
+        let mut browser =
+            franken_dns::Browser::new(franken_dns::Name::from_dotted(SONOS_SERVICE).unwrap());
+        browser.ingest(0, &old, Duration::ZERO).unwrap();
+        browser.ingest(0, &new, Duration::from_millis(500)).unwrap();
+        // Both versions survive the RFC protection for recent announcements.
+        // A value-ordered cache would place the old .200/1443/bootseq=9 last,
+        // confusing the compatibility adapter's latest-record-wins contract.
+        assert_eq!(browser.records(0).count(), 7);
+        let adverts = cached_adverts(&browser);
+        assert_eq!(adverts.len(), 1);
+        assert_eq!(adverts[0].addr, Some(Ipv4Addr::new(192, 0, 2, 10)));
+        assert_eq!(adverts[0].port, Some(1400));
+        assert_eq!(adverts[0].boot_seq, Some(10));
+    }
+
+    #[test]
+    fn repeated_answers_cannot_hide_a_later_withdrawal_from_sonos_discovery() {
+        use std::time::Duration;
+        let packet = build_response("Sonos-000E58A00001", &["vers=1"], 1443, [192, 0, 2, 11]);
+        let mut browser =
+            franken_dns::Browser::new(franken_dns::Name::from_dotted(SONOS_SERVICE).unwrap());
+        // The old append-only limit was exhausted after 512 four-record replies.
+        for _ in 0..600 {
+            browser.ingest(0, &packet, Duration::ZERO).unwrap();
+        }
+        assert_eq!(browser.records(0).count(), 4);
+        assert_eq!(cached_adverts(&browser).len(), 1);
+        let mut withdrawal = franken_dns::decode(&packet).unwrap();
+        withdrawal.additionals.clear();
+        withdrawal.answers[0].ttl = 0;
+        browser
+            .ingest(
+                0,
+                &franken_dns::encode(&withdrawal).unwrap(),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        assert_eq!(cached_adverts(&browser).len(), 1, "RFC goodbye grace");
+        browser.advance(Duration::from_secs(3)).unwrap();
+        assert!(cached_adverts(&browser).is_empty());
+    }
+
+    #[test]
+    fn a_quiet_discovery_window_expires_addresses_without_losing_ptr_identity() {
+        use std::time::Duration;
+        let packet = build_response("Sonos-000E58A00001", &["vers=1"], 1443, [192, 0, 2, 11]);
+        let mut message = franken_dns::decode(&packet).unwrap();
+        message
+            .additionals
+            .iter_mut()
+            .find(|record| matches!(record.data, franken_dns::RecordData::A(_)))
+            .unwrap()
+            .ttl = 1;
+        let mut browser =
+            franken_dns::Browser::new(franken_dns::Name::from_dotted(SONOS_SERVICE).unwrap());
+        browser
+            .ingest(0, &franken_dns::encode(&message).unwrap(), Duration::ZERO)
+            .unwrap();
+        assert!(cached_adverts(&browser)[0].addr.is_some());
+        browser.advance(Duration::from_secs(1)).unwrap();
+        let adverts = cached_adverts(&browser);
+        assert_eq!(adverts.len(), 1);
+        assert!(adverts[0].addr.is_none());
+        assert!(adverts[0].uuid.is_some());
+        assert_eq!(adverts[0].port, Some(1443));
     }
 
     #[test]

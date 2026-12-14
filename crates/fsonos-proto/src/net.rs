@@ -1087,28 +1087,55 @@ async fn search(
         .collect())
 }
 
+/// One link's timed cache. The socket edge supplies the clock; the shared
+/// browser only receives packets and elapsed durations.
+struct MdnsWindow {
+    started: Instant,
+    browser: franken_dns::Browser,
+}
+
+impl Default for MdnsWindow {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            browser: franken_dns::Browser::new(
+                franken_dns::Name::from_dotted(mdns::SONOS_SERVICE).expect("constant service name"),
+            ),
+        }
+    }
+}
+
 /// DNS-SD allows PTR, SRV, TXT and A replies in different packets on one
-/// link. Collect records across that link's whole window, including goodbyes.
+/// link. Refresh duplicates and expire TTLs throughout the collection window;
+/// repeated answers cannot fill an append-only log and hide later withdrawals.
 async fn mdns_search(
     target: SocketAddr,
     wait: Duration,
 ) -> Result<Vec<mdns::SonosAdvert>, ProtoError> {
-    const MAX_RECORDS: usize = 2048;
     let scopes = multicast_query(
         target,
         &mdns::query(),
         wait,
-        |records: &mut Vec<mdns::Record>, datagram| {
-            if let Ok(msg) = mdns::parse_message(datagram)
-                && msg.is_response
-            {
-                let remaining = MAX_RECORDS.saturating_sub(records.len());
-                records.extend(msg.records.into_iter().take(remaining));
-            }
+        |window: &mut MdnsWindow, datagram| {
+            let _ = window.browser.ingest(0, datagram, window.started.elapsed());
         },
     )
     .await?;
-    Ok(mdns_adverts_by_link(scopes))
+    Ok(mdns_adverts_by_link(
+        scopes
+            .into_iter()
+            .map(|mut window| {
+                // A quiet link must expire too, even when no later packet arrived
+                // to trigger cache maintenance. Each socket has its own scope.
+                let _ = window.browser.advance(window.started.elapsed());
+                window
+                    .browser
+                    .records(0)
+                    .map(mdns::project_record)
+                    .collect()
+            })
+            .collect(),
+    ))
 }
 
 fn mdns_adverts_by_link(scopes: Vec<Vec<mdns::Record>>) -> Vec<mdns::SonosAdvert> {

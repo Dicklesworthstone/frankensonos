@@ -1,0 +1,12 @@
+[package]
+name = "standalone-dns-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Deliberately its own workspace: only the shared codec/browser may enter
+# this dependency graph, not Sonos, a runtime, a socket stack, or SQLite.
+[workspace]
+
+[dependencies]
+franken-dns = { path = "../.." }

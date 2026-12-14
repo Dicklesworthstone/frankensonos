@@ -268,11 +268,13 @@ fn compressed_typed_names_relocate_safely_without_original_packet_offsets() {
         Err(Error::InvalidRecord { rr_type: 35, .. })
     ));
     // mDNS also permits compressed KX exchanges and NSEC next-domain names.
-    for (rr_type, data) in [
-        (36, vec![0, 1, 0xc0, 12]),
-        (47, vec![0xc0, 12, 0, 1, 0x40]),
-    ] {
-        let message = decode(&raw_record(rr_type, u16::try_from(data.len()).unwrap(), &data)).unwrap();
+    for (rr_type, data) in [(36, vec![0, 1, 0xc0, 12]), (47, vec![0xc0, 12, 0, 1, 0x40])] {
+        let message = decode(&raw_record(
+            rr_type,
+            u16::try_from(data.len()).unwrap(),
+            &data,
+        ))
+        .unwrap();
         assert!(matches!(encode(&message), Err(Error::InvalidRecord { .. })));
     }
 }

@@ -700,7 +700,9 @@ fn daemon_owns_data_dir(global: &GlobalArgs) -> Result<bool, Failure> {
             ErrorCode::NotReady,
             format!("cannot check the daemon's data-directory lock: {error}"),
         )
-        .with_hint("Check access to the data directory before retrying. No direct command was sent.")
+        .with_hint(
+            "Check access to the data directory before retrying. No direct command was sent.",
+        )
     })
 }
 
@@ -1734,8 +1736,8 @@ mod tests {
     fn local_args(dir: &Path) -> GlobalArgs {
         use clap::Parser;
         crate::Cli::try_parse_from(["fsonos", "--data-dir", dir.to_str().unwrap(), "zones"])
-        .unwrap()
-        .global
+            .unwrap()
+            .global
     }
 
     #[test]

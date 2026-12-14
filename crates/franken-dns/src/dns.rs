@@ -187,6 +187,70 @@ impl PartialEq for Name {
     }
 }
 
+/// Parse the reversible escaped representation produced by [`fmt::Display`].
+/// Decimal escapes encode exactly one octet; an escaped dot remains inside
+/// its label. [`Name::from_dotted`] keeps its existing unescaped semantics.
+impl std::str::FromStr for Name {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.is_empty() || text == "." {
+            return Ok(Self::root());
+        }
+        let bytes = text.as_bytes();
+        let mut labels = Vec::new();
+        let mut label = Vec::new();
+        let mut pos = 0;
+        while pos < bytes.len() {
+            match bytes[pos] {
+                b'.' => {
+                    if label.is_empty() {
+                        return Err(Error::InvalidName("empty label"));
+                    }
+                    labels.push(std::mem::take(&mut label));
+                    pos += 1;
+                }
+                b'\\' => {
+                    pos += 1;
+                    let Some(&escaped) = bytes.get(pos) else {
+                        return Err(Error::InvalidName("unfinished name escape"));
+                    };
+                    if escaped.is_ascii_digit() {
+                        let digits = bytes
+                            .get(pos..pos + 3)
+                            .ok_or(Error::InvalidName("short decimal escape"))?;
+                        if !digits.iter().all(u8::is_ascii_digit) {
+                            return Err(Error::InvalidName("bad decimal escape"));
+                        }
+                        let value = u16::from(digits[0] - b'0') * 100
+                            + u16::from(digits[1] - b'0') * 10
+                            + u16::from(digits[2] - b'0');
+                        label.push(
+                            u8::try_from(value)
+                                .map_err(|_| Error::InvalidName("decimal escape exceeds 255"))?,
+                        );
+                        pos += 3;
+                    } else {
+                        label.push(escaped);
+                        pos += 1;
+                    }
+                }
+                byte => {
+                    label.push(byte);
+                    pos += 1;
+                }
+            }
+            if label.len() > 63 || labels.len() > MAX_NAME_WIRE / 2 {
+                return Err(Error::InvalidName("name too long"));
+            }
+        }
+        if !label.is_empty() {
+            labels.push(label);
+        }
+        Self::from_labels(labels)
+    }
+}
+
 impl Eq for Name {}
 
 impl PartialOrd for Name {
@@ -632,6 +696,11 @@ fn write_record(output: &mut Vec<u8>, record: &Record) -> Result<(), Error> {
             write_name(output, target)?;
         }
         RecordData::Txt(values) => {
+            // RFC 6763 section 6.1: tolerate zero-length TXT on input, but
+            // emit at least one character-string (which may itself be empty).
+            if values.is_empty() {
+                return Err(invalid_record(TYPE_TXT, "TXT requires at least one string"));
+            }
             for value in values {
                 let length = u8::try_from(value.len())
                     .map_err(|_| invalid_record(TYPE_TXT, "TXT value exceeds 255 octets"))?;
