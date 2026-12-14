@@ -5,14 +5,16 @@ import FoundationNetworking
 import Testing
 @testable import FrankenSonosKit
 
-private func tasteData(energy: Int? = nil) throws -> Data {
-    try JSONSerialization.data(withJSONObject: [
+private func tasteData(energy: Int? = nil, strictAvoids: Bool? = nil) throws -> Data {
+    var object: [String: Any] = [
         "energy": energy.map { $0 as Any } ?? NSNull(), "explicit": false,
         "favor": ["genres": [], "artists": [], "eras": [], "moods": []],
         "avoid": ["genres": [], "artists": [], "eras": [], "moods": []],
         "pin": ["artists": [], "albums": [], "tracks": []],
         "ban": ["artists": [], "albums": [], "tracks": []]
-    ] as [String: Any])
+    ]
+    if let strictAvoids { object["strict_avoids"] = strictAvoids }
+    return try JSONSerialization.data(withJSONObject: object)
 }
 private actor TasteTransport: DaemonTransport {
     var calls: [URLRequest] = []
@@ -23,9 +25,9 @@ private actor TasteTransport: DaemonTransport {
     var holdWrite = false
     var reads = 0
     private var waiting: CheckedContinuation<Void, Never>?
-    init() throws { preferences = try tasteData() }
-    func configure(energy: Int? = nil, holdRead: Int = 0, holdWrite: Bool = false, loseReply: Bool = false, writeReply: HTTPReply? = nil) throws {
-        preferences = try tasteData(energy: energy); self.holdRead = holdRead
+    init(strictAvoids: Bool? = nil) throws { preferences = try tasteData(strictAvoids: strictAvoids) }
+    func configure(energy: Int? = nil, strictAvoids: Bool? = nil, holdRead: Int = 0, holdWrite: Bool = false, loseReply: Bool = false, writeReply: HTTPReply? = nil) throws {
+        preferences = try tasteData(energy: energy, strictAvoids: strictAvoids); self.holdRead = holdRead
         self.holdWrite = holdWrite; self.loseReply = loseReply; self.writeReply = writeReply
     }
     func release() { waiting?.resume(); waiting = nil }
@@ -44,10 +46,14 @@ private actor TasteTransport: DaemonTransport {
         if let writeReply { return writeReply }
         let data = try #require(request.httpBody)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var object = try #require(JSONSerialization.jsonObject(with: preferences) as? [String: Any])
         if body["key"] as? String == "energy" {
-            preferences = try tasteData(energy: body["unset"] as? Bool == true ? nil : Int(body["value"] as? String ?? ""))
+            let energy = body["unset"] as? Bool == true ? nil : Int(body["value"] as? String ?? "")
+            object["energy"] = energy.map { $0 as Any } ?? NSNull()
+        } else if body["key"] as? String == "strict_avoids" {
+            object["strict_avoids"] = body["unset"] as? Bool != true && body["value"] as? String == "true"
         }
-        let object = try JSONSerialization.jsonObject(with: preferences)
+        preferences = try JSONSerialization.data(withJSONObject: object)
         return HTTPReply(data: try JSONSerialization.data(withJSONObject: ["done": "Standing taste saved", "changed": true, "preferences": object]), status: 200)
     }
     nonisolated func events(_ request: URLRequest) -> AsyncThrowingStream<EventSignal, Error> {
@@ -91,6 +97,54 @@ private func tasteCommand() throws -> DJPreferenceCommand {
         #expect(body["key"] as? String == "energy" && body["value"] as? String == "30")
         await #expect(throws: (any Error).self) { try await session.execute(review) }
         #expect(await transport.writes.count == 1)
+    }
+    @Test func strictAvoidsSetDisableAndResetEachReadTwiceAndWriteOneKey() async throws {
+        for (value, unset, before, expected) in [
+            ("true", false, false, true), ("false", false, true, false), (nil, true, true, false)
+        ] as [(String?, Bool, Bool, Bool)] {
+            let transport = try TasteTransport(strictAvoids: before), session = CommandReviewSession(client: try tasteClient(transport))
+            let command = try DJPreferenceCommand(change: DJPreferenceChange(key: .strictAvoids, value: value, unset: unset),
+                                                  before: DaemonClient.decode(DJPreferences.self, from: tasteData(strictAvoids: before)))
+            let review = try await session.prepare(command)
+            #expect(await transport.writes.isEmpty)
+            #expect(try await session.execute(review).preferences.strictAvoids == expected)
+            let calls = await transport.calls
+            #expect(calls.map { $0.httpMethod ?? "GET" } == ["GET", "GET", "POST"])
+            #expect(calls.allSatisfy { $0.url?.path == "/dj/preferences" })
+            let data = try #require(calls.last?.httpBody)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let expectedFields: Set<String> = unset ? ["key", "unset"] : ["key", "value", "unset"]
+            #expect(Set(body.keys) == expectedFields)
+            #expect(body["key"] as? String == "strict_avoids" && body["value"] as? String == value)
+            #expect(body["unset"] as? Bool == unset)
+            await #expect(throws: (any Error).self) { try await session.execute(review) }
+            #expect(await transport.writes.count == 1)
+        }
+    }
+    @Test func strictAvoidsChangesBlockUnrelatedPreparationAndConfirmation() async throws {
+        let transport = try TasteTransport(), session = CommandReviewSession(client: try tasteClient(transport))
+        try await transport.configure(strictAvoids: true)
+        await #expect(throws: (any Error).self) { try await session.prepare(tasteCommand()) }
+        try await transport.configure(strictAvoids: false)
+        let review = try await session.prepare(tasteCommand())
+        try await transport.configure(strictAvoids: true)
+        await #expect(throws: (any Error).self) { try await session.execute(review) }
+        #expect(await transport.writes.isEmpty)
+    }
+    @Test func strictAvoidsMissingOrContradictorySaveRepliesAreUncertain() async throws {
+        for replyValue in [nil, false] as [Bool?] {
+            let transport = try TasteTransport(), session = CommandReviewSession(client: try tasteClient(transport))
+            let command = try DJPreferenceCommand(change: DJPreferenceChange(key: .strictAvoids, value: "true"),
+                                                  before: DaemonClient.decode(DJPreferences.self, from: tasteData()))
+            let review = try await session.prepare(command)
+            let object = try JSONSerialization.jsonObject(with: tasteData(strictAvoids: replyValue))
+            let response = HTTPReply(data: try JSONSerialization.data(withJSONObject: ["done": "Saved", "changed": true, "preferences": object]), status: 200)
+            try await transport.configure(writeReply: response)
+            do { _ = try await session.execute(review); Issue.record("Expected an uncertain strict-avoid save") }
+            catch { guard case ClientError.uncertain = error else { Issue.record("Wrong error: \(error)"); continue } }
+            await #expect(throws: (any Error).self) { try await session.execute(review) }
+            #expect(await transport.writes.count == 1)
+        }
     }
     @Test func changedBaselinePreventsBothPreparationAndConfirmation() async throws {
         let transport = try TasteTransport(), session = CommandReviewSession(client: try tasteClient(transport))

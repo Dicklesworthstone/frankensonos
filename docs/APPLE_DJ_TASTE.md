@@ -16,9 +16,12 @@ observed entry. There is no implicit clear-all operation.
 
 Energy can follow the time-of-day program or be a standing 0–100 musical-energy
 preference; it never changes speaker volume. Explicit-content choice affects
-future DJ picks. Favor increases weighting, avoid may be relaxed when needed,
-pin strongly favors a particular item and ban is not automatically relaxed.
-Temporary explicit room steering takes precedence over standing taste.
+future DJ picks. Favor increases weighting, pin strongly favors a particular
+item and ban is not automatically relaxed. Under **When all permitted music
+is avoided**, choose **Keep avoids and wait** to prevent the DJ from relaxing
+standing avoids when no alternatives remain. Turning it off allows that
+fallback again. Pins and explicit temporary room steering still take
+precedence; this setting is separate from a room's strict direction filters.
 None of these operations skips a work, reorders existing music or restarts
 playback. Speaker Undo does not restore standing preferences.
 
@@ -27,7 +30,8 @@ reads the complete preferences again, then shows the exact one-key operation
 and its daemon-wide scope. **Save for every DJ** checks again and sends one
 `POST /dj/preferences` with `key`, `value` when relevant, and `unset`. It never
 replaces the preference document or fabricates a zone. A changed observed
-baseline requires a new decision. Read-before-write is not an atomic lock
+baseline, including another client's `strict_avoids` change, requires a new
+decision. Read-before-write is not an atomic lock
 against another client or a file edit after the final read.
 
 ## Native ownership and recovery
@@ -45,7 +49,13 @@ selection. Lost or contradictory replies are explicitly uncertain and are not
 retried. Reopening and passive reads do not clear uncertainty. Use **Refresh
 standing taste** to read current settings before deciding on another change.
 A failed read retains the original observation time, not edit authority.
-Missing fields or an unavailable file never become invented defaults.
+Required missing fields or an unavailable file never become invented defaults.
+For compatibility with older daemons, an omitted `strict_avoids` alone means
+`false`, matching the backend default. A present null or non-boolean value
+fails the read. A save enabling strict avoids is confirmed only if the reply
+actually reports `strict_avoids: true`; omission or a contradictory value is
+uncertain and never triggers an automatic retry. Setting false or resetting
+the key restores the documented default without replacing any other taste.
 
 The native controls use system text styles, accessible named controls, a
 searchable saved-entry list and a scrolling review with persistent actions.
@@ -60,3 +70,11 @@ workflow tests. Controlled transport supplies synthetic daemon responses;
 these tests do not exercise real Spotify or Sonos equipment. Apple CI builds
 the real SwiftUI products. Its connection-screen simulator launch is not a
 connected taste-screen visual or VoiceOver acceptance test.
+
+Seven strict-avoid regressions cover legacy decoding and wire encoding,
+malformed present values, exact one-key set/reset bodies, confirmation and
+no-op receipts, production-session set/disable/reset, cross-client baseline
+changes, and uncertain acknowledgements without replay. The full-baseline
+unit test also covers a strict-avoid change during an unrelated edit.
+These additions were not executed in the implementation environment because
+the Swift toolchain is unavailable; they must pass the Apple CI workflow.

@@ -3,6 +3,7 @@ import Foundation
 /// Standing taste belongs to the daemon, not a room or a Spotify account write.
 public enum DJPreferenceKey: String, CaseIterable, Codable, Sendable {
     case energy, explicit
+    case strictAvoids = "strict_avoids"
     case favorGenres = "favor.genres", favorArtists = "favor.artists"
     case favorEras = "favor.eras", favorMoods = "favor.moods"
     case avoidGenres = "avoid.genres", avoidArtists = "avoid.artists"
@@ -10,10 +11,10 @@ public enum DJPreferenceKey: String, CaseIterable, Codable, Sendable {
     case pinArtists = "pin.artists", pinAlbums = "pin.albums", pinTracks = "pin.tracks"
     case banArtists = "ban.artists", banAlbums = "ban.albums", banTracks = "ban.tracks"
 
-    public var isList: Bool { self != .energy && self != .explicit }
+    public var isList: Bool { self != .energy && self != .explicit && self != .strictAvoids }
     public var group: String { String(rawValue.split(separator: ".")[0]) }
     public var category: String { String(rawValue.split(separator: ".").last!) }
-    public var title: String { rawValue.replacingOccurrences(of: ".", with: " ").capitalized }
+    public var title: String { rawValue.replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: "_", with: " ").capitalized }
     public static var lists: [Self] { allCases.filter(\.isList) }
 }
 
@@ -27,6 +28,7 @@ public enum DJPreferencesError: Error, LocalizedError, Equatable, Sendable {
 public struct DJPreferences: Codable, Equatable, Sendable {
     public let energy: Int?
     public let explicit: Bool
+    public let strictAvoids: Bool
     public let favor: Taste
     public let avoid: Taste
     public let pin: Items
@@ -43,7 +45,10 @@ public struct DJPreferences: Codable, Equatable, Sendable {
         public let albums: [String]
         public let tracks: [String]
     }
-    private enum CodingKeys: String, CodingKey { case energy, explicit, favor, avoid, pin, ban }
+    private enum CodingKeys: String, CodingKey {
+        case energy, explicit, favor, avoid, pin, ban
+        case strictAvoids = "strict_avoids"
+    }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -52,6 +57,11 @@ public struct DJPreferences: Codable, Equatable, Sendable {
         }
         energy = try values.decodeIfPresent(Int.self, forKey: .energy)
         explicit = try values.decode(Bool.self, forKey: .explicit)
+        // Older daemons omitted this setting; its backend default is false.
+        // A present null or malformed value must still fail the complete read.
+        if values.contains(.strictAvoids) {
+            strictAvoids = try values.decode(Bool.self, forKey: .strictAvoids)
+        } else { strictAvoids = false }
         favor = try values.decode(Taste.self, forKey: .favor)
         avoid = try values.decode(Taste.self, forKey: .avoid)
         pin = try values.decode(Items.self, forKey: .pin)
@@ -63,6 +73,7 @@ public struct DJPreferences: Codable, Equatable, Sendable {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(energy, forKey: .energy)
         try values.encode(explicit, forKey: .explicit)
+        try values.encode(strictAvoids, forKey: .strictAvoids)
         try values.encode(favor, forKey: .favor)
         try values.encode(avoid, forKey: .avoid)
         try values.encode(pin, forKey: .pin)
@@ -97,7 +108,7 @@ public struct DJPreferences: Codable, Equatable, Sendable {
         case .banArtists: ban.artists
         case .banAlbums: ban.albums
         case .banTracks: ban.tracks
-        case .energy, .explicit: []
+        case .energy, .explicit, .strictAvoids: []
         }
     }
 }
@@ -122,9 +133,11 @@ public struct DJPreferenceChange: Equatable, Encodable, Sendable {
                 throw DJPreferencesError.invalid("Energy must be a whole number from 0 to 100.")
             }
             self.value = String(number)
-        } else if key == .explicit {
+        } else if key == .explicit || key == .strictAvoids {
             guard ["true", "false"].contains(text) else {
-                throw DJPreferencesError.invalid("Choose whether explicit tracks are allowed.")
+                throw DJPreferencesError.invalid(key == .strictAvoids
+                    ? "Choose whether avoids must be kept when no alternatives remain."
+                    : "Choose whether explicit tracks are allowed.")
             }
             self.value = text
         } else { self.value = text }
@@ -133,6 +146,7 @@ public struct DJPreferenceChange: Equatable, Encodable, Sendable {
     public var title: String {
         if key == .energy { return unset ? "Follow time-of-day energy" : "Set standing energy to \(value!)" }
         if key == .explicit { return unset || value == "false" ? "Keep explicit tracks out" : "Allow explicit tracks" }
+        if key == .strictAvoids { return unset || value == "false" ? "Allow avoids to relax when needed" : "Keep avoids and wait" }
         return "\(unset ? "Remove" : "Add") “\(value!)” \(unset ? "from" : "to") \(key.title.lowercased())"
     }
     public static let scope = "Every group's DJ on this daemon"
@@ -185,6 +199,7 @@ public struct DJPreferenceReceipt: Decodable, Equatable, Sendable {
         switch change.key {
         case .energy: confirms = preferences.energy == (change.unset ? nil : Int(change.value!))
         case .explicit: confirms = preferences.explicit == (!change.unset && change.value == "true")
+        case .strictAvoids: confirms = preferences.strictAvoids == (!change.unset && change.value == "true")
         default:
             let items = preferences.entries(for: change.key)
             // Adds retain the supplied spelling; no-op adds may match the

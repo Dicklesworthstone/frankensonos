@@ -13,6 +13,7 @@ import FrankenSonosKit
     @State private var followDay = true
     @State private var energy = 50.0
     @State private var allowExplicit = false
+    @State private var strictAvoids = false
     @State private var previous: DJPreferences?
     @State private var problem: String?
     private var remote: RemoteModel { bridge.model }
@@ -29,6 +30,7 @@ import FrankenSonosKit
                     if let observed = editor.observation {
                         energyControls(observed)
                         explicitControls(observed)
+                        strictAvoidsControls(observed)
                         listControls(observed)
                     }
                     if let problem {
@@ -136,6 +138,24 @@ import FrankenSonosKit
         }
     }
 
+    private func strictAvoidsControls(_ observed: DJPreferencesObservation) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            Label("When all permitted music is avoided", systemImage: "pause.circle").font(.headline)
+            Toggle("Keep avoids and wait", isOn: $strictAvoids).disabled(!workflow.canPrepare)
+            Text(observed.preferences.strictAvoids
+                 ? "Saved: keep avoids and wait for different music or a new direction."
+                 : "Saved: allow avoids to relax when no alternatives remain.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Applies to future DJ picks. Pins and explicit room steering still take precedence. This does not remove queued music or change a room's strict direction filters.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Review avoid fallback change") {
+                prepare(from: observed) { try DJPreferenceChange(key: .strictAvoids, value: strictAvoids ? "true" : "false") }
+            }.buttonStyle(.bordered).frame(minHeight: 44)
+                .disabled(!workflow.canPrepare || strictAvoids == observed.preferences.strictAvoids)
+        }
+    }
+
     private func listControls(_ observed: DJPreferencesObservation) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Divider()
@@ -148,7 +168,7 @@ import FrankenSonosKit
                     if key.group != chosen, let first = DJPreferenceKey.lists.first(where: { $0.group == chosen }) { key = first }
                     filter = ""
                 }
-            Text(familyExplanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(familyExplanation(strictAvoids: observed.preferences.strictAvoids)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Kind of preference", selection: $key) {
                 ForEach(DJPreferenceKey.lists.filter { $0.group == family }, id: \.self) { value in
                     Text(value.category.capitalized).tag(value)
@@ -196,10 +216,12 @@ import FrankenSonosKit
         }
     }
 
-    private var familyExplanation: String {
+    private func familyExplanation(strictAvoids: Bool) -> String {
         switch family {
         case "favor": "Give matching music more weight without excluding the rest of your collection."
-        case "avoid": "Prefer something else. The DJ may relax an avoid when no alternatives remain and explains that choice."
+        case "avoid": strictAvoids
+            ? "Prefer something else. Standing taste keeps avoids when no alternatives remain, so the DJ waits. Pins and explicit temporary steering still take precedence."
+            : "Prefer something else. The DJ may relax an avoid when no alternatives remain and explains that choice."
         case "pin": "Strongly favor particular artists, albums or tracks. Pinning does not add them to your queue."
         default: "Exclude particular artists, albums or tracks without automatic relaxation. Explicit temporary steering takes precedence over standing taste."
         }
@@ -245,6 +267,7 @@ import FrankenSonosKit
             followDay = value.energy == nil; energy = Double(value.energy ?? 50)
         }
         if previous == nil || previous?.explicit != value.explicit { allowExplicit = value.explicit }
+        if previous == nil || previous?.strictAvoids != value.strictAvoids { strictAvoids = value.strictAvoids }
         previous = value
     }
 }
@@ -293,6 +316,13 @@ import FrankenSonosKit
             Text(value.energy.map { "Energy: \($0) of 100" } ?? "Energy follows the time of day.")
         } else if change.key == .explicit {
             Text(value.explicit ? "Explicit tracks allowed." : "Explicit tracks kept out.")
+        } else if change.key == .strictAvoids {
+            Text(value.strictAvoids ? "Avoids are kept when no alternatives remain." : "Avoids may relax when no alternatives remain.")
+            Text(!change.unset && change.value == "true"
+                 ? "Future picks will wait when all permitted candidates are avoided."
+                 : "Future picks may relax avoids when no alternatives remain.")
+            Text("Pins and explicit temporary steering still take precedence. Existing queued music and strict room direction filters are unchanged.")
+                .font(.callout).foregroundStyle(.secondary)
         } else {
             Text("\(value.entries(for: change.key).count) entries in \(change.key.title.lowercased()). Only the named entry changes; this does not clear the list.")
             if let item = change.value { Text(item).font(.callout.monospaced()).textSelection(.enabled) }

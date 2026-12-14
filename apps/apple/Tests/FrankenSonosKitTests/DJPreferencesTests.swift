@@ -2,10 +2,12 @@ import Foundation
 import Testing
 @testable import FrankenSonosKit
 
-private func preferenceJSON(energy: Any = NSNull(), explicit: Any = false) -> [String: Any] {
+private func preferenceJSON(energy: Any = NSNull(), explicit: Any = false, strictAvoids: Any? = nil) -> [String: Any] {
     let taste: [String: Any] = ["genres": [String](), "artists": [String](), "eras": [String](), "moods": [String]()]
     let items: [String: Any] = ["artists": [String](), "albums": [String](), "tracks": [String]()]
-    return ["energy": energy, "explicit": explicit, "favor": taste, "avoid": taste, "pin": items, "ban": items]
+    var json: [String: Any] = ["energy": energy, "explicit": explicit, "favor": taste, "avoid": taste, "pin": items, "ban": items]
+    if let strictAvoids { json["strict_avoids"] = strictAvoids }
+    return json
 }
 private func decodePreferences(_ json: [String: Any]) throws -> DJPreferences {
     try JSONDecoder().decode(DJPreferences.self, from: JSONSerialization.data(withJSONObject: json))
@@ -29,6 +31,52 @@ private func receipt(_ preferences: DJPreferences, changed: Bool = true, done: S
             let prefs = try stored(key, ["An artist, with commas", "A whole recording"])
             #expect(prefs.entries(for: key) == ["An artist, with commas", "A whole recording"])
         }
+    }
+    @Test func strictAvoidsDefaultsOnlyWhenOmittedAndRoundTripsTheWireKey() throws {
+        let legacy = try decodePreferences(preferenceJSON())
+        let relaxed = try decodePreferences(preferenceJSON(strictAvoids: false))
+        let strict = try decodePreferences(preferenceJSON(strictAvoids: true))
+        #expect(!legacy.strictAvoids && legacy == relaxed && legacy != strict)
+        #expect(strict.strictAvoids && !DJPreferenceKey.strictAvoids.isList)
+        let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(strict)) as? [String: Any])
+        #expect(json["strict_avoids"] as? Bool == true && json["strictAvoids"] == nil)
+        #expect(try decodePreferences(json) == strict)
+    }
+    @Test func malformedStrictAvoidsCannotBecomeTheLegacyDefault() {
+        for value in [NSNull(), 0, 1, "false", [false]] as [Any] {
+            #expect(throws: (any Error).self) { try decodePreferences(preferenceJSON(strictAvoids: value)) }
+        }
+    }
+    @Test func strictAvoidsSetAndResetUseExactlyOneTypedPreference() throws {
+        for value in ["true", "false"] {
+            let change = try DJPreferenceChange(key: .strictAvoids, value: value)
+            let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Any])
+            #expect(Set(body.keys) == ["key", "value", "unset"])
+            #expect(body["key"] as? String == "strict_avoids" && body["value"] as? String == value)
+            #expect(body["unset"] as? Bool == false)
+        }
+        let reset = try DJPreferenceChange(key: .strictAvoids, unset: true)
+        let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(reset)) as? [String: Any])
+        #expect(Set(body.keys) == ["key", "unset"])
+        #expect(body["key"] as? String == "strict_avoids" && body["unset"] as? Bool == true)
+        #expect(reset.value == nil && reset.title == "Allow avoids to relax when needed")
+        for value in ["TRUE", "1", "0", "yes", ""] {
+            #expect(throws: (any Error).self) { try DJPreferenceChange(key: .strictAvoids, value: value) }
+        }
+    }
+    @Test func strictAvoidsReceiptsConfirmTheRequestedFallbackAndNoOp() throws {
+        let relaxed = try decodePreferences(preferenceJSON()), strict = try decodePreferences(preferenceJSON(strictAvoids: true))
+        let keep = try DJPreferenceCommand(change: DJPreferenceChange(key: .strictAvoids, value: "true"), before: relaxed)
+        #expect(try receipt(strict).validated(for: keep).preferences.strictAvoids)
+        #expect(throws: (any Error).self) { try receipt(relaxed).validated(for: keep) }
+        #expect(throws: (any Error).self) { try receipt(strict, changed: false).validated(for: keep) }
+        let reset = try DJPreferenceCommand(change: DJPreferenceChange(key: .strictAvoids, unset: true), before: strict)
+        #expect(try !receipt(relaxed).validated(for: reset).preferences.strictAvoids)
+        #expect(throws: (any Error).self) { try receipt(strict).validated(for: reset) }
+        let keepAgain = try DJPreferenceCommand(change: keep.change, before: strict)
+        #expect(try !receipt(strict, changed: false).validated(for: keepAgain).changed)
+        let resetAgain = try DJPreferenceCommand(change: reset.change, before: relaxed)
+        #expect(try !receipt(relaxed, changed: false).validated(for: resetAgain).changed)
     }
     @Test func missingRootFieldsNeverBecomeEmptyPreferences() throws {
         for key in ["energy", "explicit", "favor", "avoid", "pin", "ban"] {
@@ -122,6 +170,8 @@ private func receipt(_ preferences: DJPreferences, changed: Bool = true, done: S
         let base = try decodePreferences(preferenceJSON())
         let command = try DJPreferenceCommand(change: DJPreferenceChange(key: .energy, value: "30"), before: base)
         #expect(throws: (any Error).self) { try command.validate(decodePreferences(preferenceJSON(explicit: true))) }
+        #expect(throws: (any Error).self) { try command.validate(decodePreferences(preferenceJSON(strictAvoids: true))) }
+        try command.validate(decodePreferences(preferenceJSON(strictAvoids: false)))
     }
     @Test func receiptsConfirmEnergyExplicitAddAndRemove() throws {
         let base = try decodePreferences(preferenceJSON())
