@@ -209,9 +209,10 @@ public enum ScheduledAction: Equatable, Sendable {
     case pause(room: RoomID, fadeSecs: UInt32)
     case volume(room: RoomID, level: Int)
     case scene(Scene)
+    case announce(ScheduledAnnouncement)
 
     public var room: RoomID? {
-        switch self { case .djStart(let room, _), .pause(let room, _), .tvInput(let room), .volume(let room, _): room; case .scene: nil }
+        switch self { case .djStart(let room, _), .pause(let room, _), .tvInput(let room), .volume(let room, _): room; case .scene, .announce: nil }
     }
     public var savedScene: Scene? { if case .scene(let scene) = self { scene } else { nil } }
     public var description: String {
@@ -221,6 +222,7 @@ public enum ScheduledAction: Equatable, Sendable {
         case .pause(let room, let fade): "Pause \(room.address)" + (fade > 0 ? " after a \(fade)-second fade" : "")
         case .volume(let room, let level): "Set \(room.address) to volume \(level)"
         case .scene(let scene): "Apply scene \(scene.name) throughout its saved house scope"
+        case .announce(let announcement): announcement.description
         }
     }
 
@@ -250,6 +252,8 @@ public enum ScheduledAction: Equatable, Sendable {
         case .scene(let scene):
             _ = try scene.validated()
             return ["action": .string("apply_scene"), "scene": .string(scene.name)]
+        case .announce(let announcement):
+            return ["action": .string("announce"), "announcement": .object(announcement.recipe.fields)]
         }
     }
 }
@@ -337,6 +341,9 @@ public enum ScheduleCommand: Equatable, Sendable {
                 guard try await client.scene(named: scene.name) == scene else {
                     throw ContractError.invalid("The scheduled scene changed. Read and review its definition again.")
                 }
+            }
+            if case .announce(let announcement) = draft.action {
+                try announcement.validateTargets(try await client.zones())
             }
             try Task.checkCancellation()
             return nil

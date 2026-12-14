@@ -5,6 +5,16 @@
 	};
 	objectVersion = 56;
 	objects = {
+		B1000000000000000000000B = {
+			isa = PBXBuildFile;
+			fileRef = B2000000000000000000000B;
+		};
+		B2000000000000000000000B = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ScheduledAnnouncementComposer.swift;
+			sourceTree = "<group>";
+		};
 		B1000000000000000000000A = {
 			isa = PBXBuildFile;
 			fileRef = B2000000000000000000000A;
@@ -297,6 +307,7 @@
 				B10000000000000000000008,
 				B10000000000000000000009,
 				B1000000000000000000000A,
+				B1000000000000000000000B,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -343,6 +354,7 @@
 				B20000000000000000000008,
 				B20000000000000000000009,
 				B2000000000000000000000A,
+				B2000000000000000000000B,
 			);
 			name = "Shared application";
 			path = Sources/FrankenSonosRemote;

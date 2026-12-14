@@ -4,7 +4,7 @@ import Foundation
 /// when the playback sidebar moves to a different household. Refreshes never
 /// clear a draft or turn it into a stored schedule.
 public struct ScheduleForm: Equatable, Sendable {
-    public enum Action: String, CaseIterable, Sendable { case dj, pause, volume, scene, tvInput = "tv_input" }
+    public enum Action: String, CaseIterable, Sendable { case dj, pause, volume, scene, announce, tvInput = "tv_input" }
     public enum Frequency: String, CaseIterable, Sendable { case weekly, once }
     public var action: Action = .dj
     public var frequency: Frequency = .weekly
@@ -16,6 +16,7 @@ public struct ScheduleForm: Equatable, Sendable {
     public var mood = ""
     public var volume = "25"
     public var fadeSeconds = "0"
+    public var announcement = ScheduledAnnouncementForm()
     public init() {}
 
     public func draft(zones: [Zone], scenes: [Scene]) throws -> ScheduleDraft {
@@ -26,6 +27,8 @@ public struct ScheduleForm: Equatable, Sendable {
             let matches = scenes.filter { $0.name == scene }
             guard matches.count == 1 else { throw ContractError.invalid("Choose a currently loaded saved scene.") }
             scheduled = .scene(try matches[0].validated())
+        } else if action == .announce {
+            scheduled = .announce(try announcement.draft(zones: zones))
         } else {
             guard let room, try Zone.validate(zones).contains(where: { $0.rooms.contains(room) }) else {
                 throw ContractError.invalid("Choose an exact room and household for this schedule.")
@@ -42,6 +45,7 @@ public struct ScheduleForm: Equatable, Sendable {
             case .pause: scheduled = .pause(room: room, fadeSecs: UInt32(try Self.number(fadeSeconds, maximum: 600)))
             case .volume: scheduled = .volume(room: room, level: try Self.number(volume, maximum: 100))
             case .scene: throw ContractError.invalid("Choose a currently loaded saved scene.")
+            case .announce: throw ContractError.invalid("Choose the reminder's message and recipients.")
             }
         }
         let draft = ScheduleDraft(time: timing, action: scheduled)

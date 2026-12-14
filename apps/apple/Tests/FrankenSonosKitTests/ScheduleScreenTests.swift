@@ -71,6 +71,8 @@ private final class ScheduleScreenTransport: DaemonTransport, Sendable {
     for action in ScheduleForm.Action.allCases {
         var form = ScheduleForm(); form.action = action; form.room = scheduleOtherRoom
         form.scene = scheduleTestScene().name
+        form.announcement.kind = .chime
+        form.announcement.selectedRooms = [scheduleRoom, scheduleOtherRoom]
         model.updateScheduleForm(form); model.prepareScheduleDraft()
         try await scheduleScreenWait { model.scheduleReview != nil }
         let id = try #require(model.scheduleReview?.id)
@@ -296,4 +298,39 @@ private final class ScheduleScreenTransport: DaemonTransport, Sendable {
     #expect(model.scheduleResult?.kind == .notSent)
     #expect(model.schedules.first?.zone == "Studio@TEST-B")
     #expect(await transport.base.writes().isEmpty)
+}
+
+
+@Test @MainActor func scheduleScreenCreatesAStoredReminderWithoutFollowingPlaybackSelection() async throws {
+    let transport = ScheduleScreenTransport(), model = try await scheduleScreen(transport)
+    defer { model.stop() }
+    var form = ScheduleForm()
+    form.action = .announce
+    form.announcement.speech = "Take a break"
+    form.announcement.voice = "en-GB"
+    form.announcement.selectedRooms = [RoomID(household: "TEST-A", room: "Hall"), scheduleOtherRoom]
+    form.announcement.useDefaultVolume = false
+    form.announcement.volume = 28
+    model.updateScheduleForm(form)
+    model.select(scheduleRoom); model.refreshPanel()
+    model.show(.queue); model.show(.schedules)
+    try await scheduleScreenWait { model.canManageSchedules }
+    #expect(model.scheduleForm == form)
+    model.prepareScheduleDraft()
+    try await scheduleScreenWait { model.scheduleReview != nil }
+    let review = try #require(model.scheduleReview)
+    if case .add(let draft) = review.command, case .announce(let reminder) = draft.action {
+        #expect(reminder.recipe.rooms == ["Hall@TEST-A", "Studio@TEST-B"])
+        #expect(reminder.recipe.text == "Take a break" && reminder.recipe.voice == "en-GB")
+    } else { Issue.record("Missing reviewed reminder") }
+    #expect(await transport.base.writes().isEmpty)
+    model.confirmSchedule(review.id); model.confirmSchedule(review.id)
+    try await scheduleScreenWait { model.canManageSchedules }
+    #expect(model.scheduleResult?.kind == .confirmed)
+    let recipe = try #require(model.scheduleResult?.receipt?.schedule.announcement)
+    #expect(recipe.text == "Take a break" && recipe.voice == "en-GB")
+    #expect(recipe.rooms == ["Hall@TEST-A", "Studio@TEST-B"] && recipe.volume == 28)
+    let writes = await transport.base.writes()
+    #expect(writes.count == 1 && writes.first?.url?.path == "/schedules")
+    #expect(model.scheduleForm == form)
 }

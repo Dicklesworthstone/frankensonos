@@ -2114,6 +2114,17 @@ contradictory receipts remain uncertain without automatic retries. Ten native
 regression cases are included; Apple SDK execution remains pending after the
 local executor disconnected. See [routine editing](docs/ROUTINE_EDITING.md).
 
+The native remote also creates scheduled spoken reminders and generated chimes.
+Its announcement composer keeps explicit household-qualified recipients separate
+from the playback selection, supports optional speech voices and default or
+explicit volume, and retains drafts across refreshes. Review and confirmation
+both reread the named rooms, then the existing one-use schedule flow stores the
+complete recipe with one request. Creation does not synthesize or play audio;
+uncertain replies do not replay the write. DTO, command-session and screen
+regressions cover both source kinds, multi-household recipients, regrouping,
+missing recipients, cancellation and uncertain acknowledgements. See
+[Scheduled speech and chimes](docs/SCHEDULED_ANNOUNCEMENTS.md).
+
 Scheduled DJ starts and scenes now check the exact prospective steering,
 selectable music and required Spotify renderer before claiming an occurrence.
 For a player that already leads its group, admission also checks current owner,

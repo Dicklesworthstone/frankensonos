@@ -25,7 +25,7 @@ import FrankenSonosKit
                     .font(.caption).foregroundStyle(.secondary)
                 if model.schedules.isEmpty {
                     EmptyMusicState(title: "Make music part of your routine", systemImage: "calendar",
-                                    detail: "Create a schedule below to start your DJ, select TV audio, pause music, adjust a room’s volume or apply a saved scene.")
+                                    detail: "Create a schedule below for music, TV audio, a spoken reminder or chime, room volume or a saved scene.")
                 }
             } else if !model.panelLoading {
                 Text("Schedules are not available. Refresh before creating or changing one.")
@@ -39,6 +39,7 @@ import FrankenSonosKit
                             Text(schedule.stateLabel).font(.caption)
                         }
                         Text(schedule.summary)
+                        if let recipe = schedule.announcement { Text(recipe.summary).textSelection(.enabled) }
                         if let direction = schedule.djSummary { Text(direction).textSelection(.enabled) }
                         Text(schedule.targetLabel).textSelection(.enabled)
                         Text("Runs as: \(schedule.creator)").font(.caption).textSelection(.enabled)
@@ -156,6 +157,7 @@ import FrankenSonosKit
                 Text("Pause music").tag(ScheduleForm.Action.pause)
                 Text("Set room volume").tag(ScheduleForm.Action.volume)
                 Text("Apply house scene").tag(ScheduleForm.Action.scene)
+                Text("Make an announcement").tag(ScheduleForm.Action.announce)
             }.pickerStyle(.menu)
             if model.scheduleForm.action == .scene {
                 if let problem = model.scheduleScenesProblem { Text(problem).font(.callout).textSelection(.enabled) }
@@ -168,6 +170,8 @@ import FrankenSonosKit
                 }
                 Text("Each run applies the definition saved under that name at run time, including rooms outside the selected household.")
                     .font(.caption).foregroundStyle(.secondary)
+            } else if model.scheduleForm.action == .announce {
+                ScheduledAnnouncementComposer(form: field(\.announcement), zones: model.house?.snapshot?.zones ?? [])
             } else {
                 Picker("Exact scheduled room", selection: field(\.room)) {
                     Text("Choose a room and household").tag(Optional<RoomID>.none)
@@ -190,7 +194,7 @@ import FrankenSonosKit
                 case .volume:
                     TextField("Volume, 0–100", text: field(\.volume)).textFieldStyle(.roundedBorder)
                         .accessibilityLabel("Scheduled room volume, zero to one hundred")
-                case .tvInput, .scene: EmptyView()
+                case .tvInput, .scene, .announce: EmptyView()
                 }
                 Text(model.scheduleForm.action == .tvInput ?
                      "Choose the room connected to the TV. It must lead its group when the routine runs." :

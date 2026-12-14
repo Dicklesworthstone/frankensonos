@@ -64,8 +64,20 @@ chime, voice, rooms, and volume. Saving rechecks the selected room membership.
 Saved rows retain the complete recipe for display, duplicate detection, and
 pause/resume/remove review.
 
-The native Apple client can display and manage these saved schedules.
-Announcement creation is available through the CLI, HTTP API, MCP, and web form.
+The native iPhone, iPad and Mac app also creates these reminders through
+**Schedules → Make an announcement**. Choose speech with an optional daemon
+voice, or a bell, beep or rising chime. Check the exact recipient rooms, including
+rooms in different households, and choose the daemon's default volume or an
+explicit level. No recipients are preselected, and changing the playback room
+does not change the reminder's recipients.
+
+The native review shows the complete recipe, household-qualified rooms, volume
+and timing. It reads the current rooms before review and again before saving.
+Regrouping does not change the saved named recipients; a missing recipient
+requires a fresh choice. Drafts retain their message and room choices through
+refreshes, including rooms that have become unavailable. Saving sends one
+schedule request and does not generate or play audio. A lost or contradictory
+reply remains uncertain and is never automatically resubmitted.
 
 ## Execution and recovery
 
