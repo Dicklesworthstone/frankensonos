@@ -99,6 +99,10 @@ inside the public class fields. Typed RDATA supports A, AAAA, NS, CNAME, DNAME,
 PTR, MX, SRV, SOA, and TXT; unknown types
 retain their opaque bytes. Encoding is deterministic and uncompressed.
 
+OPT, TKEY, TSIG, and SIG retain all 16 CLASS bits and do not carry an mDNS
+cache-flush flag. Encoding rejects an explicit cache-flush request on those
+pseudo-records. Opaque SIG data still cannot be safely relocated by the encoder.
+
 `Name` preserves label boundaries and arbitrary bytes, with ASCII-only DNS case
 folding for equality. Its display/parser pair uses reversible escapes.
 `Name::from_dotted` accepts ordinary dotted UTF-8 names; `to_dotted` returns

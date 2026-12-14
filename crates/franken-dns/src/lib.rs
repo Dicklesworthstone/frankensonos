@@ -22,7 +22,8 @@ pub use browser::{
 pub use dns::{
     CLASS_IN, Error, MAX_MESSAGE_SIZE, MAX_NAME_WIRE, MAX_POINTER_HOPS, MAX_QUESTIONS, MAX_RECORDS,
     Message, Name, Question, Record, RecordData, TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_DNAME,
-    TYPE_MX, TYPE_NS, TYPE_PTR, TYPE_SOA, TYPE_SRV, TYPE_TXT, decode, encode,
+    TYPE_MX, TYPE_NS, TYPE_OPT, TYPE_PTR, TYPE_SIG, TYPE_SOA, TYPE_SRV, TYPE_TKEY, TYPE_TSIG,
+    TYPE_TXT, decode, encode,
 };
 
 /// Build a PTR service question without choosing a socket, link, or runtime.

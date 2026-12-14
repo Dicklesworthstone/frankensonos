@@ -28,9 +28,13 @@ pub const TYPE_SOA: u16 = 6;
 pub const TYPE_PTR: u16 = 12;
 pub const TYPE_MX: u16 = 15;
 pub const TYPE_TXT: u16 = 16;
+pub const TYPE_SIG: u16 = 24;
 pub const TYPE_AAAA: u16 = 28;
 pub const TYPE_SRV: u16 = 33;
 pub const TYPE_DNAME: u16 = 39;
+pub const TYPE_OPT: u16 = 41;
+pub const TYPE_TKEY: u16 = 249;
+pub const TYPE_TSIG: u16 = 250;
 pub const CLASS_IN: u16 = 1;
 
 /// Maximum length of a DNS message, excluding any transport length prefix.
@@ -375,6 +379,7 @@ impl RecordData {
 pub struct Record {
     pub name: Name,
     /// The lower 15 bits of CLASS; the mDNS cache-flush bit is separate.
+    /// OPT, TKEY, TSIG and SIG retain all 16 bits and have no cache-flush bit.
     pub class: u16,
     pub cache_flush: bool,
     pub ttl: u32,
@@ -493,6 +498,10 @@ fn invalid_record(rr_type: u16, detail: &'static str) -> Error {
     Error::InvalidRecord { rr_type, detail }
 }
 
+fn uses_cache_flush(rr_type: u16) -> bool {
+    !matches!(rr_type, TYPE_OPT | TYPE_TKEY | TYPE_TSIG | TYPE_SIG)
+}
+
 fn read_record(bytes: &[u8], position: &mut usize) -> Result<Record, Error> {
     let end = bytes.len();
     let name = read_name(bytes, position, end)?;
@@ -561,8 +570,12 @@ fn read_record(bytes: &[u8], position: &mut usize) -> Result<Record, Error> {
     }
     Ok(Record {
         name,
-        class: class & 0x7fff,
-        cache_flush: class & 0x8000 != 0,
+        class: if uses_cache_flush(rr_type) {
+            class & 0x7fff
+        } else {
+            class
+        },
+        cache_flush: uses_cache_flush(rr_type) && class & 0x8000 != 0,
         ttl,
         data,
     })
@@ -647,10 +660,25 @@ fn wire_class(class: u16, flag: bool) -> Result<[u8; 2], Error> {
     Ok((class | if flag { 0x8000 } else { 0 }).to_be_bytes())
 }
 
+fn wire_record_class(record: &Record) -> Result<[u8; 2], Error> {
+    let rr_type = record.rr_type();
+    if uses_cache_flush(rr_type) {
+        return wire_class(record.class, record.cache_flush);
+    }
+    if record.cache_flush {
+        return Err(invalid_record(
+            rr_type,
+            "pseudo-records do not carry a cache-flush bit",
+        ));
+    }
+    Ok(record.class.to_be_bytes())
+}
+
 fn write_record(output: &mut Vec<u8>, record: &Record) -> Result<(), Error> {
+    let class = wire_record_class(record)?;
     write_name(output, &record.name)?;
     append(output, &record.rr_type().to_be_bytes())?;
-    append(output, &wire_class(record.class, record.cache_flush)?)?;
+    append(output, &class)?;
     append(output, &record.ttl.to_be_bytes())?;
     let length_at = output.len();
     append(output, &[0, 0])?;
@@ -728,7 +756,7 @@ fn write_record(output: &mut Vec<u8>, record: &Record) -> Result<(), Error> {
             // (RFC 6762 section 18.14) may refer to offsets in the input.
             if matches!(
                 *rr_type,
-                3 | 4 | 7 | 8 | 9 | 14 | 17 | 18 | 21 | 24 | 26 | 30 | 35 | 36 | 47
+                3 | 4 | 7 | 8 | 9 | 14 | 17 | 18 | 21 | TYPE_SIG | 26 | 30 | 35 | 36 | 47
             ) {
                 return Err(invalid_record(
                     *rr_type,
