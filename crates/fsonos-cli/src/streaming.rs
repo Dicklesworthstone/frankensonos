@@ -15,7 +15,7 @@ use fsonos_core::snapshot::{self, ZoneSnapshot};
 use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command as Process};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::GlobalArgs;
@@ -24,12 +24,16 @@ use crate::direct::Direct;
 mod application;
 mod broadcast;
 mod calibration;
+mod control;
 mod encoder;
 mod latency;
 mod recovery;
+mod session;
 #[cfg(unix)]
 mod synchronization;
 mod virtual_output;
+
+pub use control::SessionsArgs;
 
 #[derive(Debug, Clone, Args)]
 pub struct StreamArgs {
@@ -125,7 +129,7 @@ fn restore_if_still_streaming(
     source: &str,
     snapshot: &ZoneSnapshot,
     started: bool,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<snapshot::RestoreReport> {
     let direct = Direct::survey(global)?;
     let network = global.network()?;
     let restored = recovery::restore(
@@ -155,7 +159,7 @@ fn restore_if_still_streaming(
             report.skipped
         );
     }
-    Ok(report.skipped.is_empty())
+    Ok(report)
 }
 
 fn report_measurement(
@@ -209,6 +213,8 @@ struct Playing<'a> {
     direct: &'a Direct,
     previous: &'a ZoneSnapshot,
     source: &'a str,
+    cancel: &'a AtomicBool,
+    session: &'a session::Session,
 }
 
 impl Playing<'_> {
@@ -271,6 +277,11 @@ fn start_playback(
     playing
         .direct
         .run("play", |rooms| {
+            if playing.cancel.load(Ordering::Acquire) {
+                return Err(fsonos_api::Failure::invalid(
+                    "stream cancellation requested before playback admission",
+                ));
+            }
             fsonos_api::plan::plan_play(
                 rooms,
                 &PlayRequest {
@@ -319,6 +330,7 @@ fn stream_until_stopped(
             })
         })
         .transpose()?;
+    playing.session.streaming().context("record active stream")?;
     eprintln!("fsonos stream: {room} listening; press Ctrl-C to stop");
     #[cfg(unix)]
     let result = synchronization::wait(stream, sync, Arc::clone(stop), |settled| {
@@ -353,10 +365,146 @@ fn stop_application(
     stopped
 }
 
-pub fn run(global: &GlobalArgs, args: &StreamArgs) -> anyhow::Result<()> {
-    if global.daemon || global.daemon_url.is_some() {
-        bail!("stream needs a direct LAN connection to Sonos; remove --daemon/--daemon-url");
+fn check_cancelled(stop: &AtomicBool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !stop.load(Ordering::Acquire),
+        "stream cancellation requested during preparation"
+    );
+    Ok(())
+}
+
+fn remember_error<T>(result: &anyhow::Result<T>, context: &str, outcome: &mut session::Outcome) {
+    if let Err(error) = result {
+        outcome.errors.push(format!("{context}: {error:#}"));
     }
+}
+
+/// Run a registered session; cancellation keeps the audio server alive through
+/// the existing ownership-aware restoration, then reaps capture and children.
+fn run_session(
+    global: &GlobalArgs,
+    args: &StreamArgs,
+    launch: Option<&application::Launch>,
+    sync: SyncPlan,
+    stop: &Arc<AtomicBool>,
+    session: &session::Session,
+    outcome: &mut session::Outcome,
+) -> anyhow::Result<Waited> {
+    check_cancelled(stop)?;
+    let direct = Direct::survey(global)?;
+    let target = fsonos_api::plan::resolve(direct.households()?, &args.room)?;
+    let coordinator = target.coordinator;
+    let network = global.network()?;
+    let interface = network.lan.local_address_toward(coordinator.ip)?;
+    let previous = snapshot_group(&network, &direct, &coordinator.id)?;
+    check_cancelled(stop)?;
+
+    // Bind before touching the speaker; no partial playback on bind failure.
+    let listener = TcpListener::bind(SocketAddr::new(interface, 0))
+        .context("bind a stream listener on the speaker-facing LAN interface")?;
+    let id = fsonos_core::announce::clip::clip_id()?;
+    let path = format!("/stream/{id}.mp3");
+    let source = format!("x-rincon-mp3radio://{}{path}", listener.local_addr()?);
+    let mut output = virtual_output::VirtualOutput::start(args.virtual_output.as_deref(), stop)?;
+    let started = check_cancelled(stop).and_then(|()| {
+        broadcast::LiveStream::start(launch_encoder(args)?, listener, path, Arc::clone(stop))
+            .context("start live capture and the MP3 listener")
+    });
+    let mut stream = match started {
+        Ok(stream) => stream,
+        Err(error) => {
+            stop_output(&mut output, outcome);
+            return Err(error);
+        }
+    };
+
+    let playing = Playing {
+        network: &network,
+        direct: &direct,
+        previous: &previous,
+        source: &source,
+        cancel: stop,
+        session,
+    };
+    let mut attempted = false;
+    let play = start_playback(&playing, &mut stream, &args.room, &mut attempted);
+    outcome.playback_attempted = attempted;
+    let was_started = play.is_ok();
+    let mut launched = None;
+    let result = play.and_then(|()| {
+        stream_until_stopped(
+            &playing,
+            &mut stream,
+            launch,
+            &mut launched,
+            sync,
+            stop,
+            &args.room,
+        )
+    });
+
+    remember_error(
+        &session.stopping().map_err(Into::into),
+        "record stream cleanup",
+        outcome,
+    );
+    let application_stopped = stop_application(&mut launched, output.as_mut());
+    if attempted {
+        record_restoration(global, &source, &previous, was_started, outcome);
+    }
+    let stopped = stream.shutdown().context("stop the live MP3 stream");
+    stop_output(&mut output, outcome);
+    remember_error(
+        &application_stopped,
+        "finish the foreground application",
+        outcome,
+    );
+    remember_error(&stopped, "stop capture", outcome);
+    result
+}
+
+fn stop_output(output: &mut Option<virtual_output::VirtualOutput>, outcome: &mut session::Outcome) {
+    let result = output
+        .as_mut()
+        .map(virtual_output::VirtualOutput::shutdown)
+        .transpose()
+        .context("remove the temporary output");
+    remember_error(&result, "remove temporary output", outcome);
+}
+
+fn record_restoration(
+    global: &GlobalArgs,
+    source: &str,
+    previous: &ZoneSnapshot,
+    started: bool,
+    outcome: &mut session::Outcome,
+) {
+    match restore_if_still_streaming(global, source, previous, started) {
+        Ok(report) => {
+            outcome.playback_restored = Some(report.skipped.is_empty());
+            if !report.skipped.is_empty() {
+                outcome.restoration_detail = Some(
+                    report
+                        .skipped
+                        .iter()
+                        .map(|(aspect, why)| format!("{aspect:?}: {why}"))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                );
+            }
+        }
+        Err(error) => {
+            let detail = format!("could not restore prior playback: {error:#}");
+            eprintln!("fsonos stream: {detail}");
+            outcome.playback_restored = Some(false);
+            outcome.restoration_detail = Some(detail.clone());
+            outcome.errors.push(detail);
+        }
+    }
+}
+
+pub fn run(global: &GlobalArgs, args: &StreamArgs) -> anyhow::Result<()> {
+    control::require_local(global)?;
     if args.ffmpeg.is_empty() || args.format.is_empty() || args.input.is_empty() {
         bail!("--ffmpeg, --format and --input must not be empty");
     }
@@ -370,88 +518,60 @@ pub fn run(global: &GlobalArgs, args: &StreamArgs) -> anyhow::Result<()> {
     let sync = synchronization::Prepared::from_args(args)?;
     #[cfg(not(unix))]
     let sync = ();
-    let direct = Direct::survey(global)?;
-    let target = fsonos_api::plan::resolve(direct.households()?, &args.room)?;
-    let coordinator = target.coordinator;
-    let network = global.network()?;
-    let interface = network.lan.local_address_toward(coordinator.ip)?;
-    let previous = snapshot_group(&network, &direct, &coordinator.id)?;
-
-    // Bind before touching the speaker; no partial playback on bind failure.
-    let listener = TcpListener::bind(SocketAddr::new(interface, 0))
-        .context("bind a stream listener on the speaker-facing LAN interface")?;
-    let id = fsonos_core::announce::clip::clip_id()?;
-    let path = format!("/stream/{id}.mp3");
-    let source = format!("x-rincon-mp3radio://{}{path}", listener.local_addr()?);
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
-    let mut output = virtual_output::VirtualOutput::start(args.virtual_output.as_deref(), &stop)?;
-    let mut stream =
-        broadcast::LiveStream::start(launch_encoder(args)?, listener, path, Arc::clone(&stop))
-            .context("start live capture and the MP3 listener")?;
-
-    let playing = Playing {
-        network: &network,
-        direct: &direct,
-        previous: &previous,
-        source: &source,
-    };
-    let mut attempted = false;
-    let play = start_playback(&playing, &mut stream, &args.room, &mut attempted);
-    let was_started = play.is_ok();
-    let mut launched = None;
-    let result = play.and_then(|()| {
-        stream_until_stopped(
-            &playing,
-            &mut stream,
-            launch.as_ref(),
-            &mut launched,
-            sync,
-            &stop,
-            &args.room,
-        )
-    });
-
-    // Stop our foreground application before restoring speakers or removing
-    // its output. Child failure must not skip the existing cleanup sequence.
-    let application_stopped = stop_application(&mut launched, output.as_mut());
-
-    // Keep capture available while checking ownership and restoring playback.
-    // Cancellation does not close the audio sockets before this observation.
-    let playback_restored = attempted
-        && match restore_if_still_streaming(global, &source, &previous, was_started) {
-            Ok(restored) => restored,
-            Err(error) => {
-                eprintln!("fsonos stream: could not restore prior playback: {error:#}");
-                false
-            }
-        };
-    let stopped = stream.shutdown();
-    // Capture and probe processes are stopped before their temporary output.
-    let output_stopped = output
-        .as_mut()
-        .map(virtual_output::VirtualOutput::shutdown)
-        .transpose();
-    if let Err(error) = &output_stopped {
-        eprintln!("fsonos stream: temporary output cleanup was not confirmed: {error:#}");
+    let id = fsonos_core::announce::clip::clip_id()?;
+    let mut session = session::Session::start(
+        &control::data_dir(global)?,
+        id.clone(),
+        fsonos_core::announce::clip::clip_id()?,
+        args.room.clone(),
+        Arc::clone(&stop),
+    )
+    .context("register the local stream session")?;
+    eprintln!(
+        "fsonos stream: session {id}; inspect with streams status {id}, stop with streams stop {id}"
+    );
+    let mut outcome = session::Outcome::default();
+    let result = run_session(
+        global,
+        args,
+        launch.as_ref(),
+        sync,
+        &stop,
+        &session,
+        &mut outcome,
+    );
+    if let Err(error) = &result {
+        outcome.errors.push(format!("streaming: {error:#}"));
     }
+    let status = session
+        .finish(outcome)
+        .context("save final stream outcome")?;
     #[cfg(unix)]
     let measured = result?;
     #[cfg(not(unix))]
+    result?;
+    if let Some(outcome) = &status.outcome
+        && !outcome.errors.is_empty()
     {
-        result?;
-        let _ = playback_restored;
+        bail!("{}", outcome.errors.join("; "));
     }
-    stopped.context("stop the live MP3 stream")?;
-    application_stopped.context("finish the foreground application")?;
-    output_stopped.context("remove the temporary output")?;
     #[cfg(unix)]
     if let Some(measured) = measured {
-        measured.emit(global.json, &args.room, playback_restored)?;
+        let restored = status
+            .outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.playback_restored == Some(true));
+        return measured.emit(global.json, &args.room, restored);
     }
-    Ok(())
+    control::emit(global.json, &status)
+}
+
+pub fn sessions(global: &GlobalArgs, args: &SessionsArgs) -> anyhow::Result<()> {
+    control::run(global, args)
 }
 
 #[cfg(test)]

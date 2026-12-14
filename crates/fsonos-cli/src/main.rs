@@ -457,6 +457,8 @@ enum Command {
     CompleteRooms,
     /// Run a live computer-audio capture on this LAN host, until Ctrl-C.
     Stream(streaming::StreamArgs),
+    /// List local audio sessions, inspect an outcome, or request a clean stop.
+    Streams(streaming::SessionsArgs),
     /// Run the long-lived daemon (HTTP API + MCP server + event sink).
     Serve {
         #[command(flatten)]
@@ -826,6 +828,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             announce_cmd::run_and_emit(global, &args.request()?, args.at.background)
         }
         Command::Stream(args) => streaming::run(global, &args),
+        Command::Streams(args) => streaming::sessions(global, &args),
         control => run_control(global, &control),
     }
 }
@@ -1276,6 +1279,7 @@ fn plan_for<'a>(
         | Command::Announce(_)
         | Command::Announcements(_)
         | Command::Stream(_)
+        | Command::Streams(_)
         | Command::Completions { .. }
         | Command::CompleteRooms
         | Command::Mcp { .. } => {

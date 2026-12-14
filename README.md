@@ -328,6 +328,13 @@ fsonos stream Kitchen --input <output-source>.monitor
 # Ctrl-C ends the capture and restores the previous music if the room still plays this stream.
 ```
 
+Every live stream prints a session id. Use `fsonos streams` from another
+terminal to list sessions, `fsonos streams status <id>` to inspect one, and
+`fsonos streams stop <id>` to request the same ownership-aware cleanup as
+Ctrl-C. Retained outcomes distinguish successful restoration, preserved newer
+playback, cleanup errors and an unavailable process. See
+[Streaming sessions](docs/STREAM_SESSIONS.md).
+
 For macOS with a configured loopback/virtual audio device, choose
 `--format avfoundation --input :<device-index>` (check
 `ffmpeg -f avfoundation -list_devices true -i ""`). The encoder starts locally;
