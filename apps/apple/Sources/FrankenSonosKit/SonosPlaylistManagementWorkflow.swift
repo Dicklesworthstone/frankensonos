@@ -7,6 +7,7 @@ public struct SonosPlaylistManagementResult: Identifiable, Sendable {
     public let receipt: SonosPlaylistMutationReceipt?
     public let kind: Kind
     public let detail: String
+    let catalogBefore: [SonosPlaylist]
     public var title: String {
         switch kind {
         case .confirmed: receipt?.done ?? "Saved playlist updated"
@@ -30,6 +31,7 @@ public struct SonosPlaylistManagementResult: Identifiable, Sendable {
     public private(set) var operation: SonosPlaylistMutation.Operation?
     public private(set) var zone: Zone?
     public private(set) var playlist: SonosPlaylist?
+    public private(set) var tracks: CachedTrackDraft?
     public private(set) var title = ""
     public private(set) var problem: String?
     public private(set) var review: SonosPlaylistMutationReview?
@@ -60,20 +62,25 @@ public struct SonosPlaylistManagementResult: Identifiable, Sendable {
     @discardableResult public func openSave(in zone: Zone) -> Bool {
         open(.save, in: zone, playlist: nil)
     }
+    @discardableResult public func openCreate(_ tracks: CachedTrackDraft, in zone: Zone) -> Bool {
+        open(.create, in: zone, playlist: nil, tracks: tracks)
+    }
     @discardableResult public func openRename(_ playlist: SonosPlaylist, in zone: Zone) -> Bool {
         open(.rename, in: zone, playlist: playlist)
     }
     @discardableResult public func openRemove(_ playlist: SonosPlaylist, in zone: Zone) -> Bool {
         open(.remove, in: zone, playlist: playlist)
     }
-    private func open(_ operation: SonosPlaylistMutation.Operation, in zone: Zone, playlist: SonosPlaylist?) -> Bool {
+    private func open(_ operation: SonosPlaylistMutation.Operation, in zone: Zone, playlist: SonosPlaylist?,
+                      tracks: CachedTrackDraft? = nil) -> Bool {
         guard active && !stopped && !isEngaged && canBegin() else { return false }
         if needsRefresh { return openResult() }
         do {
             _ = try zone.validated()
             if let playlist { _ = try playlist.validated() }
+            if let tracks { try tracks.validateForPlaylist() }
         } catch { problem = error.localizedDescription; publish(); return false }
-        self.operation = operation; self.zone = zone; self.playlist = playlist
+        self.operation = operation; self.zone = zone; self.playlist = playlist; self.tracks = tracks
         title = operation == .rename ? playlist?.title ?? "" : ""
         problem = nil; review = nil; isOpen = true; publish()
         return true
@@ -82,7 +89,7 @@ public struct SonosPlaylistManagementResult: Identifiable, Sendable {
     /// Opening an earlier receipt never silently adopts the current room.
     @discardableResult public func openResult() -> Bool {
         guard active && !stopped && !isEngaged && canBegin(), result != nil else { return false }
-        operation = nil; zone = nil; playlist = nil; title = ""; problem = nil
+        operation = nil; zone = nil; playlist = nil; tracks = nil; title = ""; problem = nil
         isOpen = true; publish(); return true
     }
     public func editTitle(_ value: String) {
@@ -96,6 +103,9 @@ public struct SonosPlaylistManagementResult: Identifiable, Sendable {
         let command: SonosPlaylistMutation
         do {
             switch operation {
+            case .create:
+                guard let tracks else { throw ContractError.invalid("Choose the tracks for the new playlist again.") }
+                command = try .create(tracks, title: title, in: zone)
             case .save: command = try .save(title: title, in: zone)
             case .rename:
                 guard let playlist else { throw ContractError.invalid("Choose an exact saved playlist.") }
@@ -135,8 +145,8 @@ public struct SonosPlaylistManagementResult: Identifiable, Sendable {
             do {
                 let receipt = try await commands.execute(reviewed)
                 self?.result = SonosPlaylistManagementResult(command: reviewed.command, receipt: receipt,
-                    kind: .confirmed, detail: receipt.detail)
-                self?.operation = nil
+                    kind: .confirmed, detail: receipt.detail, catalogBefore: reviewed.observation.catalog)
+                self?.operation = nil; self?.tracks = nil
                 self?.didChangeCatalog?()
             } catch {
                 let uncertain: Bool
@@ -146,7 +156,7 @@ public struct SonosPlaylistManagementResult: Identifiable, Sendable {
                     kind: uncertain ? .uncertain : .notSent,
                     detail: uncertain
                         ? "This catalog change may already have taken effect in \(reviewed.command.zone.household). It was not repeated. Check that original household's saved playlists before another catalog change.\n" + error.localizedDescription
-                        : error.localizedDescription)
+                        : error.localizedDescription, catalogBefore: reviewed.observation.catalog)
             }
             // A late acknowledgement stays with the original target, even
             // after close/suspend or a change to the selected household.

@@ -48,6 +48,8 @@ import FrankenSonosKit
         .onChange(of: catalog.request.query) { _, value in
             if filter.trimmingCharacters(in: .whitespacesAndNewlines) != value { filter = value }
         }
+        .onChange(of: remote.playlistManagement.result?.id) { _, _ in retireCreatedSelection() }
+        .onChange(of: remote.playlistManagement.recovery?.observedAt) { _, _ in retireCreatedSelection() }
     }
 
     private var catalogBody: some View {
@@ -417,9 +419,36 @@ import FrankenSonosKit
                 }
             }.buttonStyle(.borderedProminent)
                 .disabled(!remote.canPrepare || (useRoomSet && roomSet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            Button("Create Sonos playlist", systemImage: "music.note.list") {
+                createPlaylist(selection, in: zone)
+            }.buttonStyle(.bordered).disabled(!remote.canPrepare)
+                .accessibilityHint("Name and review a new saved playlist from these tracks in the selected household.")
+            if let zone {
+                Text("New playlists are saved in \(zone.household), using \(zone.coordinatorRoom). The room-set destination above applies to playback only.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Button("Clear selection") { draft = CachedTrackDraft() }
                 .buttonStyle(.bordered).disabled(!remote.canSchedule)
         }.remoteCard()
+    }
+
+    private func createPlaylist(_ selection: CachedTrackDraft, in expectedZone: Zone?) {
+        guard draft == selection, let zone = expectedZone,
+              remote.openPlaylistCreate(selection, in: zone) else {
+            actionProblem = "The destination changed or another action is active. Choose the tracks again for the displayed household."
+            return
+        }
+        actionProblem = nil
+    }
+
+    private func retireCreatedSelection() {
+        let workflow = remote.playlistManagement
+        guard let result = workflow.result, result.command.operation == .create,
+              let selected = result.command.tracks, selected == draft,
+              result.kind == .confirmed || workflow.recovery != nil else { return }
+        // The connection-owned result keeps the original order for inspection.
+        // An uncertain draft remains here until explicit catalog recovery.
+        draft = CachedTrackDraft()
     }
 
     private func resume() {

@@ -70,6 +70,44 @@ Each group keeps its members and uses its own household's Spotify link. A
 partial result identifies the affected groups. Closing the browser or
 backgrounding the app clears the local draft.
 
+## Create a saved Sonos playlist from selected tracks
+
+Build the same ordered selection, choose a room in the destination household,
+then choose **Create Sonos playlist**. Name the playlist and review the complete
+track order before confirming. Repeated selections remain repeated saved
+occurrences. This also works when the household has no saved playlists yet.
+The selected room determines the household for this catalog change; the
+room-set field above it only controls the playback actions.
+
+The app creates the playlist directly from these cached sources. It does not
+stage them in a playing queue, require queue reads, or start playback. Playback,
+loaded queues, volume and the DJ continue as they are. Equal playlist titles
+create separate native IDs. To save the current retained queue instead, use
+**Up next → Save queue as playlist**.
+
+Preparing and confirming each reread the retained source pages, the original
+group and its saved catalog. A changed source or destination requires another
+review. The confirmation uses the same one-use command lane as other native
+actions. The successful result names the new native ID and confirms every
+selected occurrence in order. A log-write warning does not undo a confirmed
+creation or invite another request.
+
+Creation can stop after saving only part of the selection. The app preserves
+the daemon's reported native ID and confirmed count in the outcome, along with
+the full requested order. A lost or inconsistent reply remains uncertain. It
+does not retry creation, continue the remaining tracks, or delete a possible
+partial playlist. Choose **Check original household's saved playlists** before
+another catalog change. That read can show newly observed native IDs, but it
+does not prove which request created them or whether the whole selection was
+saved. Inspect the exact ID reported in the outcome; a matching title is not
+proof of ownership.
+
+Submitted results and their requested order remain attached to the original
+household after closing the sheet, choosing another room or backgrounding the
+app. The local basket is cleared after confirmed creation or successful
+explicit catalog recovery. Its connection-owned outcome remains available
+through **Inspect playlist result** until dismissed.
+
 ## Validation
 
 Run `swift test --package-path apps/apple --filter LibraryCatalog
@@ -81,3 +119,16 @@ payloads and recovery after an invalid album filter. No live account or speaker
 is used. The existing Apple workflow builds both native products and launches
 the iPhone connection screen; that launch does not validate a connected library
 screen, VoiceOver interactions or physical Sonos playback.
+
+The selected-track creation and existing playlist/selection regressions run
+with:
+
+```sh
+swift test --package-path apps/apple --filter 'NativePlaylistCreation|NativePlaylistManagement|CachedTrackSelection' -Xswiftc -warnings-as-errors
+```
+
+These use the real command-review actor and HTTP client with a controlled
+transport. They cover empty and equal-title catalogs, ordered repeats, metadata
+normalization, exact creation payloads, source/catalog/group changes, shared
+write ownership, uncertain and partial replies, original-household read-back,
+and late results across native view lifecycle changes.

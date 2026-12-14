@@ -25,6 +25,18 @@ public struct CachedTrackChoice: Equatable, Identifiable, Sendable {
     public let origin: String
     fileprivate let page: CachedTrackPage
 
+    /// Match the daemon's cosmetic title normalization for saved occurrences:
+    /// Normalize XML line endings, trim whitespace and retain 256 scalars.
+    /// Trim again so sending the bounded metadata through the daemon is stable.
+    public var playlistTitle: String {
+        let canonical = title.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let start = canonical.unicodeScalars.drop(while: { $0.properties.isWhitespace })
+        let trimmed = start.reversed().drop(while: { $0.properties.isWhitespace }).reversed()
+        let bounded = trimmed.prefix(256).reversed().drop(while: { $0.properties.isWhitespace }).reversed()
+        let value = String(String.UnicodeScalarView(bounded))
+        return value.isEmpty ? uri : value
+    }
+
     fileprivate init(uri: String, title: String, origin: String, page: CachedTrackPage) {
         self.uri = uri; self.title = title; self.origin = origin; self.page = page
     }
@@ -72,6 +84,27 @@ public struct CachedTrackDraft: Equatable, Sendable {
         guard [-1, 1].contains(step), let index = choices.firstIndex(where: { $0.id == id }),
               choices.indices.contains(index + step) else { return }
         choices.swapAt(index, index + step)
+    }
+
+    func validateForPlaylist() throws {
+        guard (1...Self.limit).contains(choices.count), choices.allSatisfy({
+            SpotifyCatalogKind.track.contains($0.uri) || SpotifyCatalogKind.episode.contains($0.uri)
+        }) else {
+            throw ContractError.invalid("Choose one to ten cached Spotify tracks or episodes with complete source identities.")
+        }
+    }
+
+    func confirmSources(using client: DaemonClient) async throws {
+        try await confirmCachedTrackSources(choices, using: client)
+    }
+}
+
+private func confirmCachedTrackSources(_ choices: [CachedTrackChoice], using client: DaemonClient) async throws {
+    var checked: [CachedTrackPage] = []
+    for choice in choices where !checked.contains(choice.page) {
+        try Task.checkCancellation()
+        try await choice.page.confirm(using: client)
+        checked.append(choice.page)
     }
 }
 
@@ -126,12 +159,7 @@ public struct CachedTrackSelection: Equatable, Sendable {
     }
 
     func confirmSources(using client: DaemonClient) async throws {
-        var checked: [CachedTrackPage] = []
-        for choice in choices where !checked.contains(choice.page) {
-            try Task.checkCancellation()
-            try await choice.page.confirm(using: client)
-            checked.append(choice.page)
-        }
+        try await confirmCachedTrackSources(choices, using: client)
     }
 
     func bound(to queue: SourceQueueReview) -> Self {

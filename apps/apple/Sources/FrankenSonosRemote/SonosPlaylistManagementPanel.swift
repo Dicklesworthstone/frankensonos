@@ -56,7 +56,9 @@ import FrankenSonosKit
     private var progressText: String {
         switch workflow.phase {
         case .idle: ""
-        case .preparing: "Reading the original group and saved catalog…"
+        case .preparing: workflow.operation == .create
+            ? "Checking selected tracks and the destination household…"
+            : "Reading the original group and saved catalog…"
         case .confirming: "Checking the review and sending one change…"
         case .checkingCatalog: "Reading the original household's saved playlists…"
         }
@@ -64,15 +66,20 @@ import FrankenSonosKit
 
     @ViewBuilder private func composer(_ operation: SonosPlaylistMutation.Operation, in zone: Zone) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(operation == .save ? "Keep this queue for another day" : operation == .rename ? "Give this playlist a new name" : "Delete this saved playlist")
+            Text(composerTitle(operation))
                 .font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Label(zone.id.address, systemImage: "hifispeaker.2").font(.headline)
             Text(zone.members.joined(separator: " + ")).font(.caption).foregroundStyle(.secondary)
             if let playlist = workflow.playlist {
                 Text("\(playlist.title) · \(playlist.id)").font(.callout).textSelection(.enabled)
             }
+            if let tracks = workflow.tracks {
+                selectedTracks(tracks)
+                Text("Save this order, including repeated tracks, in a new playlist. Playback, loaded queues and the DJ continue as they are.")
+                    .font(.callout)
+            }
             if operation != .remove {
-                TextField(operation == .save ? "New playlist title" : "New title", text: Binding(
+                TextField(operation == .rename ? "New title" : "New playlist title", text: Binding(
                     get: { workflow.title }, set: { workflow.editTitle($0) }))
                     .textFieldStyle(.roundedBorder).disabled(!workflow.canEdit)
                 Text("Titles may be shared by several saved playlists. Each native ID remains separate.")
@@ -81,7 +88,7 @@ import FrankenSonosKit
                 Text("This removes the saved playlist permanently. Its current playing queue stays in place. You will review the exact saved ID and current track count before deletion.")
                     .font(.callout)
             }
-            Button("Review \(operation == .save ? "save" : operation == .rename ? "rename" : "deletion")") { workflow.prepare() }
+            Button(reviewTitle(operation)) { workflow.prepare() }
                 .buttonStyle(.borderedProminent).disabled(!workflow.canReview)
         }
     }
@@ -93,22 +100,28 @@ import FrankenSonosKit
             Text(review.command.zone.members.joined(separator: " + ")).font(.caption).foregroundStyle(.secondary)
             if let item = review.command.playlist { Text("Saved identity: \(item.id) · \(item.title)").textSelection(.enabled) }
             if let title = review.command.newTitle { Text("New title: \(title)").font(.headline).textSelection(.enabled) }
-            Text("\(review.trackCount) \(review.command.operation == .save ? "retained queue" : "saved") \(review.trackCount == 1 ? "entry" : "entries")")
-            if let first = review.firstTrack { Text("First entry: \(first)").font(.callout).foregroundStyle(.secondary) }
+            if let tracks = review.command.tracks {
+                selectedTracks(tracks)
+            } else {
+                Text("\(review.trackCount) \(review.command.operation == .save ? "retained queue" : "saved") \(review.trackCount == 1 ? "entry" : "entries")")
+                if let first = review.firstTrack { Text("First entry: \(first)").font(.callout).foregroundStyle(.secondary) }
+            }
             if let source = review.currentSource {
                 Text("Currently playing source: \(source). The retained queue is what will be saved.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if review.command.operation == .save && review.duplicateTitles > 0 {
-                Label("\(review.duplicateTitles) existing playlist(s) already use this title. This save creates another separate playlist.", systemImage: "info.circle")
+            if (review.command.operation == .save || review.command.operation == .create) && review.duplicateTitles > 0 {
+                Label("\(review.duplicateTitles) existing playlist(s) already use this title. This creates another separate playlist.", systemImage: "info.circle")
                     .font(.callout)
             }
             Text(review.command.explanation).font(.callout).textSelection(.enabled)
-            Text("The current group and revision are read again when you confirm. Client reads cannot reserve a speaker against changes from another controller.")
+            Text(review.command.operation == .create
+                 ? "The original cached pages, group and saved catalog are read again when you confirm. These observations cannot reserve the household against another controller."
+                 : "The current group and revision are read again when you confirm. Client reads cannot reserve a speaker against changes from another controller.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Button("Back") { workflow.cancel() }.buttonStyle(.bordered)
-                Button(review.command.operation == .save ? "Save new playlist" : review.command.operation == .rename ? "Rename playlist" : "Delete playlist",
+                Button(confirmTitle(review.command.operation),
                        role: review.command.operation == .remove ? .destructive : nil) { workflow.confirm(review.id) }
                     .buttonStyle(.borderedProminent)
             }.disabled(!workflow.active || workflow.phase != .idle)
@@ -121,6 +134,7 @@ import FrankenSonosKit
                 .font(.headline)
             Text("Original target: \(result.command.zone.id.address)").font(.caption).foregroundStyle(.secondary)
             Text(result.detail).font(.callout).textSelection(.enabled)
+            if let tracks = result.command.tracks { selectedTracks(tracks) }
             if result.kind != .notSent {
                 Button("Check original household's saved playlists", systemImage: "arrow.clockwise") { workflow.checkCatalog() }
                     .buttonStyle(.bordered).disabled(!workflow.canCheckCatalog)
@@ -130,6 +144,46 @@ import FrankenSonosKit
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.remoteCard()
+    }
+
+    private func selectedTracks(_ draft: CachedTrackDraft) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Selected order · \(draft.choices.count) occurrences").font(.headline)
+            ForEach(Array(draft.choices.enumerated()), id: \.element.id) { index, track in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(index + 1). \(track.playlistTitle)").font(.callout)
+                    Text(track.origin).font(.caption).foregroundStyle(.secondary)
+                    Text(track.uri).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private func composerTitle(_ operation: SonosPlaylistMutation.Operation) -> String {
+        switch operation {
+        case .create: "Keep these selected tracks"
+        case .save: "Keep this queue for another day"
+        case .rename: "Give this playlist a new name"
+        case .remove: "Delete this saved playlist"
+        }
+    }
+
+    private func reviewTitle(_ operation: SonosPlaylistMutation.Operation) -> String {
+        switch operation {
+        case .create: "Review new playlist"
+        case .save: "Review save"
+        case .rename: "Review rename"
+        case .remove: "Review deletion"
+        }
+    }
+
+    private func confirmTitle(_ operation: SonosPlaylistMutation.Operation) -> String {
+        switch operation {
+        case .create: "Create Sonos playlist"
+        case .save: "Save new playlist"
+        case .rename: "Rename playlist"
+        case .remove: "Delete playlist"
+        }
     }
 }
 

@@ -543,6 +543,12 @@ public struct RemoteResult: Identifiable, Sendable {
         playlistManagement.openSave(in: zone)
     }
 
+    @discardableResult public func openPlaylistCreate(_ tracks: CachedTrackDraft, in expectedZone: Zone) -> Bool {
+        guard canPrepare && panel == .library, let zone = selectedZone,
+              Announcement.sameGroup(expectedZone, zone) else { return false }
+        return playlistManagement.openCreate(tracks, in: zone)
+    }
+
     public func openPlaylistManagement(_ playlist: SonosPlaylist, in expectedZone: Zone, removing: Bool) {
         guard canPrepare && panel == .sonosPlaylists && !panelLoading && panelProblem == nil,
               let zone = selectedZone, Announcement.sameGroup(expectedZone, zone),

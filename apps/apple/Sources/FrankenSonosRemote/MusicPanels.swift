@@ -435,7 +435,7 @@ private enum MusicLibraryMode: String, CaseIterable {
             }
         } else if model.sonosPlaylists.isEmpty && !model.panelLoading && model.panelProblem == nil {
             EmptyMusicState(title: "No saved Sonos playlists", systemImage: "music.note.list",
-                detail: "Add music to Up next, then choose Save queue as playlist to keep it on this household.")
+                        detail: "Select tracks in Library and choose Create Sonos playlist, or use Save queue as playlist in Up next to keep this group's queue.")
         } else if let zone = model.selectedZone {
             LazyVStack(spacing: 12) {
                 ForEach(model.sonosPlaylists) { playlist in
