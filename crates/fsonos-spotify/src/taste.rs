@@ -40,7 +40,7 @@ use fsonos_core::store::{CachedPlaylist, SpotifyLibraryOwner, Store};
 
 use crate::SpotifyError;
 use crate::client::{
-    Artist, CursorPage, FullTrack, PlayHistory, TASTE_SCOPES, decode, valid_track_uri,
+    Artist, CursorPage, FullTrack, TASTE_SCOPES, TrackObservation, decode, valid_track_uri,
 };
 use crate::expand::halts;
 use crate::library::{LibraryItem, Origin};
@@ -385,10 +385,14 @@ pub(crate) async fn read_taste_for_owner<S: Store + ?Sized>(
             artists.push(artist);
         }
         let url = reader.session.endpoints().top("tracks");
-        for track in reader
-            .page::<FullTrack>(&url, "top tracks", MAX_PAGES)
+        for observation in reader
+            .page::<TrackObservation<FullTrack>>(&url, "top tracks", MAX_PAGES)
             .await
         {
+            reader.unavailable(observation.unavailable_uri());
+            let TrackObservation::Track(track) = observation else {
+                continue;
+            };
             reader.unavailable(track.unavailable_uri());
             if let Some(item) = track.library_item(Origin::Taste, None) {
                 reader.available(&item.source_uri);
@@ -519,6 +523,11 @@ struct Reader<'a> {
     cache_genres: bool,
 }
 
+#[derive(serde::Deserialize)]
+struct RecentTastePlay {
+    track: Option<TrackObservation<FullTrack>>,
+}
+
 impl Reader<'_> {
     fn available(&mut self, uri: &str) {
         if !uri.strip_prefix("spotify:track:").is_some_and(|id| {
@@ -567,7 +576,7 @@ impl Reader<'_> {
                 return;
             }
         };
-        let page: CursorPage<PlayHistory> = match decode(&body, "recently played") {
+        let page: CursorPage<RecentTastePlay> = match decode(&body, "recently played") {
             Ok(page) => page,
             Err(error) => {
                 self.read
@@ -579,16 +588,24 @@ impl Reader<'_> {
         let identities: HashSet<&str> = observed.iter().map(|(uri, _)| uri.as_str()).collect();
         let mut heard = HashSet::new();
         for h in &page.items {
+            let Some(track) = &h.track else {
+                continue;
+            };
             self.unavailable(
-                h.track
-                    .as_ref()
-                    .and_then(FullTrack::unavailable_uri)
+                track
+                    .unavailable_uri()
                     .filter(|uri| identities.contains(uri)),
             );
-            let Some(item) = h
-                .track
-                .as_ref()
-                .and_then(|t| t.library_item(Origin::Taste, None))
+            let TrackObservation::Track(track) = track else {
+                continue;
+            };
+            self.unavailable(
+                track
+                    .unavailable_uri()
+                    .filter(|uri| identities.contains(uri)),
+            );
+            let Some(item) = track
+                .library_item(Origin::Taste, None)
                 .filter(|item| identities.contains(item.source_uri.as_str()))
             else {
                 continue;

@@ -453,7 +453,12 @@ fn recovery_read_refusals_keep_their_diagnosis_without_another_add() {
                 .start(&rig.speakers(&favorites), plan(&pool, MIDNIGHT), &mut store)
                 .unwrap_err();
             assert!(
-                matches!(&error, FeedError::Proto(ProtoError::SoapFault { code: 800, reason: actual }) if actual == reason),
+                matches!(
+                    &error,
+                    FeedError::Proto(ProtoError::SoapFault { code: 800, reason: actual })
+                        | FeedError::Core(CoreError::Proto(ProtoError::SoapFault { code: 800, reason: actual }))
+                        if actual == reason
+                ),
                 "{error}"
             );
             assert_eq!(favorites.adds.get(), 1);

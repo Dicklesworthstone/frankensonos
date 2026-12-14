@@ -864,6 +864,13 @@ their standing preferences on every surface and in the daemon. What is on
   top-tracks/catalog fallback. Valid empty or wholly unusable rankings also
   sample that artist's catalog without disabling rankings for later artists.
   Missing or malformed rankings and failed requests retain their error behavior.
+  Validated sparse unavailable-track rows retain their negative identity even
+  without playable display/content metadata. Other usable rows remain eligible,
+  and all-unavailable rankings can reach the bounded catalog fallback. Raw page
+  coverage is preserved. Explicit artist playback and full-refresh top/recent
+  taste reads share this decoding; account-bound denials and valid listening
+  history survive publication. Conflicting identities, malformed availability
+  and duplicate JSON fields still fail decoding, including nested duplicates.
   Stable IDs distinguish namesakes; captured taste
   signals retain their weights and guest-credit behavior without rereading saved
   music or the followed/top directories. Failed or deferred artist reads yield

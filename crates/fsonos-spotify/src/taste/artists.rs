@@ -5,7 +5,9 @@ use super::{
     ARTIST_TRACKS, Artist, LibraryItem, Origin, Reader, TasteRead, endpoints_own, valid_taste_track,
 };
 use crate::SpotifyError;
-use crate::client::{Album, FullTrack, PAGE_LIMIT, Paging, SimplifiedTrack, decode};
+use crate::client::{
+    Album, FullTrack, PAGE_LIMIT, Paging, SimplifiedTrack, TrackObservation, decode,
+};
 use crate::expand::halts;
 use crate::session::Session;
 use asupersync::Cx;
@@ -24,12 +26,12 @@ const MAX_CATALOG_TRACK_PAGES: usize = 4;
 // different catalog read. Keep this stricter than legacy wire defaults.
 #[derive(serde::Deserialize)]
 struct RankedTracks {
-    tracks: Vec<FullTrack>,
+    tracks: Vec<TrackObservation<FullTrack>>,
 }
 
 #[derive(serde::Deserialize)]
 struct CatalogTracks {
-    items: Vec<SimplifiedTrack>,
+    items: Vec<TrackObservation<SimplifiedTrack>>,
     offset: Option<u32>,
     limit: Option<u32>,
     total: Option<u32>,
@@ -183,6 +185,9 @@ impl Reader<'_> {
                     let mut seen = HashSet::new();
                     let mut tracks = Vec::new();
                     for track in &top.tracks {
+                        let TrackObservation::Track(track) = track else {
+                            continue;
+                        };
                         if track.is_local
                             || track.is_playable == Some(false)
                             || track.restrictions.is_some()
@@ -260,6 +265,10 @@ impl Reader<'_> {
                 total = observed_total;
                 pages_read += 1;
                 for track in &page.items {
+                    let TrackObservation::Track(track) = track else {
+                        self.unavailable(track.unavailable_uri());
+                        continue;
+                    };
                     self.unavailable(crate::client::unavailable_uri(
                         &track.uri,
                         track.is_local,

@@ -24,6 +24,9 @@ use serde::{Deserialize, Serialize};
 use crate::SpotifyError;
 use crate::library::{LibraryItem, Origin};
 
+mod observation;
+pub(crate) use observation::TrackObservation;
+
 pub const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 pub const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 pub const API_BASE: &str = "https://api.spotify.com/v1";

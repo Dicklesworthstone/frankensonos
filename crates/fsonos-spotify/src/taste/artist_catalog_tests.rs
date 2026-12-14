@@ -693,9 +693,13 @@ fn empty_or_unusable_rankings_sample_catalog_in_full_and_background_reads() {
                     store.adopt_spotify_library_owner("test-owner").unwrap();
                     let owner = store.spotify_library_owner().unwrap().unwrap();
                     let artists = [serde_json::from_value::<Artist>(artist(ARTIST, NAME)).unwrap()];
-                    let (samples, read) =
-                        crate::taste::read_pending_artist_samples(&mut session, &cx, &owner, &artists)
-                            .await;
+                    let (samples, read) = crate::taste::read_pending_artist_samples(
+                        &mut session,
+                        &cx,
+                        &owner,
+                        &artists,
+                    )
+                    .await;
                     assert_eq!(samples.successful, [ARTIST]);
                     assert!(samples.unread_ids.is_empty());
                     (samples.tracks, read)
@@ -785,7 +789,11 @@ fn one_empty_ranking_does_not_disable_later_artists_rankings() {
     assert!(calls[0].contains(&format!("/{ARTIST}/top-tracks")));
     assert!(calls[1].contains(&format!("/{ARTIST}/albums")));
     assert!(calls[2].contains(&format!("/{other}/top-tracks")));
-    assert!(server.calls(&format!("/v1/artists/{other}/albums")).is_empty());
+    assert!(
+        server
+            .calls(&format!("/v1/artists/{other}/albums"))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -865,7 +873,149 @@ fn server_failures_and_cooldowns_do_not_authorize_an_artist_catalog_fallback() {
                 assert_eq!(server.calls("/v1/"), before);
             }
         });
-        assert!(server.calls(&format!("/v1/artists/{ARTIST}/albums")).is_empty());
+        assert!(
+            server
+                .calls(&format!("/v1/artists/{ARTIST}/albums"))
+                .is_empty()
+        );
         assert!(server.calls("/v1/albums/").is_empty());
+    }
+}
+
+fn sparse_denial(number: usize) -> Value {
+    json!({ "uri": format!("spotify:track:CatalogTrack{number}"), "is_playable": false })
+}
+
+#[test]
+fn sparse_artist_rankings_keep_usable_music_and_denials_in_full_and_background_reads() {
+    for background in [false, true] {
+        let server = Server::new();
+        followed(&server, vec![artist(ARTIST, NAME)]);
+        server.set(
+            &format!("/v1/artists/{ARTIST}/top-tracks"),
+            json!({ "tracks": [
+            sparse_denial(99), ranked_song(1, ARTIST, NAME),
+            sparse_denial(98), ranked_song(2, ARTIST, NAME)
+        ] }),
+        );
+        runtime().block_on(async {
+            let cx = Cx::current().unwrap();
+            let mut session = server.session(&cx, "user-follow-read");
+            let mut store = MemStore::default();
+            let (tracks, read) = if background {
+                store.adopt_spotify_library_owner("test-owner").unwrap();
+                let owner = store.spotify_library_owner().unwrap().unwrap();
+                let artists = [serde_json::from_value::<Artist>(artist(ARTIST, NAME)).unwrap()];
+                let (samples, read) =
+                    crate::taste::read_pending_artist_samples(&mut session, &cx, &owner, &artists)
+                        .await;
+                assert_eq!(samples.successful, [ARTIST]);
+                assert!(samples.unread_ids.is_empty());
+                (samples.tracks, read)
+            } else {
+                let (taste, read) = read_taste(&mut session, &cx, &mut store, &[], 0).await;
+                assert!(taste.artists_unread.is_empty(), "{read:?}");
+                (taste.tracks, read)
+            };
+            assert_eq!(read.artist_tracks, 2);
+            assert!(read.artist_tracks_unread.is_none(), "{read:?}");
+            assert_eq!(
+                tracks
+                    .iter()
+                    .map(|track| track.track_number)
+                    .collect::<Vec<_>>(),
+                [Some(1), Some(2)]
+            );
+            for number in [98, 99] {
+                assert!(
+                    read.unavailable
+                        .contains(&format!("spotify:track:CatalogTrack{number}"))
+                );
+            }
+        });
+        assert_eq!(server.calls("/v1/artists/").len(), 1);
+        assert!(server.calls("/v1/albums/").is_empty());
+    }
+}
+
+#[test]
+fn sparse_artist_denials_allow_catalog_continuation_without_losing_raw_coverage() {
+    for background in [false, true] {
+        for playable in [false, true] {
+            let server = Server::new();
+            followed(&server, vec![artist(ARTIST, NAME)]);
+            catalog(&server, ARTIST, NAME, ALBUM);
+            server.set(
+                &format!("/v1/artists/{ARTIST}/top-tracks"),
+                json!({ "tracks": [sparse_denial(100)] }),
+            );
+            server.set(
+                &format!("/v1/albums/{ALBUM}/tracks?offset=0"),
+                catalog_page(vec![sparse_denial(99), sparse_denial(98)], 0, 5),
+            );
+            server.set(
+                &format!("/v1/albums/{ALBUM}/tracks?offset=2"),
+                catalog_page(
+                    if playable {
+                        vec![
+                            song(1, ARTIST, NAME),
+                            sparse_denial(97),
+                            song(2, ARTIST, NAME),
+                        ]
+                    } else {
+                        vec![sparse_denial(96), sparse_denial(97), sparse_denial(95)]
+                    },
+                    2,
+                    5,
+                ),
+            );
+            runtime().block_on(async {
+                let cx = Cx::current().unwrap();
+                let mut session = server.session(&cx, "user-follow-read");
+                let mut store = MemStore::default();
+                let (tracks, read) = if background {
+                    store.adopt_spotify_library_owner("test-owner").unwrap();
+                    let owner = store.spotify_library_owner().unwrap().unwrap();
+                    let artists = [serde_json::from_value::<Artist>(artist(ARTIST, NAME)).unwrap()];
+                    let (samples, read) = crate::taste::read_pending_artist_samples(
+                        &mut session,
+                        &cx,
+                        &owner,
+                        &artists,
+                    )
+                    .await;
+                    assert_eq!(samples.successful.is_empty(), !playable);
+                    assert_eq!(samples.unread_ids.is_empty(), playable);
+                    (samples.tracks, read)
+                } else {
+                    let (taste, read) = read_taste(&mut session, &cx, &mut store, &[], 0).await;
+                    assert_eq!(taste.artists_unread.is_empty(), playable);
+                    (taste.tracks, read)
+                };
+                assert_eq!(read.artist_tracks, if playable { 2 } else { 0 });
+                assert_eq!(read.artist_tracks_unread.is_some(), !playable);
+                if playable {
+                    assert_eq!(
+                        tracks
+                            .iter()
+                            .map(|track| track.track_number)
+                            .collect::<Vec<_>>(),
+                        [Some(1), Some(2)]
+                    );
+                } else {
+                    assert!(tracks.is_empty());
+                }
+                for number in [97, 98, 99, 100] {
+                    assert!(
+                        read.unavailable
+                            .contains(&format!("spotify:track:CatalogTrack{number}"))
+                    );
+                }
+            });
+            let calls = server.calls("/v1/albums/");
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert!(calls[1].contains("offset=2"));
+            assert!(server.calls("/never-request-this-link").is_empty());
+        }
     }
 }

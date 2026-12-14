@@ -489,6 +489,14 @@ struct ChangedAddress {
 }
 
 impl Transport for ChangedAddress {
+    fn http_get(&self, url: &str) -> Result<String, ProtoError> {
+        self.lan.http_get(&url.replacen(
+            &format!("http://{}:1400/", self.from),
+            &format!("http://{}:1400/", self.to),
+            1,
+        ))
+    }
+
     fn soap_post(
         &self,
         host: IpAddr,

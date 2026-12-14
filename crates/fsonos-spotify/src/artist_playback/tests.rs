@@ -916,3 +916,78 @@ fn a_malformed_later_catalog_track_cannot_return_the_earlier_valid_sample() {
     });
     assert_eq!(server.calls().len(), 4);
 }
+
+#[test]
+fn sparse_unavailable_rankings_keep_later_playable_tracks_in_provider_order() {
+    let server = Server::new();
+    server.top(&[
+        json!({ "uri": format!("spotify:track:{}", track_id(1)), "is_playable": false }),
+        track(3),
+        json!({ "uri": format!("spotify:track:{}", track_id(4)),
+            "restrictions": { "reason": "market" } }),
+        track(2),
+        json!({ "uri": format!("spotify:track:{}", track_id(5)),
+            "album": { "restrictions": { "reason": "product" } } }),
+    ]);
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        let selected = resolve(&mut session, &cx, ARTIST).await.unwrap();
+        assert_eq!(selected.source, SelectionSource::TopTracks);
+        assert_eq!(
+            selected
+                .tracks
+                .iter()
+                .map(|track| track.track_number)
+                .collect::<Vec<_>>(),
+            [Some(3), Some(2)]
+        );
+    });
+    assert_eq!(server.calls().len(), 1);
+}
+
+#[test]
+fn sparse_unavailable_rankings_fall_back_and_catalog_offsets_count_denied_rows() {
+    let server = Server::new();
+    server.top(&[
+        json!({ "uri": format!("spotify:track:{}", track_id(1)), "is_playable": false }),
+        json!({ "uri": format!("spotify:track:{}", track_id(2)),
+            "restrictions": { "reason": "market" } }),
+    ]);
+    server.albums(&[album(1)]);
+    server.track_page(
+        1,
+        0,
+        4,
+        &[
+            json!({ "uri": format!("spotify:track:{}", track_id(10)), "is_playable": false }),
+            json!({ "uri": format!("spotify:track:{}", track_id(11)),
+            "restrictions": { "reason": "product" } }),
+        ],
+    );
+    server.track_page(
+        1,
+        2,
+        4,
+        &[
+            json!({ "uri": format!("spotify:track:{}", track_id(12)), "is_playable": false }),
+            track(4),
+        ],
+    );
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut session = server.session(&cx, true);
+        let selected = resolve(&mut session, &cx, ARTIST).await.unwrap();
+        assert_eq!(selected.source, SelectionSource::CatalogSample);
+        assert_eq!(selected.albums_read, 1);
+        assert_eq!(selected.tracks.len(), 1);
+        assert_eq!(
+            selected.tracks[0].source_uri,
+            format!("spotify:track:{}", track_id(4))
+        );
+    });
+    let calls = server.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[3].contains("offset=2"));
+    assert!(calls.iter().all(|call| !call.contains("never-follow")));
+}

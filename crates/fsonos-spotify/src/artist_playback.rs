@@ -11,7 +11,8 @@ use asupersync::Cx;
 
 use crate::SpotifyError;
 use crate::client::{
-    Album, FullTrack, PAGE_LIMIT, Paging, SimplifiedArtist, SimplifiedTrack, decode,
+    Album, FullTrack, PAGE_LIMIT, Paging, SimplifiedArtist, SimplifiedTrack, TrackObservation,
+    decode,
 };
 use crate::library::{LibraryItem, Origin};
 use crate::session::Session;
@@ -52,7 +53,7 @@ pub struct ArtistPlayback {
 // the catalog fallback. Retain that distinction before selecting any music.
 #[derive(serde::Deserialize)]
 struct TopTracks {
-    tracks: Vec<FullTrack>,
+    tracks: Vec<TrackObservation<FullTrack>>,
 }
 
 /// Resolve a canonical `spotify:artist:<id>` URI or a bare 22-character artist
@@ -86,6 +87,9 @@ pub async fn resolve(
             let mut tracks = Vec::new();
             let mut seen = HashSet::new();
             for track in top.tracks {
+                let TrackObservation::Track(track) = track else {
+                    continue;
+                };
                 if track.is_local
                     || track.is_playable == Some(false)
                     || track.restrictions.is_some()
@@ -154,8 +158,8 @@ fn check_page<T>(page: &Paging<T>, limit: u32) -> Result<(), SpotifyError> {
     Ok(())
 }
 
-fn track_page(
-    page: &Paging<SimplifiedTrack>,
+fn track_page<T>(
+    page: &Paging<T>,
     offset: u32,
     total: Option<u32>,
 ) -> Result<Option<u32>, SpotifyError> {
@@ -244,11 +248,15 @@ async fn catalog(
         for _ in 0..allowance {
             let url = session.endpoints().album_tracks(&album.id, offset);
             let body = session.get_brief(cx, &url).await?;
-            let page: Paging<SimplifiedTrack> = decode(&body, "artist album tracks")?;
+            let page: Paging<TrackObservation<SimplifiedTrack>> =
+                decode(&body, "artist album tracks")?;
             let next = track_page(&page, offset, total)?;
             total = Some(page.total);
             pages_read += 1;
             for track in page.items {
+                let TrackObservation::Track(track) = track else {
+                    continue;
+                };
                 if track.is_local
                     || track.is_playable == Some(false)
                     || track.restrictions.is_some()

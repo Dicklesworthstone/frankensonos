@@ -15,13 +15,29 @@ server, authentication or rate-limit failures remain failed reads. Sampling does
 not crawl an entire discography, control Spotify playback, or request new write
 permissions.
 
+Track rows are classified before decoding playable metadata. A validated
+explicit denial can retain its track identity even when Spotify omits its title,
+album or explicit-content flag. Other usable rows in that ranking or album page
+still contribute music; an entirely unavailable ranking can reach the bounded
+catalog fallback. Sparse denials count toward the original raw page positions
+and enter the existing account-bound exclusion publication. Conflicting
+identities, malformed availability and duplicate JSON fields remain errors,
+including duplicates nested in album or artist metadata. Playable rows retain
+their required metadata and explicit-content flag.
+
+The same parser serves explicit artist playback and the full refresh's top-track
+and recent-listening taste reads. Accepted unavailable identities survive
+publication, while valid recent plays still contribute repeat-avoidance history.
+This adds no API requests, scope, retry budget or full-discography claim.
+
 The fallback reads one album-directory page and samples at most three distinct
 albums credited to the artist. It shares a budget of four 50-track pages across
 those albums, reserving a page for each later album. When early tracks are
 unavailable or credited only to other artists, it can continue within an album
-using validated raw offsets. Duplicate and filtered tracks do not move that
-cursor. Invalid or failed continuation pages retain the previous sample instead
-of publishing a partial replacement.
+using validated raw offsets. Duplicate and filtered rows still occupy their
+original positions; filtering never compacts the cursor. Invalid or failed
+continuation pages retain the previous sample instead of publishing a partial
+replacement.
 
 ## What continues
 
@@ -105,3 +121,8 @@ preservation, atomic rollback, bounded loopback catalog sampling, cooldowns,
 restart scheduling and the shared web status panel. Check the matching CI run
 for executed Rust validation; source review and formatter checks do not replace
 running the cases.
+
+Sparse-row regressions cover the shared decoder, direct artist resolution,
+full and background artist sampling, and SQLite-backed top/recent publication.
+Mixed pages retain usable tracks and explicit denials together; malformed rows
+cannot supply partial replacement evidence.
