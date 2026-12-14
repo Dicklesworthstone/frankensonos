@@ -48,17 +48,16 @@ pub(super) fn turn(engine: &Engine, model: &mut Model) {
         super::progress::invalidate(model);
         engine.publish(model, pushed);
     }
-    // A bounded burst may leave notifications queued, including events which
-    // supersede an already-finished read. Check again after renewal and the
-    // blocking receive: never publish recovery over a known callback backlog.
-    // Consume at most one extra event, then yield to the next bounded turn.
+    // Each frozen read waits for its own finite callback prefix and checks
+    // observation stamps afterward. Progress it every turn: requiring the
+    // entire inbox to become empty would retain completed worker slots under
+    // continuous traffic. Intake itself remains bounded.
     if !engine.stop.load(Ordering::Acquire) {
         if let Some(pushed) = engine.next_event(model, Duration::ZERO) {
             super::progress::invalidate(model);
             engine.publish(model, pushed);
-        } else {
-            super::progress::recover(engine, model);
         }
+        super::progress::recover(engine, model);
     }
 }
 

@@ -127,6 +127,70 @@ fn a_hot_interface_cannot_starve_the_other_listener() {
 }
 
 #[test]
+fn callback_fences_wait_for_each_original_prefix_without_waiting_for_later_arrivals() {
+    let listeners = pair();
+    let first = listeners.base_for(host(1)).unwrap();
+    let second = listeners.base_for(host(2)).unwrap();
+    let first_listener = listeners
+        .listening
+        .iter()
+        .find(|entry| entry.sink.local_addr() == address(&first))
+        .unwrap();
+    let second_listener = listeners
+        .listening
+        .iter()
+        .find(|entry| entry.sink.local_addr() == address(&second))
+        .unwrap();
+    // The counter may wrap during a long-lived daemon's bounded prefix.
+    first_listener.received.set(u64::MAX - 1);
+    for _ in 0..2 {
+        send(&first, "uuid:original");
+    }
+    send(&second, "uuid:other-interface");
+    let mut fence = CallbackFence::capture(Some(&listeners));
+    for _ in 0..2 {
+        send(&first, "uuid:later");
+    }
+    assert!(!fence.drained(Some(&listeners), &Subscriptions::default()));
+    for _ in 0..2 {
+        let Some(CallbackEvent::Notify(notify)) = first_listener.recv_event(WAIT).unwrap() else {
+            panic!("expected an original callback");
+        };
+        assert_eq!(notify.sid, "uuid:original");
+    }
+    assert_eq!(first_listener.received.get(), 0);
+    assert!(
+        !fence.drained(Some(&listeners), &Subscriptions::default()),
+        "the other FIFO still matters"
+    );
+    assert!(second_listener.recv_event(WAIT).unwrap().is_some());
+    assert!(fence.drained(Some(&listeners), &Subscriptions::default()));
+    assert_eq!(first_listener.sink.pending_events(), 2);
+}
+
+#[test]
+fn replacing_a_listener_does_not_inherit_its_callback_prefix() {
+    let mut listeners = pair();
+    let base = listeners.base_for(host(1)).unwrap();
+    send(&base, "uuid:old-listener");
+    let mut fence = CallbackFence::capture(Some(&listeners));
+    assert!(!fence.drained(Some(&listeners), &Subscriptions::default()));
+    let index = listeners
+        .listening
+        .iter()
+        .position(|entry| entry.sink.local_addr() == address(&base))
+        .unwrap();
+    listeners.listening[index] = Listening::new(open(local(1)).unwrap());
+    let replacement = listeners.base_for(host(1)).unwrap();
+    send(&replacement, "uuid:new-listener");
+    assert!(fence.drained(Some(&listeners), &Subscriptions::default()));
+    assert!(
+        !CallbackFence::capture(Some(&listeners))
+            .drained(Some(&listeners), &Subscriptions::default())
+    );
+}
+
+#[test]
 fn one_failed_bind_keeps_the_other_callback_and_retries_only_when_due() {
     let now = Instant::now();
     let mut listeners = Listeners::default();

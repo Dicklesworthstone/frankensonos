@@ -17,35 +17,45 @@ fn notify(seq: u32) -> Notify {
 #[test]
 fn overflow_keeps_the_prefix_then_reports_loss_without_another_notification() {
     let (send, receive) = channel(2, EVENT_BACKLOG_BYTES);
+    assert_eq!(receive.pending_events(), 0);
     assert_eq!(send.send(notify(0)), Ok(()));
     assert_eq!(send.send(notify(1)), Ok(()));
+    assert_eq!(receive.pending_events(), 2);
     assert_eq!(send.send(notify(2)), Err(SendError::Full));
+    // The loss marker is another FIFO receipt, not an out-of-band flag.
+    assert_eq!(receive.pending_events(), 3);
     assert_eq!(
         receive.recv_timeout(Duration::ZERO),
         Ok(CallbackEvent::Notify(notify(0)))
     );
+    assert_eq!(receive.pending_events(), 2);
     // Even with one free slot, do not let newer events cross the loss marker.
     for seq in 3..1003 {
         assert_eq!(send.send(notify(seq)), Err(SendError::Full));
     }
+    assert_eq!(receive.pending_events(), 2);
     assert_eq!(
         receive.recv_timeout(Duration::ZERO),
         Ok(CallbackEvent::Notify(notify(1)))
     );
+    assert_eq!(receive.pending_events(), 1);
     assert_eq!(
         receive.recv_timeout(Duration::ZERO),
         Ok(CallbackEvent::ResyncRequired)
     );
+    assert_eq!(receive.pending_events(), 0);
     assert_eq!(
         receive.recv_timeout(Duration::ZERO),
         Err(RecvTimeoutError::Timeout)
     );
     assert_eq!(receive.0.state.lock().unwrap().bytes, 0);
     assert_eq!(send.send(notify(1003)), Ok(()));
+    assert_eq!(receive.pending_events(), 1);
     assert_eq!(
         receive.recv_timeout(Duration::ZERO),
         Ok(CallbackEvent::Notify(notify(1003)))
     );
+    assert_eq!(receive.pending_events(), 0);
 }
 
 #[test]

@@ -1311,6 +1311,15 @@ impl EventSink {
             }),
         }
     }
+
+    /// The callback prefix currently waiting for this listener's consumer,
+    /// including an ordered loss marker. A captured count lets the consumer
+    /// drain a finite prefix before publishing a completed read, even while
+    /// new notifications continue to arrive.
+    #[must_use]
+    pub fn pending_events(&self) -> usize {
+        self.events.pending_events()
+    }
 }
 
 impl Drop for EventSink {

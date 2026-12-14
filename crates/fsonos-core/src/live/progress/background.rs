@@ -2,7 +2,9 @@
 //! publishes results; workers own no model, subscriptions or playback writes.
 
 use super::{Engine, Model, Probe, observation};
+use crate::events::Subscriptions;
 use crate::live::LiveEvent;
+use crate::live::routes::{CallbackFence, Listeners};
 use crate::playback::{EventSource, PlaybackObservation, PlayerPlayback, Stamp};
 use fsonos_proto::ProtoError;
 use fsonos_types::{HouseholdId, PlayerId, ZoneGroup};
@@ -51,6 +53,7 @@ struct Pending {
     authority: Authority,
     cancelled: Arc<AtomicBool>,
     thread: JoinHandle<ReadResult>,
+    callbacks: Option<CallbackFence>,
 }
 
 impl Pending {
@@ -96,11 +99,24 @@ impl Reads {
         }
     }
 
-    fn ready(&mut self) -> Vec<Pending> {
+    fn ready(
+        &mut self,
+        listeners: Option<&Listeners>,
+        subscriptions: &Subscriptions,
+    ) -> Vec<Pending> {
         let mut ready = Vec::new();
         let mut index = 0;
         while index < self.pending.len() {
-            if self.pending[index].thread.is_finished() {
+            let pending = &mut self.pending[index];
+            // A finished handle freezes the result before its callback prefix
+            // is captured. Cancelled results are discarded, so need no fence.
+            let ready_to_apply = pending.thread.is_finished()
+                && (pending.cancelled.load(Ordering::Acquire)
+                    || pending
+                        .callbacks
+                        .get_or_insert_with(|| CallbackFence::capture(listeners))
+                        .drained(listeners, subscriptions));
+            if ready_to_apply {
                 ready.push(self.pending.swap_remove(index));
             } else {
                 index += 1;
@@ -157,6 +173,7 @@ pub(super) fn start(engine: &Engine, model: &mut Model, probe: Probe) {
             authority,
             cancelled,
             thread,
+            callbacks: None,
         }),
         Err(error) => {
             tracing::debug!(%error, "cannot start playback read; retrying with backoff");
@@ -190,7 +207,11 @@ pub(super) fn complete(engine: &Engine, model: &mut Model) {
     invalidate(model);
     let mut events = Vec::new();
     let mut publish = false;
-    for read in model.progress.reads.ready() {
+    for read in model
+        .progress
+        .reads
+        .ready(model.sink.as_ref(), &model.rec.subscriptions)
+    {
         let current = read.current(model);
         // ready() removed only finished handles. Joining cannot wait for I/O.
         let result = read

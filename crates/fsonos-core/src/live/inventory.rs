@@ -1,6 +1,7 @@
 //! One background inventory survey, independent of playback read capacity.
 //! It owns hints and a result, never the live model or GENA subscriptions.
 
+use super::routes::CallbackFence;
 use super::{Engine, Model, bootstrap, progress};
 use crate::CoreError;
 use crate::inventory::Survey;
@@ -18,6 +19,7 @@ struct Pending {
     thread: JoinHandle<Result<Survey, CoreError>>,
     /// When it began reading: what it finds is the house as of then.
     started: Instant,
+    callbacks: Option<CallbackFence>,
 }
 
 #[derive(Default)]
@@ -71,6 +73,7 @@ impl Surveys {
                     cancelled,
                     thread,
                     started,
+                    callbacks: None,
                 });
             }
             Err(error) => {
@@ -93,7 +96,7 @@ impl Surveys {
         // Local callback repair must not wait for a stuck discovery call.
         // After sleep, a retained listener may also need all its leases back.
         self.maintain_listener(engine, model);
-        let Some(pending) = &self.pending else {
+        let Some(pending) = &mut self.pending else {
             return;
         };
         if engine.stop.load(Ordering::Acquire) || !pending.plan.current(&model.rec) {
@@ -102,14 +105,22 @@ impl Surveys {
         if !pending.thread.is_finished() {
             return;
         }
-        // The normal pump is bounded. Never let a completed survey overtake
-        // another already-buffered notification, including a newer topology.
-        if !engine.stop.load(Ordering::Acquire)
-            && let Some(events) = engine.next_event(model, Duration::ZERO)
-        {
-            progress::invalidate(model);
-            engine.publish(model, events);
-            return;
+        // The result is now frozen. Drain its finite callback prefix before
+        // checking the inventory epoch; later arrivals must not postpone a
+        // completed survey forever on a busy household.
+        if !engine.stop.load(Ordering::Acquire) && !pending.cancelled.load(Ordering::Acquire) {
+            let callbacks = pending
+                .callbacks
+                .get_or_insert_with(|| CallbackFence::capture(model.sink.as_ref()));
+            if !callbacks.drained(model.sink.as_ref(), &model.rec.subscriptions) {
+                if let Some(events) = engine.next_event(model, Duration::ZERO) {
+                    progress::invalidate(model);
+                    engine.publish(model, events);
+                }
+                if !callbacks.drained(model.sink.as_ref(), &model.rec.subscriptions) {
+                    return;
+                }
+            }
         }
         let Some(pending) = self.pending.take() else {
             return;

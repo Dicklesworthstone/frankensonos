@@ -618,6 +618,7 @@ fn a_failed_scan_invalidates_only_observations_older_than_its_start() {
     f.finish();
 }
 
+mod backlog;
 mod eventless;
 mod streaming;
 

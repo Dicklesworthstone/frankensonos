@@ -3,7 +3,7 @@
 //! listeners stay open briefly because a clip may still be fetched through one.
 
 use super::{EVENTLESS_RETRY, route_settled};
-use crate::events::{Subscriber, Want};
+use crate::events::{Subscriber, Subscriptions, Want};
 use fsonos_proto::ProtoError;
 use fsonos_proto::gena::Subscription;
 use fsonos_proto::net::{CallbackEvent, EventSink, Lan};
@@ -24,6 +24,90 @@ const RECEIVE_SLICE: Duration = Duration::from_millis(5);
 struct Listening {
     sink: EventSink,
     retired_at: Option<Instant>,
+    identity: Arc<()>,
+    received: Cell<u64>,
+}
+
+impl Listening {
+    fn new(sink: EventSink) -> Self {
+        Self {
+            sink,
+            retired_at: None,
+            identity: Arc::new(()),
+            received: Cell::new(0),
+        }
+    }
+
+    fn recv_event(&self, wait: Duration) -> Result<Option<CallbackEvent>, ProtoError> {
+        let event = self.sink.recv_event(wait)?;
+        if event.is_some() {
+            self.received.set(self.received.get().wrapping_add(1));
+        }
+        Ok(event)
+    }
+}
+
+struct Prefix {
+    listener: Arc<()>,
+    received: u64,
+    count: u64,
+}
+
+/// An immutable callback prefix, captured only after a read result is frozen.
+/// Each bounded FIFO must pass its own prefix before that result can publish.
+/// New arrivals cannot extend the wait, and a replacement socket cannot be
+/// mistaken for the listener whose prefix was captured.
+#[derive(Default)]
+pub(in crate::live) struct CallbackFence {
+    prefixes: Vec<Prefix>,
+    early: Option<Vec<Arc<()>>>,
+}
+
+impl CallbackFence {
+    pub(in crate::live) fn capture(listeners: Option<&Listeners>) -> Self {
+        let prefixes = listeners
+            .into_iter()
+            .flat_map(|listeners| &listeners.listening)
+            .filter_map(|entry| {
+                let count = u64::try_from(entry.sink.pending_events()).unwrap_or(u64::MAX);
+                (count > 0).then(|| Prefix {
+                    listener: Arc::clone(&entry.identity),
+                    received: entry.received.get(),
+                    count,
+                })
+            })
+            .collect();
+        Self {
+            prefixes,
+            early: None,
+        }
+    }
+
+    pub(in crate::live) fn drained(
+        &mut self,
+        listeners: Option<&Listeners>,
+        subscriptions: &Subscriptions,
+    ) -> bool {
+        let raw_drained = self.prefixes.iter().all(|prefix| {
+            listeners
+                .into_iter()
+                .flat_map(|listeners| &listeners.listening)
+                .find(|entry| Arc::ptr_eq(&entry.identity, &prefix.listener))
+                .is_none_or(|entry| {
+                    entry.received.get().wrapping_sub(prefix.received) >= prefix.count
+                })
+        });
+        if !raw_drained {
+            return false;
+        }
+        // Intake can retain a raw callback until its SUBSCRIBE reply adopts
+        // the SID. Once the original raw prefix is consumed, freeze the
+        // eligible retained prefix too. A later adoption cannot extend it.
+        let early = self
+            .early
+            .get_or_insert_with(|| subscriptions.early_prefix());
+        subscriptions.early_prefix_drained(early)
+    }
 }
 
 #[derive(Default)]
@@ -73,10 +157,7 @@ impl Listeners {
                     )
                 })
                 .collect(),
-            listening: vec![Listening {
-                sink,
-                retired_at: None,
-            }],
+            listening: vec![Listening::new(sink)],
             ..Self::default()
         }
     }
@@ -262,10 +343,7 @@ impl Listeners {
             };
             match opened {
                 Ok(sink) => {
-                    self.listening.push(Listening {
-                        sink,
-                        retired_at: None,
-                    });
+                    self.listening.push(Listening::new(sink));
                     self.failed.remove(&address);
                 }
                 Err(error) => {
@@ -296,9 +374,9 @@ impl Listeners {
     /// on its receiver directly. Closed listeners identify only their own route.
     pub(super) fn recv_event(&self, wait: Duration) -> Result<Option<CallbackEvent>, Closed> {
         if self.listening.len() == 1 {
-            let sink = &self.listening[0].sink;
-            return sink.recv_event(wait).map_err(|error| Closed {
-                local: sink.local_addr().ip(),
+            let entry = &self.listening[0];
+            return entry.recv_event(wait).map_err(|error| Closed {
+                local: entry.sink.local_addr().ip(),
                 error,
             });
         }
@@ -307,9 +385,9 @@ impl Listeners {
             let count = self.listening.len();
             for offset in 0..count {
                 let index = (self.next.get() + offset) % count;
-                let sink = &self.listening[index].sink;
-                let received = sink.recv_event(Duration::ZERO).map_err(|error| Closed {
-                    local: sink.local_addr().ip(),
+                let entry = &self.listening[index];
+                let received = entry.recv_event(Duration::ZERO).map_err(|error| Closed {
+                    local: entry.sink.local_addr().ip(),
                     error,
                 })?;
                 if received.is_some() {

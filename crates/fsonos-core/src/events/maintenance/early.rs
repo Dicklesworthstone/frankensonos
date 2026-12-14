@@ -120,9 +120,57 @@ impl Subscriptions {
             notify: notify.clone(),
             at: Instant::now(),
             bytes,
+            identity: Arc::new(()),
         });
         workers.early_bytes += bytes;
         true
+    }
+
+    /// The bounded prefix whose subscription is already adopted. Early
+    /// callbacks can be pruned or become eligible out of insertion order, so
+    /// identity tokens preserve the exact prefix without a FIFO count.
+    pub(crate) fn early_prefix(&self) -> Vec<Arc<()>> {
+        self.maintenance
+            .early
+            .iter()
+            .filter(|early| {
+                self.active
+                    .iter()
+                    .any(|active| active.sid == early.notify.sid)
+            })
+            .map(|early| Arc::clone(&early.identity))
+            .collect()
+    }
+
+    /// Replayed, expired, or superseded entries all complete their original
+    /// receipt. Later callbacks and later SID adoptions cannot extend it.
+    pub(crate) fn early_prefix_drained(&self, prefix: &[Arc<()>]) -> bool {
+        prefix.iter().all(|identity| {
+            !self
+                .maintenance
+                .early
+                .iter()
+                .any(|early| Arc::ptr_eq(identity, &early.identity))
+        })
+    }
+
+    /// Stage the same retained representation without racing SUBSCRIBE's
+    /// response in live-pump tests. Production uses bounded hold_early above.
+    #[cfg(test)]
+    pub(crate) fn enqueue_early_for_test(&mut self, notify: Notify) {
+        let bytes = notify.properties.iter().fold(
+            notify.sid.len() + notify.path.len(),
+            |size, (key, value)| size.saturating_add(key.len()).saturating_add(value.len()),
+        );
+        assert!(self.maintenance.early.len() < EARLY_COUNT);
+        assert!(bytes <= EARLY_BYTES.saturating_sub(self.maintenance.early_bytes));
+        self.maintenance.early.push_back(Early {
+            notify,
+            at: Instant::now(),
+            bytes,
+            identity: Arc::new(()),
+        });
+        self.maintenance.early_bytes += bytes;
     }
 
     pub(crate) fn take_early(&mut self) -> Option<Notify> {

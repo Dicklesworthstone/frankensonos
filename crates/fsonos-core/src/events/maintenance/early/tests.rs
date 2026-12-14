@@ -340,6 +340,50 @@ fn an_oversized_tail_is_not_retained_but_still_requests_full_state() {
 }
 
 #[test]
+fn an_early_prefix_tracks_replay_and_pruning_without_waiting_for_newer_entries() {
+    for pruned in [false, true] {
+        let mut f = Fixture::new(2);
+        let initial = f.begin();
+        assert!(f.subs.hold_early(&initial));
+        let first = f.volume(69, &initial.sid);
+        assert!(f.subs.hold_early(&first));
+        let before_adoption = f.subs.early_prefix();
+        assert!(before_adoption.is_empty());
+        f.adopt();
+        let prefix = f.subs.early_prefix();
+        assert_eq!(prefix.len(), 2);
+        assert!(!f.subs.early_prefix_drained(&prefix));
+        assert!(f.subs.early_prefix_drained(&before_adoption));
+
+        // Model a later adopted prefix while the original one is retained.
+        let later = f.volume(70, &initial.sid);
+        f.subs.enqueue_early_for_test(later);
+        let mut playback = Playback::default();
+        let replayed = f.subs.take_early().unwrap();
+        f.apply(&mut playback, &replayed);
+        assert!(!f.subs.early_prefix_drained(&prefix));
+        if pruned {
+            // The same event arrived directly before its retained copy.
+            f.apply(&mut playback, &first);
+            f.subs
+                .maintenance
+                .prune_early(&mut f.subs.active, Instant::now());
+        } else {
+            let replayed = f.subs.take_early().unwrap();
+            f.apply(&mut playback, &replayed);
+        }
+        assert!(f.subs.early_prefix_drained(&prefix));
+        assert_eq!(f.subs.early_prefix().len(), 1);
+        assert!(!f.subs.early_prefix_drained(&f.subs.early_prefix()));
+        let replayed = f.subs.take_early().unwrap();
+        assert_eq!(replayed.seq, 2);
+        f.apply(&mut playback, &replayed);
+        assert_eq!(playback.of(&f.want.player).unwrap().volume, Some(70));
+        f.finish();
+    }
+}
+
+#[test]
 fn expiry_before_adoption_leaves_loss_evidence_and_frees_space_immediately() {
     let mut f = Fixture::new(2);
     let initial = f.begin();

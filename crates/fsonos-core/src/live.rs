@@ -48,6 +48,8 @@ mod routes;
 
 #[cfg(test)]
 mod eventless_tests;
+#[cfg(test)]
+mod test_callbacks;
 
 /// How [`Live`] runs.
 #[derive(Clone)]

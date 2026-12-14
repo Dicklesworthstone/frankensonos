@@ -1,14 +1,15 @@
 //! Exercise the actual callback listener and event pump, not only read-worker
 //! scheduling. Unknown SIDs below are synthetic traffic on localhost only.
 
+use super::super::{MAX_READS, complete};
 use super::{Fixture, WAIT, wait_for};
 use crate::events::{Service, Want};
 use crate::live::pump;
+use crate::live::test_callbacks::queue_unrouted_event;
 use fsonos_proto::control::{seek_position, set_volume};
-use fsonos_proto::net::EventSink;
+use fsonos_proto::net::{CallbackEvent, EventSink};
 use fsonos_sim::GenaEvent;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -62,29 +63,167 @@ fn listen(fixture: &mut Fixture, services: &[(usize, Service)], now: Instant) {
     }
 }
 
-/// Valid callback envelopes for an unknown subscription occupy intake but
-/// cannot alter the playback baseline. A real seek waits behind this burst.
-fn queue_unrouted_event(address: SocketAddr, sequence: u32) {
-    let body = "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">\
-                <e:property><Unused>ignored</Unused></e:property></e:propertyset>";
-    let mut stream = TcpStream::connect_timeout(&address, WAIT).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
-    stream.set_write_timeout(Some(WAIT)).unwrap();
-    write!(
-        stream,
-        "NOTIFY /AVTransport HTTP/1.1\r\nHost: {address}\r\n\
-         NT: upnp:event\r\nNTS: upnp:propchange\r\n\
-         SID: uuid:discarded-for-backlog-test\r\nSEQ: {sequence}\r\n\
-         Content-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len(),
-    )
-    .unwrap();
-    let mut status = String::new();
-    BufReader::new(stream).read_line(&mut status).unwrap();
-    assert!(
-        status.contains(" 200 "),
-        "callback refused test event: {status}"
-    );
+#[test]
+fn continuous_callback_backlog_releases_finished_reads_for_the_fifth_room() {
+    for generation in [1, 2] {
+        let mut fixture = Fixture::new(generation, true);
+        let services: Vec<_> = (0..5)
+            .map(|index| (index, Service::RenderingControl))
+            .collect();
+        listen(&mut fixture, &services, Instant::now());
+        let calls = fixture.sim.soap_log().len();
+        for index in 0..MAX_READS {
+            fixture.launch(index);
+        }
+        wait_for(|| fixture.transport.gate.entered.load(Ordering::Acquire) == MAX_READS);
+        fixture.release();
+        wait_for(|| {
+            fixture
+                .model
+                .progress
+                .reads
+                .pending
+                .iter()
+                .all(|read| read.thread.is_finished())
+        });
+        let address = fixture.model.sink.as_ref().unwrap().local_addr();
+        for sequence in 0..320 {
+            queue_unrouted_event(address, sequence);
+        }
+        let deadline = Instant::now() + WAIT;
+        let mut sequence = 320;
+        loop {
+            pump::turn(&fixture.engine, &mut fixture.model);
+            if fixture.players.iter().all(|(player, _)| {
+                fixture
+                    .model
+                    .playback
+                    .of(player)
+                    .and_then(|state| state.position_at(Instant::now()))
+                    == Some(41)
+            }) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "finished reads retained all worker slots"
+            );
+            // Replace the pump's 256-event burst and two final receives.
+            // The original empty-inbox gate can never recover in this stream.
+            for _ in 0..258 {
+                queue_unrouted_event(address, sequence);
+                sequence += 1;
+            }
+        }
+        assert!(
+            fixture
+                .model
+                .sink
+                .as_ref()
+                .unwrap()
+                .recv_event(Duration::ZERO)
+                .unwrap()
+                .is_some(),
+            "recovery must finish before the continuously replenished inbox empties"
+        );
+        assert!(
+            fixture.sim.soap_log()[calls..]
+                .iter()
+                .all(|call| call.action.starts_with("Get"))
+        );
+        fixture.engine.stop.store(true, Ordering::Release);
+        fixture.engine.release(&mut fixture.model);
+        fixture.finish();
+    }
+}
+
+#[test]
+fn a_finished_read_waits_for_an_adopted_prefix_after_the_raw_callbacks_drain() {
+    fn retain_next(fixture: &mut Fixture) {
+        let Some(CallbackEvent::Notify(notify)) = fixture
+            .model
+            .sink
+            .as_ref()
+            .unwrap()
+            .recv_event(WAIT)
+            .unwrap()
+        else {
+            panic!("expected a real simulator callback");
+        };
+        fixture
+            .model
+            .rec
+            .subscriptions
+            .enqueue_early_for_test(notify);
+    }
+
+    for generation in [1, 2] {
+        let mut fixture = Fixture::new(generation, false);
+        listen(
+            &mut fixture,
+            &[(0, Service::AvTransport), (1, Service::RenderingControl)],
+            Instant::now(),
+        );
+        let player = fixture.players[0].0.clone();
+        fixture.launch(0);
+        fixture.release();
+        wait_for(|| fixture.model.progress.reads.pending[0].thread.is_finished());
+        let before = fixture.model.playback.of(&player).unwrap().clone();
+        let address = fixture.model.sink.as_ref().unwrap().local_addr();
+        for sequence in 0..4 {
+            queue_unrouted_event(address, sequence);
+        }
+        complete(&fixture.engine, &mut fixture.model);
+        assert!(fixture.model.progress.reads.contains(&player));
+        for _ in 0..4 {
+            let events = fixture
+                .engine
+                .next_event(&mut fixture.model, Duration::ZERO)
+                .unwrap();
+            fixture.engine.publish(&fixture.model, events);
+        }
+        // Model callbacks retained before SUBSCRIBE acknowledged its SID,
+        // then made eligible during the final raw-prefix drain. The seek is
+        // behind unrelated rendering callbacks in the adopted prefix.
+        for volume in [29, 30] {
+            set_volume(&*fixture.engine.lan, fixture.players[1].1, volume).unwrap();
+            retain_next(&mut fixture);
+        }
+        seek_position(&*fixture.engine.lan, fixture.players[0].1, 17).unwrap();
+        retain_next(&mut fixture);
+        let calls = fixture.sim.soap_log().len();
+        for _ in 0..2 {
+            complete(&fixture.engine, &mut fixture.model);
+            assert_eq!(fixture.model.playback.of(&player), Some(&before));
+            assert!(fixture.model.progress.reads.contains(&player));
+            let events = fixture
+                .engine
+                .next_event(&mut fixture.model, Duration::ZERO)
+                .unwrap();
+            fixture.engine.publish(&fixture.model, events);
+        }
+        complete(&fixture.engine, &mut fixture.model);
+        assert_eq!(fixture.model.playback.of(&player), Some(&before));
+        assert!(fixture.model.progress.reads.contains(&player));
+        wait_for(|| {
+            pump::turn(&fixture.engine, &mut fixture.model);
+            fixture
+                .model
+                .playback
+                .of(&player)
+                .unwrap()
+                .position_at(Instant::now())
+                == Some(17)
+        });
+        assert!(
+            fixture.sim.soap_log()[calls..]
+                .iter()
+                .all(|call| call.action.starts_with("Get"))
+        );
+        fixture.engine.stop.store(true, Ordering::Release);
+        fixture.engine.release(&mut fixture.model);
+        fixture.finish();
+    }
 }
 
 #[test]

@@ -134,6 +134,11 @@ impl Drop for Sender {
 }
 
 impl Receiver {
+    pub(super) fn pending_events(&self) -> usize {
+        let state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.queue.len() + usize::from(state.lagged)
+    }
+
     pub(super) fn recv_timeout(&self, wait: Duration) -> Result<CallbackEvent, RecvTimeoutError> {
         let started = Instant::now();
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);

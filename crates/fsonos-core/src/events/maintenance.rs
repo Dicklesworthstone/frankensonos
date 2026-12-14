@@ -172,6 +172,7 @@ struct Early {
     notify: Notify,
     at: Instant,
     bytes: usize,
+    identity: Arc<()>,
 }
 
 #[derive(Default)]

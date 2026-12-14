@@ -6,6 +6,7 @@
 use super::{Engine, Model, observation};
 use crate::events::{Service, wanted};
 use crate::live::LiveEvent;
+use crate::live::routes::CallbackFence;
 use crate::playback::{Changes, EventSource, Playback, PlaybackObservation, Stamp};
 use crate::reconcile::Health;
 use fsonos_proto::control::get_group_volume;
@@ -82,6 +83,15 @@ struct Sample {
     mode: Part<PlayMode>,
 }
 
+impl Sample {
+    fn is_empty(&self) -> bool {
+        matches!(&self.levels, Ok(None))
+            && matches!(&self.transport, Ok(None))
+            && matches!(&self.group_volume, Ok(None))
+            && matches!(&self.mode, Ok(None))
+    }
+}
+
 fn one<T>(stopping: &impl Fn() -> bool, read: impl FnOnce() -> Result<T, ProtoError>) -> Part<T> {
     if stopping() {
         return Ok(None);
@@ -137,6 +147,7 @@ struct Pending {
     cancelled: Arc<AtomicBool>,
     sample: Arc<Mutex<Sample>>,
     thread: JoinHandle<()>,
+    buffered: Option<(Sample, CallbackFence)>,
 }
 
 #[derive(Default)]
@@ -259,6 +270,7 @@ pub(super) fn start_next(engine: &Engine, model: &mut Model) -> bool {
             cancelled,
             sample,
             thread,
+            buffered: None,
         }),
         Err(error) => {
             // Match an ordinary failed survey read: the next survey retries.
@@ -346,16 +358,37 @@ pub(super) fn complete(engine: &Engine, model: &mut Model) {
         // Check before taking the mailbox: if finished, all final parts are
         // visible. A worker finishing after this check is reaped next turn.
         let finished = pending.thread.is_finished();
-        let sample = std::mem::take(
-            &mut *pending
-                .sample
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        if !pending.cancelled.load(Ordering::Acquire) && !engine.stop.load(Ordering::Acquire) {
-            apply(model, &mut pending, sample, &mut events);
+        if pending.cancelled.load(Ordering::Acquire) || engine.stop.load(Ordering::Acquire) {
+            pending.buffered = None;
+        } else {
+            if pending.buffered.as_mut().is_some_and(|(_, callbacks)| {
+                !callbacks.drained(model.sink.as_ref(), &model.rec.subscriptions)
+            }) {
+                model.progress.sweep.pending.push(pending);
+                continue;
+            }
+            if let Some((sample, _)) = pending.buffered.take() {
+                apply(model, &mut pending, sample, &mut events);
+            }
+            // Freeze available service replies before taking their prefix.
+            // Replies arriving later need their own fence, even if a previous
+            // part from this worker has already been accepted.
+            let sample = std::mem::take(
+                &mut *pending
+                    .sample
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            if !sample.is_empty() {
+                let mut callbacks = CallbackFence::capture(model.sink.as_ref());
+                if callbacks.drained(model.sink.as_ref(), &model.rec.subscriptions) {
+                    apply(model, &mut pending, sample, &mut events);
+                } else {
+                    pending.buffered = Some((sample, callbacks));
+                }
+            }
         }
-        if finished {
+        if finished && pending.buffered.is_none() {
             if pending.thread.join().is_err() {
                 tracing::warn!("survey read worker panicked; retaining completed services");
             }
