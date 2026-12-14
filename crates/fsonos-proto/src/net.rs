@@ -957,6 +957,10 @@ fn query_socket(iface: Option<Ipv4Addr>) -> Result<UdpSocket, ProtoError> {
 trait QueryReplies: Default {
     fn receive(&mut self, datagram: &[u8], elapsed: Duration) -> Vec<Vec<u8>>;
 
+    /// Retain independent replies by default when a receive operation fails.
+    /// A protocol with link-scoped state can discard that state instead.
+    fn receive_failed(&mut self) {}
+
     fn poll(&mut self, _elapsed: Duration) -> Vec<Vec<u8>> {
         Vec::new()
     }
@@ -981,6 +985,10 @@ impl QueryReplies for Vec<Advert> {
 impl QueryReplies for mdns::Discovery {
     fn receive(&mut self, datagram: &[u8], elapsed: Duration) -> Vec<Vec<u8>> {
         mdns::Discovery::receive(self, datagram, elapsed)
+    }
+
+    fn receive_failed(&mut self) {
+        *self = Self::default();
     }
 
     fn poll(&mut self, elapsed: Duration) -> Vec<Vec<u8>> {
@@ -1038,9 +1046,12 @@ async fn collect_replies<T: QueryReplies>(
                 let queries = collected.receive(&buf[..n], started.elapsed());
                 send_queries(&mut socket, target, started, wait, queries).await;
             }
-            // A socket whose link dropped mid-survey contributes what it
-            // collected; the other interfaces' halves decide the survey.
-            Ok(Err(_)) => return (collected, started.elapsed()),
+            // mDNS retires this failed socket's observations; independent
+            // SSDP locations remain usable. Other query sockets continue.
+            Ok(Err(_)) => {
+                collected.receive_failed();
+                return (collected, started.elapsed());
+            }
             Err(_) => {}
         }
     }
@@ -1151,9 +1162,8 @@ async fn mdns_search(
 }
 
 fn finish_mdns_scopes(scopes: Vec<(mdns::Discovery, Duration)>) -> Vec<mdns::SonosAdvert> {
-    // Every link uses the same survey clock. A socket that failed early still
-    // ages while the other links finish, so its records must expire at the
-    // completed survey's time rather than the time that socket stopped.
+    // Every link uses the same survey clock. Age all surviving observations
+    // to the completed survey's time, even when a socket stopped earlier.
     let finished = scopes
         .iter()
         .map(|(_, elapsed)| *elapsed)
@@ -2193,6 +2203,60 @@ fn mdns_goodbyes_and_addresses_are_local_to_the_query_link() {
         mdns_adverts_by_link(vec![expected.clone(), collect(&[other, goodbye])]),
         expected
     );
+}
+
+#[test]
+fn receive_errors_withdraw_mdns_scope_but_preserve_ssdp_replies() {
+    let fixture = include_bytes!("../tests/fixtures/mdns_response_s2.bin");
+    let mut message = franken_dns::decode(fixture).unwrap();
+    for record in message
+        .answers
+        .iter_mut()
+        .chain(&mut message.authorities)
+        .chain(&mut message.additionals)
+    {
+        if let franken_dns::RecordData::A(address) = &mut record.data {
+            *address = Ipv4Addr::new(198, 51, 100, 99);
+        }
+    }
+    let other = franken_dns::encode(&message).unwrap();
+    let scope = |packet: &[u8]| {
+        let mut discovery = mdns::Discovery::default();
+        QueryReplies::receive(&mut discovery, packet, Duration::ZERO);
+        discovery
+    };
+    let completed = Duration::from_secs(2);
+    let expected = scope(fixture).finish(completed);
+    let on_other = scope(&other).finish(completed);
+    assert_eq!(expected.len(), 1);
+    assert_ne!(expected[0].addr, on_other[0].addr);
+
+    let mut failed = scope(&other);
+    assert!(QueryReplies::next_deadline(&failed).is_some());
+    QueryReplies::poll(&mut failed, Duration::from_secs(1));
+    QueryReplies::receive_failed(&mut failed);
+    assert_eq!(
+        finish_mdns_scopes(vec![
+            (scope(fixture), completed),
+            (failed, Duration::from_secs(1)),
+        ]),
+        expected
+    );
+    let mut failed = scope(fixture);
+    QueryReplies::receive_failed(&mut failed);
+    assert!(finish_mdns_scopes(vec![(failed, completed)]).is_empty());
+
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.77:1400/xml/device_description.xml\r\nST: {}\r\n\r\n",
+        ssdp::SONOS_ST
+    );
+    let mut adverts = Vec::<Advert>::new();
+    QueryReplies::receive(&mut adverts, reply.as_bytes(), Duration::ZERO);
+    assert_eq!(adverts.len(), 1);
+    let location = adverts[0].location.clone();
+    QueryReplies::receive_failed(&mut adverts);
+    assert_eq!(adverts.len(), 1);
+    assert_eq!(adverts[0].location, location);
 }
 
 #[test]

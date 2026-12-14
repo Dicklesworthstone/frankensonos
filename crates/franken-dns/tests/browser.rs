@@ -330,16 +330,55 @@ fn cache_flush_replaces_the_old_rrset_after_grace_and_preserves_every_packet_mem
             .ingest(0, &packet(records), Duration::from_millis(2500))
             .unwrap(),
     );
-    // Repeated announcements cannot keep extending the old record's grace.
-    assert_eq!(forward.next_expiry(), Some(seconds(3)));
+    // The whole burst gets one second for a bridged peer to rescue an old
+    // member, measured from the latest packet (RFC 6762 section 10.2).
+    assert_eq!(forward.next_expiry(), Some(Duration::from_millis(3500)));
+    no_events(&forward.advance(seconds(3)).unwrap());
     assert!(matches!(
-        forward.advance(seconds(3)).unwrap().as_slice(),
+        forward
+            .advance(Duration::from_millis(3500))
+            .unwrap()
+            .as_slice(),
         [Event::Changed { .. }]
     ));
-    reverse.advance(seconds(3)).unwrap();
+    reverse.advance(Duration::from_millis(3500)).unwrap();
     assert_eq!(snapshot(&forward), snapshot(&reverse));
     assert_eq!(ips(&forward), vec![ipv4(2), ipv4(3)]);
     no_events(&forward.advance(seconds(4)).unwrap());
+}
+
+#[test]
+fn cache_flush_allows_rescue_for_one_second_after_the_last_burst_packet() {
+    for old_ttl in [3, 120] {
+        let mut browser = browser();
+        let mut records = complete("Rescue._example._tcp.local", "rescue.local", 1);
+        records[2].ttl = old_ttl;
+        browser.ingest(0, &packet(records), seconds(0)).unwrap();
+        browser
+            .ingest(0, &packet(vec![a("rescue.local", 2)]), seconds(2))
+            .unwrap();
+        browser
+            .ingest(
+                0,
+                &packet(vec![a("rescue.local", 3)]),
+                Duration::from_millis(2500),
+            )
+            .unwrap();
+        assert_eq!(browser.next_expiry(), Some(Duration::from_millis(3500)));
+        no_events(&browser.advance(seconds(3)).unwrap());
+        assert_eq!(ips(&browser), vec![ipv4(1), ipv4(2), ipv4(3)]);
+
+        let mut rescue = a("rescue.local", 1);
+        rescue.cache_flush = false;
+        no_events(
+            &browser
+                .ingest(0, &packet(vec![rescue]), Duration::from_millis(3250))
+                .unwrap(),
+        );
+        no_events(&browser.advance(Duration::from_millis(3500)).unwrap());
+        assert_eq!(ips(&browser), vec![ipv4(1), ipv4(2), ipv4(3)]);
+        assert_eq!(browser.records(0).count(), 5);
+    }
 }
 
 #[test]

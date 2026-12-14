@@ -440,7 +440,7 @@ fn cache_records<'a>(
             && incoming.get(key).is_none_or(|record| record.ttl == 0)
             && now.saturating_sub(entry.received_at) > GRACE
         {
-            entry.expires_at = entry.expires_at.min(deadline(now, 1)?);
+            entry.expires_at = deadline(now, 1)?;
         }
     }
     for (key, entry) in incoming {

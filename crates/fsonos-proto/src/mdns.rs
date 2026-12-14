@@ -55,6 +55,8 @@ pub enum RecordData {
 }
 
 /// One resource record from the answer/authority/additional sections.
+/// Names use reversible DNS escapes so literal dots and binary labels retain
+/// their identity. [`SonosAdvert::instance`] is the readable UTF-8 projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     pub name: String,
@@ -78,14 +80,29 @@ const TYPE_PTR: u16 = 12;
 const TYPE_TXT: u16 = 16;
 const TYPE_SRV: u16 = 33;
 
-/// The legacy Sonos-facing text projection of a DNS name. General DNS users
-/// should use `franken_dns::Name`, which preserves label boundaries and bytes.
+/// A reversible DNS identity for matching records. Displayed room names are
+/// decoded separately; literal dots, backslashes and binary bytes must never
+/// collapse distinct DNS labels into the same lookup key.
 fn text_name(name: &franken_dns::Name) -> String {
-    name.labels()
-        .iter()
-        .map(|label| String::from_utf8_lossy(label))
-        .collect::<Vec<_>>()
-        .join(".")
+    if name.is_root() {
+        String::new()
+    } else {
+        name.to_string()
+    }
+}
+
+fn readable_instance(identity: &str) -> String {
+    identity
+        .parse::<franken_dns::Name>()
+        .ok()
+        .and_then(|name| {
+            name.labels()
+                .iter()
+                .map(|label| std::str::from_utf8(label).ok())
+                .collect::<Option<Vec<_>>>()
+                .map(|labels| labels.join("."))
+        })
+        .unwrap_or_else(|| identity.to_owned())
 }
 
 /// Preserve the existing Sonos text model at the shared codec/cache boundary.
@@ -237,6 +254,43 @@ pub fn sonos_adverts(msg: &DnsMessage) -> Vec<SonosAdvert> {
     sonos_adverts_from_records(&msg.records)
 }
 
+fn same_record_data(left: &RecordData, right: &RecordData) -> bool {
+    match (left, right) {
+        (RecordData::Ptr(left), RecordData::Ptr(right)) => left.eq_ignore_ascii_case(right),
+        (
+            RecordData::Srv {
+                port: left_port,
+                target: left_target,
+            },
+            RecordData::Srv {
+                port: right_port,
+                target: right_target,
+            },
+        ) => left_port == right_port && left_target.eq_ignore_ascii_case(right_target),
+        _ => left == right,
+    }
+}
+
+// A goodbye for an old address must not erase a newer address on the
+// same hostname. Record identity includes the RDATA, not just name/type.
+fn latest_live_record<'a>(records: &'a [Record], name: &str, rr_type: u16) -> Option<&'a Record> {
+    records
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(index, record)| {
+            record.ttl > 0
+                && record.rr_type == rr_type
+                && record.name.eq_ignore_ascii_case(name)
+                && !records[index + 1..].iter().any(|later| {
+                    later.rr_type == rr_type
+                        && later.name.eq_ignore_ascii_case(name)
+                        && same_record_data(&record.data, &later.data)
+                })
+        })
+        .map(|(_, record)| record)
+}
+
 /// Resolve the PTR, SRV, TXT and A records collected during a discovery
 /// window. DNS-SD is not obliged to send those records in one datagram, or
 /// in any particular order. A PTR-only response can therefore be completed
@@ -248,44 +302,7 @@ pub fn sonos_adverts(msg: &DnsMessage) -> Vec<SonosAdvert> {
 /// elapsed TTLs, cache-flush replacement and the one-second goodbye grace.
 #[must_use]
 pub fn sonos_adverts_from_records(records: &[Record]) -> Vec<SonosAdvert> {
-    fn same_data(left: &RecordData, right: &RecordData) -> bool {
-        match (left, right) {
-            (RecordData::Ptr(left), RecordData::Ptr(right)) => left.eq_ignore_ascii_case(right),
-            (
-                RecordData::Srv {
-                    port: left_port,
-                    target: left_target,
-                },
-                RecordData::Srv {
-                    port: right_port,
-                    target: right_target,
-                },
-            ) => left_port == right_port && left_target.eq_ignore_ascii_case(right_target),
-            _ => left == right,
-        }
-    }
-
-    // A goodbye for an old address must not erase a newer address on the
-    // same hostname. Record identity includes the RDATA, not just name/type.
-    fn latest<'a>(records: &'a [Record], name: &str, rr_type: u16) -> Option<&'a Record> {
-        records
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(index, record)| {
-                record.ttl > 0
-                    && record.rr_type == rr_type
-                    && record.name.eq_ignore_ascii_case(name)
-                    && !records[index + 1..].iter().any(|later| {
-                        later.rr_type == rr_type
-                            && later.name.eq_ignore_ascii_case(name)
-                            && same_data(&record.data, &later.data)
-                    })
-            })
-            .map(|(_, record)| record)
-    }
-
-    let mut out: Vec<SonosAdvert> = Vec::new();
+    let mut out: Vec<(String, SonosAdvert)> = Vec::new();
     for rec in records {
         let RecordData::Ptr(instance) = &rec.data else {
             continue;
@@ -295,14 +312,14 @@ pub fn sonos_adverts_from_records(records: &[Record]) -> Vec<SonosAdvert> {
         }
         let bare = strip_service_domain(instance);
         if rec.ttl == 0 {
-            out.retain(|ad| !ad.instance.eq_ignore_ascii_case(bare));
+            out.retain(|(key, _)| !key.eq_ignore_ascii_case(bare));
             continue;
         }
-        if out.iter().any(|ad| ad.instance.eq_ignore_ascii_case(bare)) {
+        if out.iter().any(|(key, _)| key.eq_ignore_ascii_case(bare)) {
             continue;
         }
         let mut advert = SonosAdvert {
-            instance: bare.to_string(),
+            instance: readable_instance(bare),
             uuid: None,
             household: None,
             boot_seq: None,
@@ -315,19 +332,19 @@ pub fn sonos_adverts_from_records(records: &[Record]) -> Vec<SonosAdvert> {
         // packet. Locate the SRV target first, then its A record, without
         // relying on the order in which either appeared on the wire. A
         // goodbye as the latest record of either kind leaves the value empty.
-        if let Some(srv) = latest(records, instance, TYPE_SRV)
+        if let Some(srv) = latest_live_record(records, instance, TYPE_SRV)
             && srv.ttl > 0
             && let RecordData::Srv { port, target } = &srv.data
         {
             advert.port = Some(*port);
-            if let Some(a) = latest(records, target, TYPE_A)
+            if let Some(a) = latest_live_record(records, target, TYPE_A)
                 && a.ttl > 0
                 && let RecordData::A(addr) = &a.data
             {
                 advert.addr = Some(*addr);
             }
         }
-        if let Some(txt) = latest(records, instance, TYPE_TXT)
+        if let Some(txt) = latest_live_record(records, instance, TYPE_TXT)
             && txt.ttl > 0
             && let RecordData::Txt(txts) = &txt.data
         {
@@ -346,9 +363,9 @@ pub fn sonos_adverts_from_records(records: &[Record]) -> Vec<SonosAdvert> {
         if advert.uuid.is_none() {
             advert.uuid = uuid_from_instance(&advert.instance);
         }
-        out.push(advert);
+        out.push((bare.to_owned(), advert));
     }
-    out
+    out.into_iter().map(|(_, advert)| advert).collect()
 }
 
 /// Strip the `._sonos._tcp.local` service suffix from an instance FQDN
@@ -360,7 +377,15 @@ pub fn sonos_adverts_from_records(records: &[Record]) -> Vec<SonosAdvert> {
 fn strip_service_domain(name: &str) -> &str {
     const SUFFIX: &str = "._sonos._tcp.local";
     let bytes = name.as_bytes();
+    let cut = bytes.len().saturating_sub(SUFFIX.len());
+    let separator_is_unescaped = bytes[..cut]
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte == b'\\')
+        .count()
+        .is_multiple_of(2);
     if bytes.len() > SUFFIX.len()
+        && separator_is_unescaped
         && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX.as_bytes())
     {
         &name[..name.len() - SUFFIX.len()]
@@ -1136,5 +1161,99 @@ mod tests {
         assert_eq!(found[0].addr, Some(Ipv4Addr::new(192, 0, 2, 200)));
         assert_eq!(found[0].port, Some(1443));
         assert_eq!(found[0].boot_seq, Some(10));
+    }
+    #[test]
+    fn dotted_instance_labels_keep_identity_and_readable_room_names() {
+        let wire = build_response(
+            "Desk.Office._sonos._tcp.local",
+            &["vers=1"],
+            1443,
+            [192, 0, 2, 22],
+        );
+        let mut message = franken_dns::decode(&wire).unwrap();
+        let literal_dot = franken_dns::Name::from_labels([
+            b"Desk.Office".as_slice(),
+            b"_sonos",
+            b"_tcp",
+            b"local",
+        ])
+        .unwrap();
+        message.answers[0].data = franken_dns::RecordData::Ptr(literal_dot.clone());
+        // The PTR has one dotted instance label; the SRV/TXT have two labels.
+        // These distinct DNS identities must not resolve each other.
+        let records = parse_message(&franken_dns::encode(&message).unwrap())
+            .unwrap()
+            .records;
+        let adverts = sonos_adverts_from_records(&records);
+        assert_eq!(adverts.len(), 1);
+        assert_eq!(adverts[0].instance, "Desk.Office");
+        assert_eq!(adverts[0].port, None);
+        assert_eq!(adverts[0].addr, None);
+
+        message.additionals[0].name = literal_dot.clone();
+        message.additionals[1].name = literal_dot;
+        let response = parse_message(&franken_dns::encode(&message).unwrap()).unwrap();
+        let mut records = response.records.clone();
+        records.extend(response.records.clone());
+        let adverts = sonos_adverts_from_records(&records);
+        assert_eq!(adverts.len(), 1, "duplicates retain DNS identity");
+        assert_eq!(adverts[0].instance, "Desk.Office");
+        assert_eq!(adverts[0].port, Some(1443));
+        assert_eq!(adverts[0].addr, Some(Ipv4Addr::new(192, 0, 2, 22)));
+        let mut goodbye = response.records[0].clone();
+        goodbye.ttl = 0;
+        records.push(goodbye);
+        assert!(sonos_adverts_from_records(&records).is_empty());
+    }
+
+    #[test]
+    fn binary_labels_do_not_merge_through_replacement_characters() {
+        let names = [
+            vec![0x80],
+            vec![0x81],
+            "Küche.Wohn\\Raum".as_bytes().to_vec(),
+        ];
+        let message = franken_dns::Message {
+            flags: 0x8400,
+            answers: names
+                .into_iter()
+                .map(|label| franken_dns::Record {
+                    name: franken_dns::Name::from_dotted(SONOS_SERVICE).unwrap(),
+                    class: franken_dns::CLASS_IN,
+                    cache_flush: false,
+                    ttl: 120,
+                    data: franken_dns::RecordData::Ptr(
+                        franken_dns::Name::from_labels([
+                            label,
+                            b"_sonos".to_vec(),
+                            b"_tcp".to_vec(),
+                            b"local".to_vec(),
+                        ])
+                        .unwrap(),
+                    ),
+                })
+                .collect(),
+            ..franken_dns::Message::default()
+        };
+        let response = parse_message(&franken_dns::encode(&message).unwrap()).unwrap();
+        let adverts = sonos_adverts(&response);
+        assert_eq!(adverts.len(), 3);
+        assert_eq!(adverts[0].instance, r"\128");
+        assert_eq!(adverts[1].instance, r"\129");
+        assert_eq!(adverts[2].instance, "Küche.Wohn\\Raum");
+        let mut records = response.records;
+        let mut goodbye = records[0].clone();
+        goodbye.ttl = 0;
+        records.push(goodbye);
+        assert_eq!(sonos_adverts_from_records(&records), adverts[1..]);
+    }
+
+    #[test]
+    fn a_service_suffix_starts_at_an_unescaped_label_separator() {
+        assert_eq!(
+            strip_service_domain(r"Room\._sonos._tcp.local"),
+            r"Room\._sonos._tcp.local"
+        );
+        assert_eq!(strip_service_domain(r"Room\\._sonos._tcp.local"), r"Room\\");
     }
 }

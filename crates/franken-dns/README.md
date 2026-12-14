@@ -55,9 +55,11 @@ its observations immediately.
   whole seconds at the last accepted time; the cache-flush flag is cleared.
 - Duplicate positive records refresh their TTL. An exact TTL-zero goodbye gets
   one second of grace and can be rescued by a positive announcement. Cache flush
-  expires absent members of the same name/class/type after one second, preserving
-  other members in the same packet and records received within the preceding
-  second. Different links never flush or withdraw each other's records.
+  expires absent members of the same name/class/type one second after the last
+  packet in an announcement burst, preserving other members in the same packet
+  and records received within the preceding second. A later burst packet grants
+  a fresh rescue interval, as required by [RFC 6762 section 10.2](https://www.rfc-editor.org/rfc/rfc6762#section-10.2).
+  Different links never flush or withdraw each other's records.
 
 Only IN-class PTR, SRV, TXT, A, and AAAA records in successful, untruncated
 standard responses enter discovery. Query known answers and unsupported record
@@ -128,3 +130,17 @@ cargo test --locked -p franken-dns
 cargo clippy --locked -p franken-dns --all-targets -- -D warnings
 cargo test --locked --manifest-path crates/franken-dns/tests/consumer/Cargo.toml
 ```
+
+## Sonos transport integration
+
+Each Sonos query socket owns its active discovery driver. A receive failure
+withdraws that socket's mDNS sightings; a normal timeout retains observations
+still live at the common survey completion time. Other query sockets continue
+independently. The transport pins multicast egress but does not inspect ingress
+interface metadata, so query-socket scopes rely on the caller's transport
+admission rather than kernel-verified receiving-interface identity.
+
+The Sonos compatibility record model uses reversible escaped DNS names for
+matching, duplicate suppression and goodbye handling. Readable UTF-8 instance
+labels are projected separately; literal dots, backslashes and binary labels
+cannot silently collapse distinct record identities.
