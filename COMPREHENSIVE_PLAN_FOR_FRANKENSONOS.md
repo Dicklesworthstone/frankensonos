@@ -2375,6 +2375,13 @@ an undo boundary; a coordinator-only handover remains undoable. Coordinator
 and address recovery still share one retry budget, and partially completed
 operations are not restarted. See [`docs/COMMAND_RECOVERY.md`](docs/COMMAND_RECOVERY.md).
 
+Coordinator-retry topology reads retain verified endpoints when Location lags.
+When another group member witnesses a handover, a mismatched leader address gets
+its own bounded proof: the complete household view must agree except for that
+leader's Location. Failed destination proof preserves the original inventory
+and command failure. S1/S2 regressions cover persistent lag, Location catch-up,
+requests naming another member, real address moves and conflicting evidence.
+
 Native saved-playlist and My Sonos favorite operations also use the shared
 verified endpoint repair when discovery finds a new address before topology
 updates its Location. Catalog reads, saves, selections and edits retain the

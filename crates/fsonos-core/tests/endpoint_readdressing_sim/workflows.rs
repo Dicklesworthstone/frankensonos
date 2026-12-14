@@ -154,6 +154,7 @@ fn queue_replacement_keeps_a_complete_undo_across_lagging_location_reads() {
         soap::seek_track(&lan, f.host, 2).unwrap();
         soap::seek_position(&lan, f.host, 17).unwrap();
         set_play_mode(&lan, f.host, PlayMode::RepeatAll).unwrap();
+        soap::play(&lan, f.host).unwrap();
         soap::pause(&lan, f.host).unwrap();
         let pending = actions::capture_queue_undo(&t, &houses, &f.target, 100).unwrap();
         let receipt = control::play_spotify_tracks_with_receipt(

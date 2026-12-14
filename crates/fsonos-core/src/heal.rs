@@ -9,7 +9,7 @@
 
 use crate::inventory::survey_known;
 use crate::{CoreError, HouseholdState, control};
-use fsonos_proto::topology::get_zone_group_state;
+use fsonos_proto::topology::ZoneGroupState;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::PlayerId;
 use std::collections::HashSet;
@@ -138,8 +138,8 @@ where
 /// topology is refreshed and the command retried once
 /// only if the coordinator really moved; otherwise the fault stands. If the
 /// member cannot answer topology, try its household peers, never another
-/// household. Each address is read at most once; only a confirmed new
-/// coordinator receives a second command.
+/// household. Each household witness is considered once. A coordinator address
+/// mismatch adds at most two bounded endpoint proofs before the single retry.
 pub fn on_coordinator<T, R>(
     t: &T,
     households: &mut [HouseholdState],
@@ -176,8 +176,10 @@ where
         .chain(current.players.iter().map(|p| (&p.id, p.ip)))
         .filter(|(_, ip)| tried.insert(*ip))
         .find_map(|(responder, ip)| {
-            let zgs = get_zone_group_state(t, ip).ok()?;
-            crate::topology::validate_response(&zgs, responder).ok()?;
+            let zgs = crate::topology::read_at(t, ip, responder).ok()?;
+            if !crate::topology::player_at(&zgs, ip, responder) {
+                return None;
+            }
             let mut candidate = current.clone();
             candidate.apply_topology(&zgs);
             if candidate.player(member).is_none()
@@ -190,9 +192,9 @@ where
             {
                 return None;
             }
-            Some(candidate)
+            Some((candidate, zgs))
         });
-    let Some(refreshed) = refreshed else {
+    let Some((mut refreshed, witnessed)) = refreshed else {
         return Err(err);
     };
     // Do not replace the original command's failure with UnknownPlayer if
@@ -200,6 +202,21 @@ where
     let Some(to) = refreshed.coordinator_of(member).cloned() else {
         return Err(err);
     };
+    if to != from
+        && let Some(known) = current.player(&to)
+        && let Some(advertised) = refreshed.player(&to)
+        && known.ip != advertised.ip
+    {
+        let Some(verified) =
+            prove_coordinator_address(t, &witnessed, member, &to, known.ip, advertised.ip)
+        else {
+            return Err(err);
+        };
+        refreshed.apply_topology(&verified);
+        if conflicts_with_others(households, index, &refreshed) {
+            return Err(err);
+        }
+    }
     households[index] = refreshed;
     if to == from {
         tracing::debug!(
@@ -223,6 +240,71 @@ where
     );
     let r = retried?;
     Ok((r, Recovery::CoordinatorMoved { from, to }))
+}
+
+/// A peer's coherent topology does not prove which of a coordinator's old and
+/// advertised addresses is current. Confirm one endpoint independently while
+/// retaining every other field of the witness, including membership and boot.
+fn prove_coordinator_address<T: Transport + ?Sized>(
+    t: &T,
+    witnessed: &ZoneGroupState,
+    member: &PlayerId,
+    coordinator: &PlayerId,
+    known: IpAddr,
+    advertised: IpAddr,
+) -> Option<ZoneGroupState> {
+    let location = &witnessed
+        .groups
+        .iter()
+        .find(|group| group.coordinator == *coordinator)?
+        .members
+        .iter()
+        .find(|player| player.uuid == *coordinator)?
+        .location;
+    for host in [known, advertised] {
+        let observed = match crate::topology::read_at(t, host, coordinator) {
+            Ok(observed) => observed,
+            Err(ProtoError::Network { .. }) => continue,
+            // An unavailable endpoint permits another address. Contradictory
+            // or malformed evidence cannot be overridden by a stale witness.
+            Err(_) => return None,
+        };
+        if !crate::topology::player_at(&observed, host, coordinator) {
+            // The old address can now belong to somebody else. Only fresh
+            // evidence from the advertised endpoint can establish the move.
+            continue;
+        }
+        if !crate::topology::coordinator_at(&observed, host, coordinator).ok()? {
+            return None;
+        }
+        let group = observed
+            .groups
+            .iter()
+            .find(|group| group.coordinator == *coordinator)?;
+        if !group
+            .members
+            .iter()
+            .flat_map(|player| std::iter::once(player).chain(&player.satellites))
+            .any(|player| player.uuid == *member)
+        {
+            return None;
+        }
+        let mut comparable = observed.clone();
+        comparable
+            .groups
+            .iter_mut()
+            .find(|group| group.coordinator == *coordinator)?
+            .members
+            .iter_mut()
+            .find(|player| player.uuid == *coordinator)?
+            .location
+            .clone_from(location);
+        if comparable != *witnessed {
+            return None;
+        }
+        return Some(observed);
+    }
+    None
 }
 
 /// A command recovery can replace only its original household. Discovery

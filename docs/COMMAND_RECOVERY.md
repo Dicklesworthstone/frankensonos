@@ -180,6 +180,17 @@ paired grouping checks remain unchanged; identifying a group member never
 promotes it to coordinator. Peer-witness reads retain their existing checks.
 Repair adds no retry budget and cannot replay a possibly completed write.
 
+Coordinator recovery uses the same proof when refreshing after a refusal. Each
+original-household witness must prove its contacted identity before its topology
+can replace the cached view. When a newly elected coordinator's known and
+advertised addresses differ, recovery also proves the destination independently,
+even if the command named another group member. It checks the known address
+first, then the advertised address only if the first endpoint cannot prove that
+identity. The destination's complete topology must match the witness apart from
+that coordinator's Location; changes in membership, boot or any other player
+reject the repair. Failed destination proof preserves the original inventory
+and failure. A successful repair still permits only one command retry.
+
 Guarded command adapters retain these description reads too. Line-in playback,
 announcement startup, saved-queue recall and reconstruction, queue restoration
 and undo, and lost-reply navigation, seek and native sleep-timer confirmation
