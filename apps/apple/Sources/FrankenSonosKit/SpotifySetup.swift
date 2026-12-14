@@ -100,11 +100,141 @@ public struct SpotifyLibrarySync: Decodable, Equatable, Sendable {
     public let running: Bool
     public let last: SpotifyLibraryImport?
     public let error: String?
+    public let libraryIntake: SpotifySavedLibraryIntake?
+    public let genreEnrichment: SpotifyGenreEnrichment?
+    public let followedArtists: SpotifyFollowedArtists?
+    public let artistSampling: SpotifyArtistSampling?
+    public let recentListening: SpotifyRecentListening?
+
+    /// A quiet worker can still have retained work to finish. Limited cohorts
+    /// stop automatic sampling; recent listening is a recurring latest-window
+    /// observation, not an unfinished library import.
+    public var hasPendingWork: Bool {
+        libraryIntake?.pending == true ||
+        genreEnrichment.map { $0.pending > 0 || $0.requiresRefresh } == true ||
+        followedArtists.map { $0.pending || $0.requiresRefresh } == true ||
+        artistSampling.map { ($0.pending > 0 && !$0.limited) || $0.requiresRefresh } == true
+    }
+
+    public var cooldownUntil: Int64? {
+        [libraryIntake?.notBefore, genreEnrichment?.notBefore, followedArtists?.notBefore,
+         artistSampling?.notBefore, recentListening?.notBefore].compactMap { $0 }.max()
+    }
 
     public func validated() throws -> Self {
         guard !done.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ClientError.unreadable }
         if let last { _ = try last.validated() }
+        try libraryIntake?.validate()
+        try genreEnrichment?.validate()
+        try followedArtists?.validate()
+        try artistSampling?.validate()
+        try recentListening?.validate()
+        let activeReaders = [libraryIntake?.running, genreEnrichment?.running, followedArtists?.running,
+                             artistSampling?.running, recentListening?.running].filter { $0 == true }.count
+        guard activeReaders <= 1, running || activeReaders == 0 else { throw ClientError.unreadable }
         return self
+    }
+}
+
+/// Ready private pages still need the daemon's full refresh or reconciliation.
+/// This phase never establishes that a new public library has been accepted.
+public enum SpotifyIntakePhase: String, Decodable, Equatable, Sendable {
+    case reading, verifying, ready
+}
+
+public struct SpotifySavedLibraryIntake: Decodable, Equatable, Sendable {
+    public let pending: Bool
+    public let phase: SpotifyIntakePhase
+    public let pages: UInt64
+    public let tracks: UInt64
+    public let verifiedPages: UInt64
+    public let running: Bool
+    public let retryAt: Int64?
+    public let notBefore: Int64?
+    public var nextEligibleAt: Int64? { spotifyNextDeadline(retryAt, notBefore) }
+
+    func validate() throws {
+        guard verifiedPages <= pages else { throw ClientError.unreadable }
+        try validateSpotifyDeadlines(retryAt, notBefore)
+    }
+}
+
+public struct SpotifyGenreEnrichment: Decodable, Equatable, Sendable {
+    public let pending: UInt64
+    /// Completed in the latest bounded pass, not across all refreshes.
+    public let completed: UInt64
+    public let running: Bool
+    public let retryAt: Int64?
+    public let notBefore: Int64?
+    public let requiresRefresh: Bool
+    public var nextEligibleAt: Int64? { spotifyNextDeadline(retryAt, notBefore) }
+
+    func validate() throws { try validateSpotifyDeadlines(retryAt, notBefore) }
+}
+
+public struct SpotifyFollowedArtists: Decodable, Equatable, Sendable {
+    public let pending: Bool
+    public let phase: SpotifyIntakePhase
+    public let pages: UInt64
+    public let artists: UInt64
+    public let verifiedPages: UInt64
+    public let limited: Bool
+    public let running: Bool
+    public let retryAt: Int64?
+    public let notBefore: Int64?
+    public let requiresRefresh: Bool
+    public var nextEligibleAt: Int64? { spotifyNextDeadline(retryAt, notBefore) }
+
+    func validate() throws {
+        guard verifiedPages <= pages, !(limited && pending) else { throw ClientError.unreadable }
+        try validateSpotifyDeadlines(retryAt, notBefore)
+    }
+}
+
+public struct SpotifyArtistSampling: Decodable, Equatable, Sendable {
+    public let pending: UInt64
+    /// Completed within the current finite cohort, not a lifetime total.
+    public let completed: UInt64
+    public let attempted: UInt64
+    public let limited: Bool
+    public let running: Bool
+    public let retryAt: Int64?
+    public let notBefore: Int64?
+    public let requiresRefresh: Bool
+    public var nextEligibleAt: Int64? { spotifyNextDeadline(retryAt, notBefore) }
+
+    func validate() throws { try validateSpotifyDeadlines(retryAt, notBefore) }
+}
+
+public struct SpotifyRecentListening: Decodable, Equatable, Sendable {
+    public let running: Bool
+    public let checkedAt: Int64?
+    public let received: UInt64
+    public let accepted: UInt64
+    public let skipped: UInt64
+    public let moreAvailable: Bool
+    public let missingScope: Bool
+    public let requiresRefresh: Bool
+    public let retryAt: Int64?
+    public let notBefore: Int64?
+    public let error: String?
+    public var nextEligibleAt: Int64? { spotifyNextDeadline(retryAt, notBefore) }
+
+    func validate() throws {
+        guard received <= 50, accepted <= 50, skipped <= 50, accepted + skipped <= received,
+              !(missingScope && requiresRefresh), checkedAt != nil || accepted == 0,
+              checkedAt.map({ $0 >= 0 && ActivityQuery.validTimestamp($0) }) ?? true else { throw ClientError.unreadable }
+        try validateSpotifyDeadlines(retryAt, notBefore)
+    }
+}
+
+private func spotifyNextDeadline(_ retryAt: Int64?, _ notBefore: Int64?) -> Int64? {
+    [retryAt, notBefore].compactMap { $0 }.max()
+}
+
+private func validateSpotifyDeadlines(_ retryAt: Int64?, _ notBefore: Int64?) throws {
+    guard [retryAt, notBefore].compactMap({ $0 }).allSatisfy(ActivityQuery.validTimestamp) else {
+        throw ClientError.unreadable
     }
 }
 

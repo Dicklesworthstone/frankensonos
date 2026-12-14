@@ -153,20 +153,23 @@ import FrankenSonosKit
             VStack(alignment: .leading, spacing: 10) {
                 if let sync = model.library {
                     if sync.running {
-                        HStack { ProgressView().controlSize(.small); Text("A library refresh is running on the daemon") }
+                        HStack { ProgressView().controlSize(.small); Text("A library update is running on the daemon") }
                     }
                     Text(sync.done).textSelection(.enabled)
                     if let error = sync.error {
-                        Text((sync.running ? "Earlier attempt: " : "Latest attempt failed: ") + error).textSelection(.enabled)
+                        Text("Last reported failure: " + error).textSelection(.enabled)
                     }
+                    currentProgress(sync)
                     if let last = sync.last {
                         Divider()
-                        Text("Last completed pass: \(Date(timeIntervalSince1970: Double(last.at)).formatted())").font(.headline)
+                        Text("Last completed full refresh: \(Date(timeIntervalSince1970: Double(last.at)).formatted())").font(.headline)
                         Text("\(last.tracks) tracks • \(last.candidates) DJ candidates • \(last.classical) classical • \(last.retired) retired")
-                        if last.incomplete { Label("Completed with missing data", systemImage: "exclamationmark.triangle") }
-                        if let pending = last.genreArtistsPending, pending > 0 { Text("\(pending) artist genre lookups remain for a later daemon pass.") }
+                        if last.incomplete { Label("That pass left some data unread", systemImage: "exclamationmark.triangle") }
+                        if sync.genreEnrichment == nil, let pending = last.genreArtistsPending, pending > 0 {
+                            Text("That pass left \(pending) artist genre lookups for later daemon passes.")
+                        }
                         ForEach(Array((last.notes ?? []).enumerated()), id: \.offset) { _, note in Text(note).font(.callout).textSelection(.enabled) }
-                        if sync.running { Text("These counts belong to the earlier completed pass, not the refresh currently running.").font(.caption) }
+                        Text("Background progress does not change this full-refresh completion time or these saved counts.").font(.caption).foregroundStyle(.secondary)
                     } else { Text("No completed library import was reported.").foregroundStyle(.secondary) }
                     Button("Refresh library now") { model.syncLibrary() }.disabled(!model.canSync)
                 } else {
@@ -175,6 +178,120 @@ import FrankenSonosKit
                 Text("The daemon reads your own Spotify library and updates its local cache. Future DJ picks use the refreshed pool; accepting a refresh request is not proof that it finished.")
                     .font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }
+    }
+
+    @ViewBuilder private func currentProgress(_ sync: SpotifyLibrarySync) -> some View {
+        if let intake = sync.libraryIntake { savedIntake(intake) }
+        if let genres = sync.genreEnrichment { genreProgress(genres) }
+        if let followed = sync.followedArtists { followedProgress(followed) }
+        if let samples = sync.artistSampling { sampleProgress(samples) }
+        if let recent = sync.recentListening { recentProgress(recent) }
+        if let until = sync.cooldownUntil {
+            syncDate("Spotify cooldown: no provider reads before", until)
+            Text("Status checks can continue during the cooldown. A manual refresh also respects it.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func savedIntake(_ value: SpotifySavedLibraryIntake) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("Saved music refresh").font(.headline)
+            if value.running || value.pending {
+                switch value.phase {
+                case .reading: Text("Reading saved albums, liked tracks and album tracks.")
+                case .verifying: Text("Checking retained pages before the full refresh can be published.")
+                case .ready: Text("Saved music is retained; the full refresh still needs to finish before publication.")
+                }
+                if !value.running { Text("This pass is paused. Progress is saved for the daemon to continue.") }
+            } else { Text("Saved music intake is complete.") }
+            Text("\(value.pages) validated pages retained • \(value.tracks) track rows • \(value.verifiedPages) pages rechecked")
+            if value.pending {
+                Text("These rows can include the same track in several collections. The public library stays unchanged until this read finishes.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !value.running { syncDate("Next saved-music pass eligible at", value.nextEligibleAt) }
+            }
+        }
+    }
+
+    private func genreProgress(_ value: SpotifyGenreEnrichment) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("Artist genres").font(.headline)
+            if value.requiresRefresh { Text("A full library refresh is needed before genre lookups can continue.") }
+            else if value.running { Text("A bounded artist genre pass is running.") }
+            else if value.pending > 0 { Text("The daemon continues the remaining artist lookups in background passes.") }
+            else { Text("Artist genres are complete for the cached library.") }
+            Text("\(value.pending) lookups pending • \(value.completed) completed in the latest pass")
+            if !value.running && value.pending > 0 && !value.requiresRefresh {
+                syncDate("Next genre pass eligible at", value.nextEligibleAt)
+            }
+        }
+    }
+
+    private func followedProgress(_ value: SpotifyFollowedArtists) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("Followed artists").font(.headline)
+            if value.requiresRefresh { Text("A full library refresh is needed before followed-artist intake can continue.") }
+            else if value.limited { Text("The retained directory reached its cache limit. It is incomplete, and automatic reads have stopped for this scan.") }
+            else if value.running || value.pending {
+                switch value.phase {
+                case .reading: Text("Reading the artists you follow in bounded passes.")
+                case .verifying: Text("Checking retained followed-artist pages before reconciliation.")
+                case .ready: Text("Followed artists are retained and verified. A full library refresh still needs to reconcile them.")
+                }
+                if !value.running { Text("Progress is saved between passes.") }
+            } else { Text("Followed-artist directory intake is complete.") }
+            Text("\(value.pages) validated pages retained • \(value.artists) artists • \(value.verifiedPages) pages verified for reconciliation")
+            if !value.running && value.pending && !value.requiresRefresh && !value.limited {
+                syncDate(value.phase == .ready ? "Next library reconciliation eligible at" : "Next followed-artist pass eligible at", value.nextEligibleAt)
+            }
+        }
+    }
+
+    private func sampleProgress(_ value: SpotifyArtistSampling) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("Artist sample discovery").font(.headline)
+            if value.requiresRefresh { Text("A full library refresh is needed before artist sampling can continue.") }
+            else if value.limited { Text("Artist sampling reached its cache limit. Automatic sample reads are paused for this refresh cycle.") }
+            else if value.running { Text("Reading artist samples in a bounded background pass.") }
+            else if value.pending > 0 { Text("The daemon continues sampling the remaining artists for future DJ choices.") }
+            else { Text("Artist sampling is complete for this refresh cycle.") }
+            Text("\(value.pending) artists left • \(value.completed) sampled this cycle • \(value.attempted) attempted in the latest pass")
+            if !value.running && value.pending > 0 && !value.requiresRefresh && !value.limited {
+                syncDate("Next artist-sample pass eligible at", value.nextEligibleAt)
+            }
+        }
+    }
+
+    private func recentProgress(_ value: SpotifyRecentListening) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("Recent Spotify listening").font(.headline)
+            if value.running { Text("Checking your latest plays so the DJ can avoid music you just heard.") }
+            else if value.missingScope { Text("Reconnect Spotify with the recent-listening grant to enable this check.") }
+            else if value.requiresRefresh { Text("The current Spotify account needs a full library refresh before listening can be accepted.") }
+            else if let error = value.error { Text("Latest listening check failed: " + error).textSelection(.enabled) }
+            else if value.checkedAt == nil { Text("No recent-listening window has been accepted yet.") }
+            if let checked = value.checkedAt {
+                syncDate("Last accepted listening check", checked)
+                Text("\(value.received) history rows • \(value.accepted) distinct tracks accepted • \(value.skipped) unavailable or non-track rows skipped")
+            }
+            Text("Each check reads at most the latest 50 plays; older listening between checks can be missed.")
+                .font(.caption).foregroundStyle(.secondary)
+            if value.moreAvailable { Text("This window may omit older plays.").font(.caption) }
+            if !value.running && !value.missingScope && !value.requiresRefresh {
+                syncDate("Next listening check eligible at", value.nextEligibleAt)
+            }
+        }
+    }
+
+    @ViewBuilder private func syncDate(_ label: String, _ seconds: Int64?) -> some View {
+        if let seconds {
+            Text("\(label) \(Date(timeIntervalSince1970: Double(seconds)).formatted())").font(.caption)
         }
     }
 

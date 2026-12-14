@@ -12,6 +12,33 @@ private let testClientID = "0123456789abcdef0123456789abcdef"
 private func jsonReply(_ object: Any, status: Int = 200) throws -> HTTPReply {
     HTTPReply(data: try JSONSerialization.data(withJSONObject: object), status: status)
 }
+private let progressKinds = ["library_intake", "genre_enrichment", "followed_artists", "artist_sampling", "recent_listening"]
+private func progressObject(_ kind: String) -> [String: Any] {
+    var value: [String: Any] = ["running": false, "retry_at": 1_790_000_900, "not_before": 1_790_003_600]
+    let fields: [String: Any]
+    switch kind {
+    case "library_intake":
+        fields = ["pending": true, "phase": "verifying", "pages": 20, "tracks": 950, "verified_pages": 4]
+    case "genre_enrichment":
+        fields = ["pending": 12, "completed": 50, "requires_refresh": false]
+    case "followed_artists":
+        fields = ["pending": true, "phase": "ready", "pages": 20, "artists": 1_000, "verified_pages": 20,
+                  "limited": false, "requires_refresh": false]
+    case "artist_sampling":
+        fields = ["pending": 70, "completed": 50, "attempted": 50, "limited": false, "requires_refresh": false]
+    case "recent_listening":
+        fields = ["checked_at": 1_790_000_000, "received": 50, "accepted": 47, "skipped": 2,
+                  "more_available": true, "missing_scope": false, "requires_refresh": false]
+    default: preconditionFailure("Unknown progress fixture")
+    }
+    value.merge(fields) { _, new in new }
+    return value
+}
+private func syncReply(_ fields: [String: Any]) throws -> HTTPReply {
+    var value: [String: Any] = ["done": "Observed library progress", "running": false]
+    value.merge(fields) { _, new in new }
+    return try jsonReply(value)
+}
 private func consentObject(redirect: String = testRedirect) -> [String: String] {
     var c = URLComponents(string: "https://accounts.spotify.com/authorize")!
     c.queryItems = [URLQueryItem(name: "client_id", value: "SYNTHETIC"), URLQueryItem(name: "response_type", value: "code"),
@@ -125,8 +152,10 @@ private func gate(_ stub: SpotifyStub) async throws {
         try await Task.sleep(for: .milliseconds(2))
     }
 }
-@MainActor private func ready(_ stub: SpotifyStub, poll: Duration = .milliseconds(80)) async throws -> SpotifySetupModel {
-    let model = try SpotifySetupModel(client: client(stub), timing: .init(poll: poll, maximumRetry: .milliseconds(320)))
+@MainActor private func ready(_ stub: SpotifyStub, poll: Duration = .milliseconds(80),
+                              pendingPoll: Duration = .milliseconds(320)) async throws -> SpotifySetupModel {
+    let model = try SpotifySetupModel(client: client(stub),
+        timing: .init(poll: poll, pendingPoll: pendingPoll, maximumRetry: .milliseconds(320)))
     model.resume()
     try await eventually { model.activity == .idle && model.observedAt != nil }
     return model
@@ -185,6 +214,9 @@ private func gate(_ stub: SpotifyStub) async throws {
     let raw = try jsonReply(["done": "Imported", "running": false, "last": last])
     let old = try DaemonClient.decode(SpotifyLibrarySync.self, from: raw.data).validated()
     #expect(old.last?.incomplete == false && old.last?.notes == nil)
+    #expect(!old.hasPendingWork && old.cooldownUntil == nil)
+    #expect(old.libraryIntake == nil && old.genreEnrichment == nil && old.followedArtists == nil &&
+            old.artistSampling == nil && old.recentListening == nil)
     var partial = last; partial["genre_artists_pending"] = 1; partial["notes"] = ["Taste scope missing"]
     let value = try DaemonClient.decode(SpotifyLibrarySync.self, from: jsonReply(["done": "Reading", "running": true, "last": partial, "error": "Previous attempt failed"]).data).validated()
     #expect(value.running && value.last?.incomplete == true && value.error != nil)
@@ -640,4 +672,162 @@ private func gate(_ stub: SpotifyStub) async throws {
     model.openConsent { _ in true }
     #expect(model.result?.uncertain == true)
     #expect(await stub.writes().count == 2)
+}
+
+@Test func spotifySyncKeepsCurrentProgressSeparateFromTheLastFullRefresh() throws {
+    var fields: [String: Any] = [:]
+    for kind in progressKinds { fields[kind] = progressObject(kind) }
+    var recent = progressObject("recent_listening")
+    recent["not_before"] = 1_790_007_200
+    fields["recent_listening"] = recent
+    fields["last"] = ["at": 1_790_000_000, "tracks": 100, "candidates": 90,
+                      "classical": 10, "retired": 3, "genre_artists_pending": 99]
+    let value = try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply(fields).data).validated()
+    #expect(!value.running && value.hasPendingWork && value.error == nil)
+    #expect(value.last?.at == 1_790_000_000 && value.last?.tracks == 100)
+    #expect(value.last?.genreArtistsPending == 99 && value.genreEnrichment?.pending == 12)
+    #expect(value.libraryIntake?.phase == .verifying && value.libraryIntake?.tracks == 950)
+    #expect(value.libraryIntake?.verifiedPages == 4 && value.libraryIntake?.pages == 20)
+    #expect(value.followedArtists?.phase == .ready && value.followedArtists?.pending == true)
+    #expect(value.artistSampling?.pending == 70 && value.artistSampling?.completed == 50)
+    #expect(value.artistSampling?.attempted == 50 && value.artistSampling?.limited == false)
+    #expect(value.recentListening?.checkedAt == value.last?.at && value.recentListening?.accepted == 47)
+    #expect(value.libraryIntake?.nextEligibleAt == 1_790_003_600)
+    #expect(value.recentListening?.nextEligibleAt == 1_790_007_200 && value.cooldownUntil == 1_790_007_200)
+    for kind in progressKinds {
+        let absent = try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply([kind: NSNull()]).data).validated()
+        #expect(!absent.hasPendingWork && absent.cooldownUntil == nil)
+    }
+}
+
+@Test func spotifySyncRejectsPartialMalformedOrContradictoryProgress() throws {
+    let partials: [[String: Any]] = [[:], ["running": false]]
+    for kind in progressKinds {
+        for partial in partials {
+            #expect(throws: (any Error).self) {
+                try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply([kind: partial]).data).validated()
+            }
+        }
+        var active = progressObject(kind); active["running"] = true
+        #expect(throws: (any Error).self) {
+            try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply([kind: active]).data).validated()
+        }
+    }
+    let invalid: [(String, String, Any)] = [
+        ("library_intake", "phase", "published"), ("library_intake", "verified_pages", 21),
+        ("library_intake", "pages", -1), ("library_intake", "pending", "true"),
+        ("library_intake", "running", NSNull()), ("library_intake", "retry_at", "later"),
+        ("library_intake", "not_before", Int64.max), ("genre_enrichment", "completed", "50"),
+        ("genre_enrichment", "requires_refresh", NSNull()), ("genre_enrichment", "pending", -1),
+        ("followed_artists", "limited", true), ("followed_artists", "verified_pages", 21),
+        ("artist_sampling", "pending", -1), ("artist_sampling", "attempted", "fifty"),
+        ("recent_listening", "received", 51), ("recent_listening", "accepted", 49),
+        ("recent_listening", "checked_at", -1), ("recent_listening", "checked_at", NSNull()),
+        ("recent_listening", "more_available", 1), ("recent_listening", "error", 42)
+    ]
+    for (kind, field, invalidValue) in invalid {
+        var value = progressObject(kind); value[field] = invalidValue
+        #expect(throws: (any Error).self) {
+            try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply([kind: value]).data).validated()
+        }
+    }
+    var intake = progressObject("library_intake"), genres = progressObject("genre_enrichment")
+    intake["running"] = true; genres["running"] = true
+    #expect(throws: (any Error).self) {
+        try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply([
+            "running": true, "library_intake": intake, "genre_enrichment": genres
+        ]).data).validated()
+    }
+    var recent = progressObject("recent_listening")
+    recent["missing_scope"] = true; recent["requires_refresh"] = true
+    #expect(throws: (any Error).self) {
+        try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply(["recent_listening": recent]).data).validated()
+    }
+}
+
+@Test func spotifySyncDistinguishesRefreshRequirementsFromLimitedOrRecurringReaders() throws {
+    for kind in ["genre_enrichment", "followed_artists", "artist_sampling"] {
+        var value = progressObject(kind)
+        if kind == "followed_artists" { value["pending"] = false }
+        else { value["pending"] = 0 }
+        value["requires_refresh"] = true
+        let sync = try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply([kind: value]).data).validated()
+        #expect(sync.hasPendingWork && sync.last == nil)
+    }
+    var samples = progressObject("artist_sampling"); samples["limited"] = true
+    let limited = try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply(["artist_sampling": samples]).data).validated()
+    #expect(limited.artistSampling?.pending == 70 && !limited.hasPendingWork)
+    let recent = try DaemonClient.decode(SpotifyLibrarySync.self, from: syncReply(["recent_listening": progressObject("recent_listening")]).data).validated()
+    #expect(!recent.hasPendingWork && recent.last == nil)
+}
+
+@Test @MainActor func spotifyPausedFirstImportContinuesThroughCooldownRunningAndCompletionUsingOnlyReads() async throws {
+    let stub = SpotifyStub()
+    await stub.override("GET /dj/sync", try syncReply(["library_intake": progressObject("library_intake")]))
+    let model = try await ready(stub, poll: .milliseconds(15), pendingPoll: .milliseconds(100))
+    defer { model.stop() }
+    #expect(model.library?.running == false && model.library?.hasPendingWork == true)
+    #expect(model.library?.last == nil && model.libraryProblem == nil)
+    #expect(model.library?.libraryIntake?.nextEligibleAt == 1_790_003_600)
+    var active = progressObject("library_intake")
+    active["running"] = true; active["verified_pages"] = 12
+    await stub.override("GET /dj/sync", try syncReply(["running": true, "library_intake": active]))
+    try await eventually { model.activity == .idle && model.library?.libraryIntake?.verifiedPages == 12 }
+    #expect(model.library?.running == true && model.library?.last == nil)
+    let times = await stub.syncReadTimes
+    try #require(times.count >= 2)
+    #expect(times[0].duration(to: times[1]) >= .milliseconds(100))
+
+    await stub.finish()
+    await stub.override("GET /dj/sync", nil)
+    try await eventually { model.activity == .idle && model.library?.last?.tracks == 100 }
+    #expect(model.library?.hasPendingWork == false && model.library?.running == false)
+    let reads = await stub.requests.count
+    try await Task.sleep(for: .milliseconds(140))
+    #expect(await stub.requests.count == reads)
+    #expect(await stub.writes().isEmpty)
+}
+
+@Test @MainActor func spotifyBackgroundProgressObservesPausesAndDropsClosedPanelReplies() async throws {
+    for kind in ["genre_enrichment", "followed_artists", "artist_sampling"] {
+        let stub = SpotifyStub()
+        await stub.override("GET /dj/sync", try syncReply([kind: progressObject(kind)]))
+        let model = try await ready(stub, poll: .milliseconds(10), pendingPoll: .milliseconds(50))
+        defer { model.stop() }
+        #expect(model.library?.hasPendingWork == true && model.library?.last == nil)
+        await stub.hold("GET /dj/sync")
+        try await gate(stub)
+        let observed = model.library
+        model.suspend()
+        await stub.finish()
+        await stub.override("GET /dj/sync", nil)
+        await stub.release()
+        try await eventually { model.activity == .idle }
+        #expect(model.library == observed)
+        let reads = await stub.requests.count
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await stub.requests.count == reads)
+        model.resume()
+        try await eventually { model.activity == .idle && model.library?.last?.tracks == 100 }
+        #expect(model.library?.hasPendingWork == false)
+        #expect(await stub.maximumInFlight <= 2)
+        #expect(await stub.writes().isEmpty)
+    }
+}
+
+@Test @MainActor func spotifyLimitedSamplesAndAcceptedListeningDoNotKeepPollingAsUnfinishedImports() async throws {
+    for kind in ["followed_artists", "artist_sampling", "recent_listening"] {
+        let stub = SpotifyStub()
+        var progress = progressObject(kind)
+        if kind != "recent_listening" { progress["limited"] = true }
+        if kind == "followed_artists" { progress["pending"] = false }
+        await stub.override("GET /dj/sync", try syncReply([kind: progress]))
+        let model = try await ready(stub, poll: .milliseconds(10), pendingPoll: .milliseconds(30))
+        defer { model.stop() }
+        #expect(model.library?.hasPendingWork == false && model.library?.last == nil)
+        let reads = await stub.requests.count
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await stub.requests.count == reads)
+        #expect(await stub.writes().isEmpty)
+    }
 }

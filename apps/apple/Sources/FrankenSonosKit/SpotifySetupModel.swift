@@ -40,6 +40,7 @@ public struct SpotifySetupResult: Sendable {
 
     struct Timing: Sendable {
         var poll: Duration = .seconds(2)
+        var pendingPoll: Duration = .seconds(60)
         var maximumRetry: Duration = .seconds(60)
     }
     public convenience init(client: DaemonClient) { self.init(client: client, timing: Timing()) }
@@ -184,8 +185,11 @@ public struct SpotifySetupResult: Sendable {
     private func scheduleObservation() {
         guard active && !stopped && timer == nil else { return }
         let failed = signInProblem != nil || libraryProblem != nil
-        guard failed || signIn?.pending == true || library?.running == true else { retry = timing.poll; return }
-        let delay = failed ? retry : timing.poll, token = generation
+        let busy = signIn?.pending == true || library?.running == true
+        guard failed || busy || library?.hasPendingWork == true else { retry = timing.poll; return }
+        // A bounded pause is still an unfinished import. Read status at a
+        // slower cadence; observing it never starts or repeats a sync request.
+        let delay = failed ? retry : busy ? timing.poll : timing.pendingPoll, token = generation
         retry = failed ? min(timing.maximumRetry, retry * 2) : timing.poll
         timer = Task { [weak self] in
             do {

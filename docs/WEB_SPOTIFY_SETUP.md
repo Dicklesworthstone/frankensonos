@@ -90,6 +90,27 @@ counts. It shows failures, unread taste signals or albums, and pending genre
 lookups rather than calling a partial refresh complete coverage. Counts and
 completion times are the daemon's; times display in the browser's local zone.
 
+## Native import progress
+
+The native Apple app's **House → Spotify & Library** panel shows saved-music
+intake, artist genres, followed-artist verification, artist sample discovery and
+recent-listening freshness separately from the last completed full refresh.
+Retained pages and track rows describe progress before publication. Ready
+followed-artist pages can still await full reconciliation; cache limits and
+required refreshes remain visible. Retry times use the later of the reader's
+backoff and Spotify's shared cooldown.
+
+While the panel is open, running work is observed every two seconds and unfinished
+work between bounded passes every sixty seconds, including an initial import with
+no completed refresh yet. These are status reads only; the app never starts another
+sync automatically. Closing or suspending cancels observation and ignores late
+replies; reopening reads current status. A cache limit alone does not keep a cohort
+polling, and an idle recent-listening reader is not an unfinished library import.
+Older daemons may omit these progress fields; malformed partial fields are rejected.
+Six focused Swift regressions cover decoding, cooldowns, paused-to-running completion
+and lifecycle cancellation. Swift compilation and test execution remain pending in
+this environment; static syntax checks do not establish native runtime behavior.
+
 ## Concurrent clients, failures and private data
 
 Each panel serializes its writes. Sign-in rechecks status before dispatch, but
