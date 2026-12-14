@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/franken-dns",
     "crates/fsonos-types",
     "crates/fsonos-proto",
     "crates/fsonos-core",
@@ -28,6 +29,7 @@ homepage = "https://github.com/Dicklesworthstone/frankensonos"
 authors = ["Jeffrey Emanuel"]
 
 [workspace.dependencies]
+franken-dns = { path = "crates/franken-dns" }
 # ── Internal crates ────────────────────────────────────────────────────────
 fsonos-types   = { path = "crates/fsonos-types" }
 fsonos-proto   = { path = "crates/fsonos-proto" }

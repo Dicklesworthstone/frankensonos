@@ -1218,6 +1218,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "franken-dns"
+version = "0.1.0"
+
+[[package]]
 name = "franken-evidence"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1337,6 +1341,7 @@ name = "fsonos-proto"
 version = "0.1.0"
 dependencies = [
  "asupersync",
+ "franken-dns",
  "fsonos-types",
  "if-addrs",
  "roxmltree",

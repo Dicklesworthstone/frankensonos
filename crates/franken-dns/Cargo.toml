@@ -1,0 +1,22 @@
+[package]
+name = "franken-dns"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "LicenseRef-MIT-OpenAI-Anthropic-Rider"
+repository = "https://github.com/Dicklesworthstone/frankensonos"
+description = "Bounded DNS messages and deterministic, socket-free mDNS discovery."
+
+[features]
+default = []
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+assert_is_empty = "allow"

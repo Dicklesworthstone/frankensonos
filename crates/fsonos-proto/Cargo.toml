@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Sonos interoperability protocol layer: SSDP discovery, UPnP/SOAP control, GENA eventing, DIDL-Lite."
 
 [dependencies]
+franken-dns = { workspace = true }
 fsonos-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

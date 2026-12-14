@@ -26,18 +26,16 @@ pub const SONOS_SERVICE: &str = "_sonos._tcp.local";
 /// sends.
 #[must_use]
 pub fn query() -> Vec<u8> {
-    let mut b = Vec::with_capacity(12 + SONOS_SERVICE.len() + 2 + 6);
-    // Header: id 0, flags 0 (query), 1 question, nothing else.
-    b.extend_from_slice(&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-    for label in SONOS_SERVICE.split('.') {
-        b.push(u8::try_from(label.len()).expect("service labels are short"));
-        b.extend_from_slice(label.as_bytes());
-    }
-    b.push(0);
-    b.extend_from_slice(&TYPE_PTR.to_be_bytes());
-    // QU (top bit) + class IN: the responder may unicast its reply.
-    b.extend_from_slice(&0x8001u16.to_be_bytes());
-    b
+    let message = franken_dns::Message {
+        questions: vec![franken_dns::Question {
+            name: franken_dns::Name::from_dotted(SONOS_SERVICE).expect("static service name"),
+            qtype: TYPE_PTR,
+            qclass: franken_dns::CLASS_IN,
+            unicast_response: true,
+        }],
+        ..franken_dns::Message::default()
+    };
+    franken_dns::encode(&message).expect("static service question fits DNS bounds")
 }
 
 /// A resource record's payload, decoded for the types Sonos uses.
@@ -79,182 +77,55 @@ const TYPE_PTR: u16 = 12;
 const TYPE_TXT: u16 = 16;
 const TYPE_SRV: u16 = 33;
 
-fn malformed(msg: &str) -> ProtoError {
-    ProtoError::Malformed(format!("mdns: {msg}"))
+/// The legacy Sonos-facing text projection of a DNS name. General DNS users
+/// should use `franken_dns::Name`, which preserves label boundaries and bytes.
+fn text_name(name: &franken_dns::Name) -> String {
+    name.labels()
+        .iter()
+        .map(|label| String::from_utf8_lossy(label))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
-/// Read a possibly-compressed domain name at `pos`. Returns the name and the
-/// position AFTER it (compression pointers are followed but not consumed).
-/// Pointer hops are bounded (against loops) separately from ordinary labels:
-/// a valid name may have far more than 32 labels; its real bound is the
-/// 255-octet expanded wire length (RFC 1035 §2.3.4).
-fn read_name(bytes: &[u8], mut pos: usize) -> Result<(String, usize), ProtoError> {
-    const MAX_POINTERS: usize = 32;
-    const MAX_NAME_WIRE: usize = 255;
-    let mut labels: Vec<String> = Vec::new();
-    let mut end: Option<usize> = None;
-    let mut pointers = 0;
-    // Expanded length so far: sum of (length octet + label) per label, plus
-    // the terminating root octet at the end.
-    let mut wire_len = 0usize;
-    loop {
-        let &len = bytes.get(pos).ok_or_else(|| malformed("truncated name"))?;
-        if len == 0 {
-            wire_len += 1;
-            if wire_len > MAX_NAME_WIRE {
-                return Err(malformed("name too long"));
-            }
-            let next = pos + 1;
-            return Ok((labels.join("."), end.unwrap_or(next)));
-        }
-        if len & 0xC0 == 0xC0 {
-            // Two-byte compression pointer.
-            let &b2 = bytes
-                .get(pos + 1)
-                .ok_or_else(|| malformed("truncated pointer"))?;
-            let offset = (usize::from(len & 0x3F) << 8) | usize::from(b2);
-            if offset >= bytes.len() {
-                return Err(malformed("pointer out of bounds"));
-            }
-            pointers += 1;
-            if pointers > MAX_POINTERS {
-                return Err(malformed("name compression loop"));
-            }
-            if end.is_none() {
-                end = Some(pos + 2);
-            }
-            pos = offset;
-            continue;
-        }
-        if len & 0xC0 != 0 {
-            return Err(malformed("bad label length bits"));
-        }
-        let len = usize::from(len);
-        let text = bytes
-            .get(pos + 1..pos + 1 + len)
-            .ok_or_else(|| malformed("truncated label"))?;
-        labels.push(String::from_utf8_lossy(text).into_owned());
-        wire_len += 1 + len;
-        if wire_len > MAX_NAME_WIRE {
-            return Err(malformed("name too long"));
-        }
-        pos += 1 + len;
-    }
-}
-
-fn u16_at(bytes: &[u8], pos: usize) -> Result<u16, ProtoError> {
-    let b = bytes
-        .get(pos..pos + 2)
-        .ok_or_else(|| malformed("truncated u16"))?;
-    Ok(u16::from_be_bytes([b[0], b[1]]))
-}
-
-fn u32_at(bytes: &[u8], pos: usize) -> Result<u32, ProtoError> {
-    let b = bytes
-        .get(pos..pos + 4)
-        .ok_or_else(|| malformed("truncated u32"))?;
-    Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// Parse a whole DNS message (query or response), all four sections' records
-/// flattened into `records` in wire order.
+/// Parse a DNS message into the existing Sonos-facing text model. Wire parsing
+/// and bounds are shared with the standalone `franken-dns` crate. Call its
+/// `decode` directly when section boundaries, classes or binary labels matter.
 pub fn parse_message(bytes: &[u8]) -> Result<DnsMessage, ProtoError> {
-    if bytes.len() < 12 {
-        return Err(malformed("truncated header"));
-    }
-    let id = u16_at(bytes, 0)?;
-    let flags = u16_at(bytes, 2)?;
-    let qd = usize::from(u16_at(bytes, 4)?);
-    let an = usize::from(u16_at(bytes, 6)?);
-    let ns = usize::from(u16_at(bytes, 8)?);
-    let ar = usize::from(u16_at(bytes, 10)?);
-    let mut pos = 12;
-    // Clamp count-derived preallocation by what the remaining bytes could
-    // plausibly hold: a question takes at least 5 octets (root name, qtype,
-    // qclass), a record at least 11 (root name plus the fixed fields), so a
-    // 12-byte packet with ANCOUNT 65535 cannot reserve 65535 slots.
-    let plausible_questions = (bytes.len() - pos) / 5;
-    let mut questions = Vec::with_capacity(qd.min(plausible_questions));
-    for _ in 0..qd {
-        let (name, next) = read_name(bytes, pos)?;
-        let qtype = u16_at(bytes, next)?;
-        let _qclass = u16_at(bytes, next + 2)?;
-        questions.push((name, qtype));
-        pos = next + 4;
-    }
-    let plausible_records = (bytes.len() - pos) / 11;
-    let mut records = Vec::with_capacity((an + ns + ar).min(plausible_records));
-    for _ in 0..(an + ns + ar) {
-        let (name, next) = read_name(bytes, pos)?;
-        let rr_type = u16_at(bytes, next)?;
-        let _class = u16_at(bytes, next + 2)?;
-        let ttl = u32_at(bytes, next + 4)?;
-        let rdlen = usize::from(u16_at(bytes, next + 8)?);
-        let rstart = next + 10;
-        let rend = rstart + rdlen;
-        if rend > bytes.len() {
-            return Err(malformed("truncated rdata"));
-        }
-        let data = match rr_type {
-            TYPE_A if rdlen == 4 => RecordData::A(Ipv4Addr::new(
-                bytes[rstart],
-                bytes[rstart + 1],
-                bytes[rstart + 2],
-                bytes[rstart + 3],
-            )),
-            // PTR and SRV carry names: compression pointers inside them may
-            // reference anywhere in the datagram, but the name's own octets
-            // must exactly fill the RDATA — a shorter read (rdlen 0 included)
-            // or a longer one means the record is malformed, and accepting it
-            // would consume the next record's bytes or leave padding behind.
-            TYPE_PTR => {
-                let (name, consumed) = read_name(bytes, rstart)?;
-                if consumed != rend {
-                    return Err(malformed("PTR rdata length mismatch"));
-                }
-                RecordData::Ptr(name)
-            }
-            TYPE_SRV => {
-                if rdlen < 7 {
-                    return Err(malformed("truncated SRV"));
-                }
-                let port = u16_at(bytes, rstart + 4)?;
-                let (target, consumed) = read_name(bytes, rstart + 6)?;
-                if consumed != rend {
-                    return Err(malformed("SRV rdata length mismatch"));
-                }
-                RecordData::Srv { port, target }
-            }
-            TYPE_TXT => {
-                // Character-strings are length-prefixed and never compressed;
-                // one must end exactly at the RDATA end, never cross it.
-                let mut txts = Vec::new();
-                let mut t = rstart;
-                while t < rend {
-                    let slen = usize::from(bytes[t]);
-                    let send = t + 1 + slen;
-                    if send > rend {
-                        return Err(malformed("TXT string crosses rdata end"));
-                    }
-                    txts.push(String::from_utf8_lossy(&bytes[t + 1..send]).into_owned());
-                    t = send;
-                }
-                RecordData::Txt(txts)
-            }
-            _ => RecordData::Other,
-        };
-        records.push(Record {
-            name,
-            rr_type,
-            ttl,
-            data,
-        });
-        pos = rend;
-    }
+    use franken_dns::RecordData as Data;
+
+    let message = franken_dns::decode(bytes)
+        .map_err(|error| ProtoError::Malformed(format!("mdns: {error}")))?;
+    let records = message
+        .records()
+        .map(|record| Record {
+            name: text_name(&record.name),
+            rr_type: record.rr_type(),
+            ttl: record.ttl,
+            data: match &record.data {
+                Data::Ptr(name) => RecordData::Ptr(text_name(name)),
+                Data::Srv { port, target, .. } => RecordData::Srv {
+                    port: *port,
+                    target: text_name(target),
+                },
+                Data::Txt(values) => RecordData::Txt(
+                    values
+                        .iter()
+                        .map(|value| String::from_utf8_lossy(value).into_owned())
+                        .collect(),
+                ),
+                Data::A(address) => RecordData::A(*address),
+                _ => RecordData::Other,
+            },
+        })
+        .collect();
     Ok(DnsMessage {
-        id,
-        is_response: flags & 0x8000 != 0,
-        questions,
+        id: message.id,
+        is_response: message.is_response(),
+        questions: message
+            .questions
+            .iter()
+            .map(|question| (text_name(&question.name), question.qtype))
+            .collect(),
         records,
     })
 }
