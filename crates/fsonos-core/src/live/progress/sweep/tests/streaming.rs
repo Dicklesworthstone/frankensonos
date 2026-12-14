@@ -53,8 +53,8 @@ fn hold(f: &mut Fixture, hold_at: usize, panic_after: bool) -> (Arc<HeldStage>, 
 fn completed_services_publish_before_later_replies_on_both_generations() {
     for generation in [1, 2] {
         // The volume/mute pair uses calls 1-2, bracketed playback 3-7,
-        // group volume 8 and transport settings 9. Hold real HTTP replies.
-        for hold_at in [3, 8, 9] {
+        // group volume 8, group mute 9 and settings 10. Hold real HTTP replies.
+        for hold_at in [3, 8, 9, 10] {
             let mut f = Fixture::new(generation, 0, false);
             let (transport, release) = hold(&mut f, hold_at, false);
             let (send, receive) = sync_channel(16);
@@ -77,7 +77,8 @@ fn completed_services_publish_before_later_replies_on_both_generations() {
                 state.position_at(Instant::now()),
                 (hold_at >= 8).then_some(41)
             );
-            assert_eq!(state.group_volume, (hold_at == 9).then_some(37));
+            assert_eq!(state.group_volume, (hold_at >= 9).then_some(37));
+            assert_eq!(state.group_mute, (hold_at == 10).then_some(true));
             assert!(state.play_mode.is_none());
             assert_eq!(f.model.progress.sweep.len(), 1);
             assert!(!f.model.progress.sweep.pending[0].thread.is_finished());
@@ -108,8 +109,9 @@ fn completed_services_publish_before_later_replies_on_both_generations() {
             // the already-published transport part of this very sweep.
             assert_eq!(state.play_mode.as_deref(), Some("NORMAL"));
             assert_eq!(state.group_volume, Some(37));
+            assert_eq!(state.group_mute, Some(true));
             let log = f.sim.soap_log();
-            assert_eq!(log.len() - before, 9);
+            assert_eq!(log.len() - before, 10);
             assert!(
                 log[before..]
                     .iter()
@@ -153,6 +155,57 @@ fn an_intervening_transport_event_fences_later_settings_but_a_volume_event_does_
         assert_eq!(state.play_mode.as_deref(), Some(mode));
         assert_eq!(state.volume, Some(volume));
         assert_eq!(state.group_volume, Some(37));
+        f.finish();
+    }
+}
+
+#[test]
+fn an_intervening_group_event_fences_later_mute_but_a_room_event_does_not() {
+    for source in [
+        EventSource::GroupRenderingControl,
+        EventSource::RenderingControl,
+    ] {
+        let mut f = Fixture::new(2, 0, false);
+        let player = f.players[0].0.clone();
+        f.model.playback.apply_group_mute(&player, false);
+        let (transport, release) = hold(&mut f, 9, false);
+        f.only_first();
+        assert!(start_next(&f.engine, &mut f.model));
+        wait_for(|| transport.gate.entered.load(Ordering::Acquire) == 1);
+        complete(&f.engine, &mut f.model);
+        assert_eq!(f.state(0).unwrap().group_volume, Some(37));
+        assert_eq!(f.state(0).unwrap().group_mute, Some(false));
+        if source == EventSource::GroupRenderingControl {
+            // Return to the original value while the old true read is held.
+            // Value equality cannot make that pre-event observation current.
+            for mute in ["1", "0"] {
+                let mut event = notify(source, "");
+                event.properties = vec![("GroupMute".into(), mute.into())];
+                f.model
+                    .playback
+                    .apply(&player, source, &event, Instant::now())
+                    .unwrap();
+            }
+        } else {
+            f.model
+                .playback
+                .apply(
+                    &player,
+                    source,
+                    &notify(source, "<Volume channel=\"Master\" val=\"59\"/>"),
+                    Instant::now(),
+                )
+                .unwrap();
+        }
+        drop(release);
+        f.drive();
+        let state = f.state(0).unwrap();
+        assert_eq!(
+            state.group_mute,
+            Some(source == EventSource::RenderingControl)
+        );
+        assert_eq!(state.group_volume, Some(37));
+        assert_eq!(state.play_mode.as_deref(), Some("NORMAL"));
         f.finish();
     }
 }

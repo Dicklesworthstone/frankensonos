@@ -31,6 +31,10 @@ pub struct ZoneStateDto {
     /// and the group's coordinator answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_volume: Option<u8>,
+    /// Whether the whole group is muted, when the room plays with others
+    /// and its coordinator answers. This is independent of the room's mute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_mute: Option<bool>,
     /// Whether the group shuffles its queue, when its coordinator says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shuffle: Option<bool>,

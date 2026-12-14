@@ -31,7 +31,7 @@ fn eventless_sweeps_keep_the_shared_worker_bound_and_do_not_add_polling() {
         f.release();
         f.drive();
         let calls = f.transport.calls.load(Ordering::Relaxed);
-        assert_eq!(calls, 5 * 9);
+        assert_eq!(calls, 5 * 10);
         for _ in 0..20 {
             progress::recover(&f.engine, &mut f.model);
         }
@@ -39,6 +39,7 @@ fn eventless_sweeps_keep_the_shared_worker_bound_and_do_not_add_polling() {
         for index in 0..f.players.len() {
             let state = f.state(index).unwrap();
             assert_eq!(state.volume, Some(37));
+            assert_eq!(state.group_mute, Some(true));
             assert_eq!(state.position_at(Instant::now()), Some(41));
         }
         f.finish();

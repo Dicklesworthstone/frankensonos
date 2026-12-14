@@ -10,7 +10,7 @@ use crate::playback::Changes;
 #[cfg(test)]
 use crate::reconcile::Health;
 #[cfg(test)]
-use fsonos_proto::control::get_group_volume;
+use fsonos_proto::control::{get_group_mute, get_group_volume};
 use fsonos_proto::control::{get_mute, get_volume};
 #[cfg(test)]
 use fsonos_proto::play_mode::get_play_mode;
@@ -100,6 +100,23 @@ pub(super) fn survey(engine: &Engine, model: &mut Model, events: &mut Vec<LiveEv
             ),
             Err(error) => {
                 tracing::debug!(%error, "group volume read-back failed; retaining live state");
+            }
+        }
+        if stopping() {
+            return;
+        }
+        let mute = get_group_mute(&engine.via(), host);
+        if stopping() {
+            return;
+        }
+        match mute {
+            Ok(mute) => record(
+                events,
+                &player,
+                model.playback.apply_group_mute(&player, mute),
+            ),
+            Err(error) => {
+                tracing::debug!(%error, "group mute read-back failed; retaining live state");
             }
         }
         if stopping() {

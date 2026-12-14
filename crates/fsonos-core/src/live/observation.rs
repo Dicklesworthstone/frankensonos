@@ -95,7 +95,7 @@ pub(super) fn read<T: Transport + ?Sized>(
 }
 
 /// The existing low-frequency survey also repairs lost pause, resume, stop
-/// and queue notifications, plus room levels, group volume and play mode,
+/// and queue notifications, plus room/group levels and play mode,
 /// publishing the same deltas for the DJ and API consumers as GENA.
 #[cfg(test)]
 pub(super) fn survey(engine: &Engine, model: &mut Model) -> Vec<LiveEvent> {

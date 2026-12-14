@@ -40,6 +40,19 @@ impl Playback {
         changes
     }
 
+    /// A coordinator's group mute is independent of its own room mute.
+    pub(crate) fn apply_group_mute(&mut self, player: &PlayerId, mute: bool) -> Changes {
+        self.observations
+            .mark(player, EventSource::GroupRenderingControl);
+        let state = self.players.entry(player.clone()).or_default();
+        let changes = Changes {
+            group_mute: (state.group_mute != Some(mute)).then_some(mute),
+            ..Changes::default()
+        };
+        state.group_mute = Some(mute);
+        changes
+    }
+
     /// A settings read never changes transport, track identity or its clock.
     pub(crate) fn apply_play_mode(&mut self, player: &PlayerId, mode: PlayMode) -> Changes {
         self.observations.mark(player, EventSource::AvTransport);
@@ -114,6 +127,17 @@ mod tests {
             );
             assert_eq!(read.of(&player), pushed.of(&player));
         }
+        for mute in [false, true, false, false] {
+            let mut notify = event("");
+            notify.properties = vec![("GroupMute".into(), u8::from(mute).to_string())];
+            assert_eq!(
+                read.apply_group_mute(&player, mute),
+                pushed
+                    .apply(&player, EventSource::GroupRenderingControl, &notify, now)
+                    .unwrap()
+            );
+            assert_eq!(read.of(&player), pushed.of(&player));
+        }
     }
 
     #[test]
@@ -150,12 +174,16 @@ mod tests {
         assert_eq!(room.mute, Some(true));
         let group = playback.apply_group_volume(&player, 255);
         assert_eq!(group.group_volume, Some(100));
+        let mute = playback.apply_group_mute(&player, false);
+        assert_eq!(mute.group_mute, Some(false));
+        assert!(mute.mute.is_none());
         playback.apply_play_mode(&player, PlayMode::from_wire("REPEAT_ALL").unwrap());
         let state = playback.of(&player).unwrap();
         let mut expected = before;
         expected.volume = Some(100);
         expected.mute = Some(true);
         expected.group_volume = Some(100);
+        expected.group_mute = Some(false);
         expected.play_mode = Some("REPEAT_ALL".into());
         assert_eq!(state, &expected);
         assert_eq!(state.position_at(now + Duration::from_secs(60)), Some(123));

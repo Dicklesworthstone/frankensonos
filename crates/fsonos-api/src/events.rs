@@ -13,7 +13,7 @@
 //!
 //! | `event:` | `data:` |
 //! |---|---|
-//! | `zone.state` | `{player, room, transport?, transport_status?, track?, volume?, mute?, group_volume?, queue_length?, queue_changed?, metadata_changed?, source_changed?, shuffle?, repeat?, play_mode?}`: only what changed (`repeat`: `off`, `all` or `one`; `play_mode` as `set_play_mode` takes it) |
+//! | `zone.state` | `{player, room, transport?, transport_status?, track?, volume?, mute?, group_volume?, group_mute?, queue_length?, queue_changed?, metadata_changed?, source_changed?, shuffle?, repeat?, play_mode?}`: only what changed (`repeat`: `off`, `all` or `one`; `play_mode` as `set_play_mode` takes it) |
 //! | `topology.changed` | `{households, rooms}` (read `GET /zones` for the new shape) |
 //! | `player.health` | `{player, room, health}`: `healthy`, `degraded` or `offline` |
 //! | `catalog.changed` | `{player, room?, household?, favorites, playlists}`: reread the indicated native household catalogs; no catalog contents or revision is implied |
@@ -422,6 +422,9 @@ impl EventBus {
                 if let Some(volume) = changes.group_volume {
                     data.insert("group_volume".into(), json!(volume));
                 }
+                if let Some(mute) = changes.group_mute {
+                    data.insert("group_mute".into(), json!(mute));
+                }
                 if let Some(length) = changes.queue_length {
                     data.insert("queue_length".into(), json!(length));
                 }
@@ -648,6 +651,34 @@ mod tests {
             previous = current;
         }
         assert_eq!(bus.after(0).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn group_mute_only_events_publish_both_mute_and_unmute() {
+        let bus = EventBus::new();
+        let households = crate::zones::fixtures::households();
+        let player = crate::zones::fixtures::id("RINCON_DEN");
+        for mute in [true, false] {
+            bus.publish_live(
+                &LiveEvent::Playback {
+                    player: player.clone(),
+                    changes: fsonos_core::playback::Changes {
+                        group_mute: Some(mute),
+                        ..Default::default()
+                    },
+                },
+                &households,
+            );
+            let events = bus.after(0).unwrap();
+            let event = events.last().unwrap();
+            assert_eq!(event.kind, "zone.state");
+            assert_eq!(event.data["group_mute"], json!(mute));
+            assert_eq!(event.data["room"], "Den");
+            for unrelated in ["mute", "volume", "group_volume", "transport", "track"] {
+                assert!(event.data.get(unrelated).is_none(), "{unrelated}");
+            }
+        }
+        assert_eq!(bus.after(0).unwrap().len(), 2);
     }
 
     #[test]

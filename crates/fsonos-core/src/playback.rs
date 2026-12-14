@@ -148,6 +148,7 @@ pub struct Changes {
     pub volume: Option<u8>,
     pub mute: Option<bool>,
     pub group_volume: Option<u8>,
+    pub group_mute: Option<bool>,
     /// The queue's length changed (tracks added or removed, perhaps from
     /// another app), even with the same track playing.
     pub queue_length: Option<u32>,
@@ -221,8 +222,12 @@ impl Playback {
                     state.group_volume = Some(v);
                     changes.group_volume = Some(v);
                 }
-                if let Some(m) = notify.property_bool("GroupMute") {
+                if let Some(m) = notify
+                    .property_bool("GroupMute")
+                    .filter(|m| state.group_mute != Some(*m))
+                {
                     state.group_mute = Some(m);
+                    changes.group_mute = Some(m);
                 }
             }
         }

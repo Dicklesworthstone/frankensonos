@@ -139,6 +139,7 @@ fn group_rendering_control_is_plain_properties() {
         )
         .unwrap();
     assert_eq!(changes.group_volume, Some(33));
+    assert_eq!(changes.group_mute, Some(false));
     let st = p.of(&player()).unwrap();
     assert_eq!((st.group_volume, st.group_mute), (Some(33), Some(false)));
 }
@@ -189,6 +190,7 @@ fn room_and_group_mute_events_accept_all_known_boolean_forms() {
                 assert_eq!(state.group_mute, None);
             } else {
                 assert_eq!(state.group_mute, Some(expected), "{value}");
+                assert_eq!(changes.group_mute, Some(expected), "{value}");
                 assert_eq!(state.mute, None);
             }
         }
@@ -216,6 +218,7 @@ fn malformed_mute_deltas_preserve_unknown_or_observed_state_and_apply_volume() {
                     .unwrap();
                 let state = playback.of(&player()).unwrap();
                 assert_eq!(changes.mute, None);
+                assert_eq!(changes.group_mute, None);
                 if source == EventSource::RenderingControl {
                     assert_eq!(state.mute, prior, "{invalid}");
                     assert_eq!(state.volume, Some(29));
@@ -227,6 +230,40 @@ fn malformed_mute_deltas_preserve_unknown_or_observed_state_and_apply_volume() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn group_mute_only_events_report_transitions_without_changing_room_controls() {
+    let mut playback = Playback::default();
+    let now = Instant::now();
+    let source = EventSource::RenderingControl;
+    playback
+        .apply(&player(), source, &mute_event(source, "true", 17), now)
+        .unwrap();
+    for (value, expected) in [
+        ("false", Some(false)),
+        ("false", None),
+        ("true", Some(true)),
+        ("true", None),
+        ("no", Some(false)),
+    ] {
+        let changes = playback
+            .apply(
+                &player(),
+                EventSource::GroupRenderingControl,
+                &plain(&[("GroupMute", value)]),
+                now,
+            )
+            .unwrap();
+        assert_eq!(changes.group_mute, expected, "{value}");
+        assert_eq!(changes.is_empty(), expected.is_none());
+        assert_eq!(changes.mute, None);
+        assert_eq!(changes.group_volume, None);
+        let state = playback.of(&player()).unwrap();
+        assert_eq!(state.volume, Some(17));
+        assert_eq!(state.mute, Some(true));
+        assert!(state.group_volume.is_none());
     }
 }
 

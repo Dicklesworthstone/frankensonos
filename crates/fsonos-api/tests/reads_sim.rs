@@ -10,11 +10,62 @@ use fsonos_api::{ErrorCode, PlayFavoriteRequest, PlayRequest, SearchRequest};
 use fsonos_core::clock::SystemClock;
 use fsonos_core::policy::{Client, Policy};
 use fsonos_core::store::{LibraryEntry, LibraryOrigin, MemStore, Store};
-use fsonos_sim::{SimHandle, SimHousehold};
-use fsonos_types::Track;
+use fsonos_sim::{SimHandle, SimHousehold, SimModel, SimPlayerSpec};
+use fsonos_types::{PlayerId, Track};
 use std::time::Duration;
 
 const STREAM: &str = "x-rincon-mp3radio://stream.example.invalid/a.mp3";
+
+#[test]
+fn member_state_reads_group_mute_from_the_coordinator_on_both_generations() {
+    for generation in [1, 2] {
+        let builder = SimHousehold::builder();
+        let sim = match generation {
+            1 => builder.s1([
+                SimPlayerSpec::new("Leader", SimModel::Play5Gen1),
+                SimPlayerSpec::new("Member", SimModel::Play5Gen1),
+            ]),
+            _ => builder.s2([
+                SimPlayerSpec::new("Leader", SimModel::One),
+                SimPlayerSpec::new("Member", SimModel::One),
+            ]),
+        }
+        .spawn()
+        .unwrap();
+        let lan = sim.lan();
+        let leader = sim.player("Leader").unwrap();
+        let member = sim.player("Member").unwrap();
+        fsonos_proto::control::join_group(&lan, member.ip, &PlayerId(leader.uuid.clone())).unwrap();
+        let surface = surface(&sim, MemStore::default());
+        for (leader_mute, member_mute, group_mute) in [
+            (false, true, false),
+            (true, true, true),
+            (true, false, false),
+            (false, false, false),
+        ] {
+            fsonos_proto::control::set_mute(&lan, leader.ip, leader_mute).unwrap();
+            fsonos_proto::control::set_mute(&lan, member.ip, member_mute).unwrap();
+            let before = sim.soap_log().len();
+            let state = surface.zone_state(&Client::Cli, "Member").unwrap();
+            assert_eq!(state.mute, Some(member_mute), "S{generation}");
+            assert_eq!(state.group_mute, Some(group_mute), "S{generation}");
+            assert_eq!(
+                serde_json::to_value(&state).unwrap()["group_mute"],
+                serde_json::json!(group_mute)
+            );
+            let log = sim.soap_log();
+            let reads = &log[before..];
+            let group_reads: Vec<_> = reads
+                .iter()
+                .filter(|entry| entry.action == "GetGroupMute")
+                .collect();
+            assert_eq!(group_reads.len(), 1);
+            assert_eq!(group_reads[0].room, "Leader");
+            assert!(reads.iter().all(|entry| entry.action.starts_with("Get")));
+        }
+        sim.shutdown();
+    }
+}
 
 fn surface(sim: &SimHandle, store: MemStore) -> Surface {
     let survey: Survey = Box::new(|t| {

@@ -156,8 +156,7 @@ impl Snapshot {
 /// A change the live model saw, pushed to every [`Live::subscribe`]r.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveEvent {
-    /// A player's playback changed: transport, track, volume, mute or group
-    /// volume.
+    /// A player's playback changed: transport, track, room/group volume or mute.
     Playback { player: PlayerId, changes: Changes },
     /// A native queue or household catalog changed. Consumers reread only
     /// what they display or manage; no playback or queue data is inferred.

@@ -184,18 +184,22 @@ fn a_survey_recovers_room_and_group_controls_without_any_notifications() {
         let coordinator = snapshot.playback.of(&rig.coordinator).unwrap();
         assert_eq!(coordinator.volume, Some(19));
         assert_eq!(coordinator.group_volume, Some(group));
+        assert_eq!(coordinator.group_mute, Some(false));
+        assert!(room.group_mute.is_none());
         assert_eq!(coordinator.play_mode.as_deref(), Some("SHUFFLE_NOREPEAT"));
         drop(snapshot);
         let calls = rig.calls.lock().unwrap().clone();
         assert_eq!(
             calls.len(),
-            11,
-            "five transport, four room, two group reads"
+            12,
+            "five transport, four room, three group reads"
         );
         assert!(calls.iter().all(|(_, action)| action.starts_with("Get")));
         assert!(calls.iter().all(|(host, action)| {
-            !matches!(action.as_str(), "GetGroupVolume" | "GetTransportSettings")
-                || *host == rig.host
+            !matches!(
+                action.as_str(),
+                "GetGroupVolume" | "GetGroupMute" | "GetTransportSettings"
+            ) || *host == rig.host
         }));
         assert!(super::super::initial(&rig.engine, &mut rig.model).is_empty());
         rig.sim.shutdown();
@@ -230,7 +234,7 @@ fn a_partial_room_read_keeps_both_old_values_and_other_rooms_still_recover() {
 
 #[test]
 fn an_unsupported_optional_service_does_not_block_other_controls_or_transport() {
-    for failed in ["GetGroupVolume", "GetTransportSettings"] {
+    for failed in ["GetGroupVolume", "GetGroupMute", "GetTransportSettings"] {
         let mut rig = fixture(2);
         *rig.fault.lock().unwrap() = Some((rig.host, failed));
         let events = super::super::initial(&rig.engine, &mut rig.model);
@@ -240,6 +244,7 @@ fn an_unsupported_optional_service_does_not_block_other_controls_or_transport() 
         assert!(state.volume.is_some());
         assert!(state.mute.is_some());
         assert_eq!(state.group_volume.is_none(), failed == "GetGroupVolume");
+        assert_eq!(state.group_mute.is_none(), failed == "GetGroupMute");
         assert_eq!(state.play_mode.is_none(), failed == "GetTransportSettings");
         rig.sim.shutdown();
     }
@@ -253,7 +258,7 @@ fn offline_members_and_duplicate_topology_are_not_probed() {
     rig.model.rec.households.push(duplicate);
     survey(&rig.engine, &mut rig.model, &mut Vec::new());
     let calls = rig.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 5);
     assert!(calls.iter().all(|(host, _)| *host == rig.host));
     assert!(rig.model.playback.of(&rig.member).is_none());
     rig.sim.shutdown();

@@ -42,6 +42,19 @@ current zone state again. The marker does not publish a source address, imply
 a track advance, or authorize a playback command. Existing consumers that
 refresh on `zone.state` receive these transitions through the same journal.
 
+## Group mute changes and recovery
+
+A group-mute change publishes `zone.state` with `group_mute: true` or `false`,
+even when the coordinator's own room mute, volume and playback stay unchanged.
+The room's `mute` field remains separate. Grouped room state reads expose the
+same optional `group_mute` value from their coordinator; an unavailable read
+stays unknown and does not discard an independently observed group volume.
+
+The existing bounded recovery sweep reads group mute alongside group volume.
+Newer group callbacks fence delayed read results, while accepted partial reads
+can complete independently. This repairs missed mute and unmute events without
+adding a polling loop or changing the speaker's controls.
+
 ## Native queue and catalog changes
 
 The daemon subscribes to each coordinator's ContentDirectory events alongside

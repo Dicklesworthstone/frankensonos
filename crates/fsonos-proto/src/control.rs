@@ -500,6 +500,19 @@ pub fn get_group_volume<T: Transport + ?Sized>(t: &T, host: IpAddr) -> Result<u8
     volume_arg(&r, "CurrentVolume")
 }
 
+/// Whether the group is muted, as the coordinator at `host` reports it.
+/// A missing or malformed reply remains unknown instead of becoming false.
+pub fn get_group_mute<T: Transport + ?Sized>(t: &T, host: IpAddr) -> Result<bool, ProtoError> {
+    let r = call(
+        t,
+        host,
+        &GROUP_RENDERING_CONTROL,
+        "GetGroupMute",
+        &[INSTANCE],
+    )?;
+    boolean_arg(&r, "CurrentMute")
+}
+
 /// Set the group volume on the coordinator at `host`. Members keep their
 /// relative balance: the player snapshots their ratios first.
 pub fn set_group_volume<T: Transport + ?Sized>(
@@ -1305,6 +1318,49 @@ mod tests {
         assert!(matches!(
             get_mute(&Canned::new(""), host()),
             Err(ProtoError::Malformed(detail)) if detail.contains("CurrentMute")
+        ));
+    }
+
+    #[test]
+    fn group_mute_readback_uses_the_group_service_and_boolean_forms() {
+        for (value, expected) in [
+            ("1", true),
+            ("true", true),
+            ("yes", true),
+            ("0", false),
+            ("false", false),
+            ("no", false),
+        ] {
+            let t = Canned::new(&format!("<CurrentMute> \n{value}\t </CurrentMute>"));
+            assert_eq!(get_group_mute(&t, host()).unwrap(), expected, "{value}");
+            let (path, action, body) = t.last();
+            assert_eq!(path, "/MediaRenderer/GroupRenderingControl/Control");
+            assert_eq!(
+                action,
+                "\"urn:schemas-upnp-org:service:GroupRenderingControl:1#GetGroupMute\""
+            );
+            assert!(body.contains("<InstanceID>0</InstanceID>"));
+            assert!(!body.contains("<Channel>"));
+            assert_eq!(t.sent.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn unreadable_group_mute_never_becomes_unmuted() {
+        for value in ["", " ", "2", "-1", "unknown", "NOT_IMPLEMENTED"] {
+            let t = Canned::new(&format!("<CurrentMute>{value}</CurrentMute>"));
+            assert!(matches!(
+                get_group_mute(&t, host()),
+                Err(ProtoError::Malformed(detail)) if detail.contains("CurrentMute")
+            ));
+        }
+        assert!(matches!(
+            get_group_mute(&Canned::new(""), host()),
+            Err(ProtoError::Malformed(detail)) if detail.contains("CurrentMute")
+        ));
+        assert!(matches!(
+            get_group_mute(&Refuses(701), host()),
+            Err(ProtoError::SoapFault { code: 701, .. })
         ));
     }
 

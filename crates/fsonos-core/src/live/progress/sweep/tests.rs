@@ -258,12 +258,13 @@ fn both_generations_recover_healthy_rooms_while_one_sweep_is_stalled() {
         assert_eq!(state.volume, Some(37));
         assert_eq!(state.mute, Some(true));
         assert_eq!(state.group_volume, Some(37));
+        assert_eq!(state.group_mute, Some(true));
         assert_eq!(state.play_mode.as_deref(), Some("NORMAL"));
         assert!(f.model.progress.sweep.contains(&f.players[0].0));
         f.release();
         f.drive();
         let log = f.sim.soap_log();
-        assert_eq!(log.len() - before, 5 * 9);
+        assert_eq!(log.len() - before, 5 * 10);
         assert!(
             log[before..]
                 .iter()
@@ -498,6 +499,7 @@ fn group_members_only_read_their_own_levels_on_both_generations() {
         assert_eq!(member.mute, Some(true));
         assert!(member.transport.is_none());
         assert!(member.group_volume.is_none());
+        assert!(member.group_mute.is_none());
         assert!(member.play_mode.is_none());
         let log = f.sim.soap_log();
         let member_reads: Vec<_> = log[before..]
@@ -506,7 +508,7 @@ fn group_members_only_read_their_own_levels_on_both_generations() {
             .map(|call| call.action.as_str())
             .collect();
         assert_eq!(member_reads, ["GetVolume", "GetMute"]);
-        assert_eq!(log.len() - before, 4 * 9 + 2);
+        assert_eq!(log.len() - before, 4 * 10 + 2);
         assert!(
             log[before..]
                 .iter()
@@ -620,6 +622,7 @@ fn a_failed_scan_invalidates_only_observations_older_than_its_start() {
 
 mod backlog;
 mod eventless;
+mod group_mute;
 mod streaming;
 
 #[test]

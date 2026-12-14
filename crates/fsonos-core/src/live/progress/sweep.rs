@@ -9,7 +9,7 @@ use crate::live::LiveEvent;
 use crate::live::routes::CallbackFence;
 use crate::playback::{Changes, EventSource, Playback, PlaybackObservation, Stamp};
 use crate::reconcile::Health;
-use fsonos_proto::control::get_group_volume;
+use fsonos_proto::control::{get_group_mute, get_group_volume};
 use fsonos_proto::play_mode::get_play_mode;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{Generation, HouseholdId, PlayMode, PlayerId, ZoneGroup};
@@ -80,6 +80,7 @@ struct Sample {
     levels: Part<(u8, bool)>,
     transport: Part<(PlaybackObservation, Instant)>,
     group_volume: Part<u8>,
+    group_mute: Part<bool>,
     mode: Part<PlayMode>,
 }
 
@@ -88,6 +89,7 @@ impl Sample {
         matches!(&self.levels, Ok(None))
             && matches!(&self.transport, Ok(None))
             && matches!(&self.group_volume, Ok(None))
+            && matches!(&self.group_mute, Ok(None))
             && matches!(&self.mode, Ok(None))
     }
 }
@@ -106,6 +108,7 @@ impl Default for Sample {
             levels: Ok(None),
             transport: Ok(None),
             group_volume: Ok(None),
+            group_mute: Ok(None),
             mode: Ok(None),
         }
     }
@@ -137,6 +140,11 @@ fn read(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .group_volume = volume;
+    let mute = one(&stopping, || get_group_mute(transport, host));
+    sample
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .group_mute = mute;
     let mode = one(&stopping, || get_play_mode(transport, host));
     sample.lock().unwrap_or_else(PoisonError::into_inner).mode = mode;
 }
@@ -304,9 +312,11 @@ fn record(events: &mut Vec<LiveEvent>, player: &PlayerId, changes: Changes) {
 fn apply(model: &mut Model, pending: &mut Pending, sample: Sample, events: &mut Vec<LiveEvent>) {
     let player = &pending.target.player;
     let now = Stamps::of(&model.playback, player);
-    // Transport and settings share a stamp. Only our own accepted parts may
-    // advance the expected stamp; an intervening event still fences settings.
+    // Transport/settings and group volume/mute each share a service stamp.
+    // Only our own accepted parts may advance that expected stamp; an
+    // intervening event still fences the later part of the same service.
     let av_current = now.transport == pending.stamps.transport;
+    let group_current = now.group == pending.stamps.group;
     if let Some((volume, mute)) = accepted(
         sample.levels,
         now.rendering == pending.stamps.rendering,
@@ -326,12 +336,18 @@ fn apply(model: &mut Model, pending: &mut Pending, sample: Sample, events: &mut 
             changes,
         });
     }
-    if let Some(volume) = accepted(
-        sample.group_volume,
-        now.group == pending.stamps.group,
-        "GroupRenderingControl",
-    ) {
+    if let Some(volume) = accepted(sample.group_volume, group_current, "GroupRenderingControl") {
         let changes = model.playback.apply_group_volume(player, volume);
+        pending.stamps.group = model
+            .playback
+            .observation_stamp(player, EventSource::GroupRenderingControl);
+        record(events, player, changes);
+    }
+    if let Some(mute) = accepted(sample.group_mute, group_current, "GroupRenderingControl") {
+        let changes = model.playback.apply_group_mute(player, mute);
+        pending.stamps.group = model
+            .playback
+            .observation_stamp(player, EventSource::GroupRenderingControl);
         record(events, player, changes);
     }
     if let Some(mode) = accepted(sample.mode, av_current, "transport settings") {

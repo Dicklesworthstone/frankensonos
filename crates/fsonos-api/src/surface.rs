@@ -1987,6 +1987,17 @@ impl Surface {
         } else {
             None
         };
+        let group_mute = if zone.members.len() > 1 {
+            group
+                .as_ref()
+                .and_then(|group| group.group_mute)
+                .or_else(|| {
+                    fsonos_proto::control::get_group_mute(&*self.transport, target.coordinator.ip)
+                        .ok()
+                })
+        } else {
+            None
+        };
         // Shuffle and repeat: from the group's events when it has reported
         // its mode, else asked.
         let mode = group
@@ -2008,6 +2019,7 @@ impl Surface {
             volume,
             mute,
             group_volume,
+            group_mute,
             shuffle,
             repeat,
             play_mode: mode.map(|mode| mode.as_str().to_owned()),
@@ -3056,18 +3068,37 @@ mod tests {
     }
 
     #[test]
-    fn a_grouped_rooms_state_has_its_groups_volume() {
+    fn a_grouped_rooms_state_has_its_groups_volume_and_mute() {
         let (s, sent) = surface(
             "<CurrentTransportState>PLAYING</CurrentTransportState>\
-             <CurrentVolume>12</CurrentVolume><TrackURI/>",
+             <CurrentVolume>12</CurrentVolume><CurrentMute>1</CurrentMute><TrackURI/>",
             households(),
         );
         // Kitchen@S1 plays in Den's group.
         let grouped = s.zone_state(&Client::Unknown, "Kitchen@S1").unwrap();
         assert_eq!(grouped.group_volume, Some(12), "{grouped:?}");
+        assert_eq!(grouped.group_mute, Some(true), "{grouped:?}");
         assert!(sent.lock().unwrap().iter().any(|a| a == "GetGroupVolume"));
+        assert!(sent.lock().unwrap().iter().any(|a| a == "GetGroupMute"));
+        sent.lock().unwrap().clear();
         let alone = s.zone_state(&Client::Unknown, "Patio").unwrap();
         assert_eq!(alone.group_volume, None, "{alone:?}");
+        assert_eq!(alone.group_mute, None, "{alone:?}");
+        assert!(!sent.lock().unwrap().iter().any(|a| a == "GetGroupMute"));
+    }
+
+    #[test]
+    fn unreadable_group_mute_does_not_discard_a_known_group_volume() {
+        let (s, _) = surface(
+            "<CurrentTransportState>PLAYING</CurrentTransportState>\
+             <CurrentVolume>12</CurrentVolume><CurrentMute>unknown</CurrentMute><TrackURI/>",
+            households(),
+        );
+        let state = s.zone_state(&Client::Unknown, "Kitchen@S1").unwrap();
+        assert_eq!(state.group_volume, Some(12));
+        assert_eq!(state.group_mute, None);
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json.get("group_mute").is_none());
     }
 
     #[test]
