@@ -127,7 +127,7 @@ fn arguments_remain_literal_and_output_preference_is_child_local() {
     let launch = Launch {
         program: "player".into(),
         arguments: vec!["--option".into(), "a b; $(not-a-shell) 🎵".into()],
-        sink: "movie".into(),
+        output: Output::Pulse("movie".into()),
         #[cfg(unix)]
         managed_mpv: false,
     };
@@ -152,7 +152,7 @@ fn native_non_utf8_arguments_are_not_reencoded() {
     let launch = Launch {
         program: "player".into(),
         arguments: vec![argument.clone()],
-        sink: "movie".into(),
+        output: Output::Pulse("movie".into()),
         #[cfg(unix)]
         managed_mpv: false,
     };
@@ -186,7 +186,7 @@ impl Receipt {
                 "streaming::application::tests::child_fixture".into(),
                 "--nocapture".into(),
             ],
-            sink: "movie".into(),
+            output: Output::Pulse("movie".into()),
             #[cfg(unix)]
             managed_mpv: false,
         };
@@ -348,22 +348,28 @@ fn a_spawn_failure_leaves_the_stream_flag_unchanged() {
 #[cfg(unix)]
 #[test]
 fn managed_mpv_survives_stream_cancellation_until_sync_cleanup_finishes() {
-    let receipt = Receipt::new();
-    let stop = AtomicBool::new(false);
-    let ipc = mpv::Ipc::new("movie").unwrap();
-    let path = ipc.path().to_owned();
-    let mut app = Application::from_managed_command(receipt.command("block"), ipc, &stop).unwrap();
-    receipt.read();
-    stop.store(true, Ordering::Release);
-    thread::sleep(Duration::from_millis(150));
-    app.ensure_running().unwrap();
-    assert!(app.mpv_endpoint().is_some());
-    // The supervisor reaches this only after the synchronization worker has
-    // finished ownership-checked delay restoration.
-    app.shutdown().unwrap();
-    assert!(app.reaped());
-    drop(app);
-    assert!(!path.parent().unwrap().exists());
+    for output in [
+        Output::Pulse("movie".into()),
+        Output::CoreAudio("coreaudio/TestLoopback".into()),
+    ] {
+        let receipt = Receipt::new();
+        let stop = AtomicBool::new(false);
+        let ipc = mpv::Ipc::new(&output).unwrap();
+        let path = ipc.path().to_owned();
+        let mut app =
+            Application::from_managed_command(receipt.command("block"), ipc, &stop).unwrap();
+        receipt.read();
+        stop.store(true, Ordering::Release);
+        thread::sleep(Duration::from_millis(150));
+        app.ensure_running().unwrap();
+        assert_eq!(app.mpv_endpoint().unwrap().1, output.mpv_device());
+        // The supervisor reaches this only after the synchronization worker has
+        // finished ownership-checked delay restoration.
+        app.shutdown().unwrap();
+        assert!(app.reaped());
+        drop(app);
+        assert!(!path.parent().unwrap().exists());
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -372,7 +378,7 @@ fn managed_signal_supervisor() {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop)).unwrap();
     let receipt = Receipt::new();
-    let ipc = mpv::Ipc::new("movie").unwrap();
+    let ipc = mpv::Ipc::new(&Output::Pulse("movie".into())).unwrap();
     let mut app = Application::from_managed_command(receipt.command("block"), ipc, &stop).unwrap();
     receipt.read();
     std::fs::write(&outer, br#"{"ready":true}"#).unwrap();

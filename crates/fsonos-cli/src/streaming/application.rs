@@ -1,5 +1,5 @@
 //! An explicit foreground application, launched only after the stream is ready.
-//! PULSE_SINK is a child-local preference, not a default-output or app-move command.
+//! Output selection is child-local; no system defaults or existing apps move.
 
 use std::ffi::OsString;
 use std::process::{Child, Command, Stdio};
@@ -12,13 +12,16 @@ use anyhow::{Context as _, ensure};
 
 use super::StreamArgs;
 
+mod output;
+pub(super) use output::Output;
+
 #[cfg(unix)]
 mod mpv;
 
 pub(super) struct Launch {
     program: OsString,
     arguments: Vec<OsString>,
-    sink: String,
+    output: Output,
     #[cfg(unix)]
     managed_mpv: bool,
 }
@@ -34,18 +37,7 @@ impl Launch {
             );
             return Ok(None);
         };
-        ensure!(
-            cfg!(target_os = "linux") && args.format == "pulse",
-            "application launch requires Linux --format pulse"
-        );
-        let sink = args
-            .virtual_output
-            .as_ref()
-            .context("application launch requires --virtual-output")?;
-        ensure!(
-            args.input == format!("{sink}.monitor") && args.latency_wav.is_none(),
-            "application launch requires the prepared temporary output monitor"
-        );
+        let output = Output::from_args(args)?;
         #[cfg(unix)]
         ensure!(
             !args.sync.measure_latency && args.sync.sync_mpv.is_none(),
@@ -68,7 +60,7 @@ impl Launch {
         Ok(Some(Self {
             program: program.clone(),
             arguments: arguments.to_vec(),
-            sink: sink.clone(),
+            output,
             #[cfg(unix)]
             managed_mpv: args.sync.sync_launched_mpv,
         }))
@@ -76,7 +68,8 @@ impl Launch {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
-        command.args(&self.arguments).env("PULSE_SINK", &self.sink);
+        command.args(&self.arguments);
+        self.output.configure(&mut command);
         configure_stdio(&mut command);
         command
     }
@@ -171,7 +164,7 @@ impl Application {
     pub(super) fn start(launch: &Launch, stream_stop: Arc<AtomicBool>) -> anyhow::Result<Self> {
         #[cfg(unix)]
         if launch.managed_mpv {
-            let ipc = mpv::Ipc::new(&launch.sink)?;
+            let ipc = mpv::Ipc::new(&launch.output)?;
             return Self::from_managed_command(ipc.command(launch), ipc, &stream_stop);
         }
         Self::from_command(launch.command(), stream_stop)

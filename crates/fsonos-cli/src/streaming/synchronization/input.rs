@@ -72,11 +72,7 @@ impl Input {
         let paired = args.sync.sync_input.as_deref();
         let microphone = args.sync.sync_microphone.as_deref();
         if args.sync.sync_channels.is_some() {
-            let audio_device = |device: &str| {
-                device.strip_prefix(':').is_some_and(|name| {
-                    !name.trim().is_empty() && name != "default" && !name.contains(':')
-                })
-            };
+            let audio_device = super::super::avfoundation_audio_input;
             ensure!(
                 args.format == "avfoundation"
                     && audio_device(&args.input)
@@ -90,15 +86,18 @@ impl Input {
                 && (args.sync.sync_mpv.is_some() || args.sync.sync_launched_mpv)),
             "choose measurement-only or mpv correction, not both"
         );
-        ensure!(
-            !args.sync.sync_launched_mpv
-                || (cfg!(target_os = "linux")
-                    && args.format == "pulse"
-                    && args.sync.sync_mpv.is_none()
-                    && args.virtual_output.is_some()
-                    && !args.application.is_empty()),
-            "--sync-launched-mpv requires Linux Pulse, --virtual-output and a trailing mpv command; it cannot use --sync-mpv"
-        );
+        if args.sync.sync_launched_mpv {
+            ensure!(
+                args.sync.sync_mpv.is_none() && !args.application.is_empty(),
+                "--sync-launched-mpv requires a trailing mpv command and cannot use --sync-mpv"
+            );
+            super::super::application::Output::from_args(args)?;
+        } else {
+            ensure!(
+                args.sync.mpv_output.is_none(),
+                "--mpv-output requires --sync-launched-mpv"
+            );
+        }
         ensure!(
             args.sync.measure_timeout.is_none_or(|seconds| {
                 args.sync.measure_latency && (10..=600).contains(&seconds)

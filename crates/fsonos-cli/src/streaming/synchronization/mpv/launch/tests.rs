@@ -14,10 +14,15 @@ struct Player {
     directory: PathBuf,
     socket: PathBuf,
     receipt: PathBuf,
+    output: String,
 }
 
 impl Player {
     fn start(role: &str) -> Self {
+        Self::with_output(role, "pulse/movie")
+    }
+
+    fn with_output(role: &str, output: &str) -> Self {
         let directory = std::env::temp_dir().join(format!(
             "fsonos-owned-mpv-{}",
             fsonos_core::announce::clip::clip_id().unwrap()
@@ -37,6 +42,7 @@ impl Player {
             .env("FSONOS_MPV_LAUNCH_FIXTURE_ROLE", role)
             .env("FSONOS_MPV_LAUNCH_FIXTURE_SOCKET", &socket)
             .env("FSONOS_MPV_LAUNCH_FIXTURE_RECEIPT", &receipt)
+            .env("FSONOS_MPV_LAUNCH_FIXTURE_OUTPUT", output)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -47,6 +53,7 @@ impl Player {
             directory,
             socket,
             receipt,
+            output: output.to_owned(),
         }
     }
 
@@ -54,7 +61,7 @@ impl Player {
         Client::connect_with_budget(
             &self.socket,
             self.child.id(),
-            "pulse/movie",
+            &self.output,
             stop,
             timeout,
             || {
@@ -102,6 +109,8 @@ fn child_fixture() {
     }
     let path = std::env::var_os("FSONOS_MPV_LAUNCH_FIXTURE_SOCKET").unwrap();
     let receipt = PathBuf::from(std::env::var_os("FSONOS_MPV_LAUNCH_FIXTURE_RECEIPT").unwrap());
+    let output = std::env::var("FSONOS_MPV_LAUNCH_FIXTURE_OUTPUT").unwrap();
+    let driver = output.split_once('/').unwrap().0;
     let listener = UnixListener::bind(path).unwrap();
     let (mut peer, _) = listener.accept().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -145,9 +154,9 @@ fn child_fixture() {
                 "audio-device" => json!(if role == "wrong-output"
                     || (role == "switch-after-ready" && watching)
                 {
-                    "pulse/other"
+                    format!("{driver}/other")
                 } else {
-                    "pulse/movie"
+                    output.clone()
                 }),
                 "core-idle" => {
                     ready_reads += 1;
@@ -157,7 +166,13 @@ fn child_fixture() {
                     unavailable = true;
                     Value::Null
                 }
-                "current-ao" => json!(if role == "wrong-ao" { "alsa" } else { "pulse" }),
+                "current-ao" => json!(if role == "wrong-ao"
+                    || (role == "switch-driver-after-ready" && watching)
+                {
+                    "alsa"
+                } else {
+                    driver
+                }),
                 "path" => json!("synthetic movie.mkv"),
                 "audio-delay" => json!(delay),
                 "pause" => json!(false),
@@ -182,52 +197,60 @@ fn child_fixture() {
 
 #[test]
 fn an_owned_child_hands_off_to_real_correction_and_restoration_on_one_connection() {
-    let mut player = Player::start("ready");
-    let stop = Arc::new(AtomicBool::new(false));
-    let client = player
-        .connect(Arc::clone(&stop), Duration::from_secs(5))
-        .unwrap();
-    assert_eq!(player.receipt()["writes"], json!([]));
-    let mut controller = Controller::new(client, 0.0).unwrap();
-    assert!(controller.ready().unwrap());
-    controller.finish_launch("pulse/movie").unwrap();
-    let window = controller.begin_window().unwrap().unwrap();
-    assert!(controller.apply(0.4, window).unwrap());
-    // Startup cancellation is retired after handoff; ordinary shutdown can
-    // still restore the previous delay after the stream's Ctrl-C flag is set.
-    stop.store(true, Ordering::Release);
-    controller.restore().unwrap();
-    let receipt = player.receipt();
-    assert_eq!(receipt["connections"], 1);
-    assert_eq!(receipt["writes"], json!([-0.4, 0.1]));
-    drop(controller);
+    for output in ["pulse/movie", "coreaudio/TestLoopback"] {
+        let mut player = Player::with_output("ready", output);
+        let stop = Arc::new(AtomicBool::new(false));
+        let client = player
+            .connect(Arc::clone(&stop), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(player.receipt()["writes"], json!([]));
+        let mut controller = Controller::new(client, 0.0).unwrap();
+        assert!(controller.ready().unwrap());
+        controller.finish_launch(output).unwrap();
+        let window = controller.begin_window().unwrap().unwrap();
+        assert!(controller.apply(0.4, window).unwrap());
+        // Startup cancellation is retired after handoff; ordinary shutdown can
+        // still restore the previous delay after the stream's Ctrl-C flag is set.
+        stop.store(true, Ordering::Release);
+        controller.restore().unwrap();
+        let receipt = player.receipt();
+        assert_eq!(receipt["connections"], 1);
+        assert_eq!(receipt["writes"], json!([-0.4, 0.1]));
+        drop(controller);
+    }
 }
 
 #[test]
 fn wrong_process_output_driver_and_malformed_ipc_never_authorize_correction() {
-    for role in ["wrong-pid", "wrong-output", "wrong-ao", "malformed"] {
-        let mut player = Player::start(role);
-        assert!(
-            player
-                .connect(Arc::new(AtomicBool::new(false)), Duration::from_secs(3))
-                .is_err(),
-            "{role}"
-        );
-        let receipt = player.receipt();
-        assert_eq!(receipt["writes"], json!([]));
-        assert_eq!(receipt["connections"], 1);
+    for output in ["pulse/movie", "coreaudio/TestLoopback"] {
+        for role in ["wrong-pid", "wrong-output", "wrong-ao", "malformed"] {
+            let mut player = Player::with_output(role, output);
+            assert!(
+                player
+                    .connect(Arc::new(AtomicBool::new(false)), Duration::from_secs(3))
+                    .is_err(),
+                "{output} {role}"
+            );
+            let receipt = player.receipt();
+            assert_eq!(receipt["writes"], json!([]));
+            assert_eq!(receipt["connections"], 1);
+        }
     }
 }
 
 #[test]
 fn a_source_output_changed_during_observer_setup_is_not_adopted() {
-    let mut player = Player::start("switch-after-ready");
-    let client = player
-        .connect(Arc::new(AtomicBool::new(false)), Duration::from_secs(3))
-        .unwrap();
-    let mut controller = Controller::new(client, 0.0).unwrap();
-    assert!(controller.finish_launch("pulse/movie").is_err());
-    assert_eq!(player.receipt()["writes"], json!([]));
+    for output in ["pulse/movie", "coreaudio/TestLoopback"] {
+        for role in ["switch-after-ready", "switch-driver-after-ready"] {
+            let mut player = Player::with_output(role, output);
+            let client = player
+                .connect(Arc::new(AtomicBool::new(false)), Duration::from_secs(3))
+                .unwrap();
+            let mut controller = Controller::new(client, 0.0).unwrap();
+            assert!(controller.finish_launch(output).is_err());
+            assert_eq!(player.receipt()["writes"], json!([]));
+        }
+    }
 }
 
 #[test]

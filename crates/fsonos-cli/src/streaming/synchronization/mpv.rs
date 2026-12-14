@@ -271,7 +271,11 @@ impl Controller {
         self.client.check_startup()?;
         ensure!(
             self.original.output == output,
-            "launched mpv changed its temporary output during startup"
+            "launched mpv changed its configured audio device during startup"
+        );
+        ensure!(
+            self.client.text("current-ao")? == launch::output_driver(output)?,
+            "launched mpv changed its audio driver during startup"
         );
         // Subsequent commands use the existing session lifetime and deadlines.
         // Ctrl-C must still allow ownership-checked restoration during cleanup.

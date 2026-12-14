@@ -33,14 +33,24 @@ pub struct SyncArgs {
         conflicts_with_all = ["measure_latency", "sync_launched_mpv", "latency_wav"]
     )]
     pub sync_mpv: Option<PathBuf>,
-    /// Linux Pulse: synchronize the trailing mpv command using private IPC and --virtual-output.
+    /// Synchronize a trailing mpv command using private IPC and an explicitly selected output.
     #[arg(
         long,
         groups = ["capture_action", "mpv_correction"],
-        requires_all = ["sync_capture", "virtual_output", "application"],
+        requires_all = ["sync_capture", "application_output", "application"],
         conflicts_with_all = ["sync_mpv", "measure_latency", "latency_wav"]
     )]
     pub sync_launched_mpv: bool,
+    /// macOS managed mpv: exact coreaudio/UID from mpv --audio-device=help for the program loopback.
+    #[arg(
+        long,
+        group = "application_output",
+        requires_all = ["sync_launched_mpv", "sync_input"],
+        conflicts_with_all = ["virtual_output", "sync_microphone", "sync_probe", "measure_probe"],
+        value_parser = super::application::Output::parse_coreaudio_device,
+        value_name = "coreaudio/UID"
+    )]
+    pub mpv_output: Option<String>,
     /// Measure live acoustic lag, then stop streaming and attempt playback restoration; no mpv writes.
     #[arg(
         long,

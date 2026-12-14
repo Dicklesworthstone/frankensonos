@@ -361,6 +361,23 @@ for the capture setup. Physical Sonos routing and video timing still require
 installation-specific acceptance; simulator and process tests do not establish
 audible synchronization.
 
+On macOS, an existing program loopback and a clock-aligned aggregate calibration
+input can use the same managed launch. Choose the exact CoreAudio UID from
+`mpv --audio-device=help` and the actual AVFoundation device names:
+
+```bash
+fsonos stream Kitchen --format avfoundation --input ':Program Loopback' \
+  --sync-launched-mpv --mpv-output 'coreaudio/DEVICE_UID' \
+  --sync-input ':Room Calibration' --sync-channels 1,3 -- mpv movie.mkv
+```
+
+The selected UID must feed the program-only loopback; the separate aggregate
+contains the dry reference and room microphone. This mode creates no devices,
+changes no system output default and emits no probe. It uses program audio to
+measure before correcting the owned player. See the
+[macOS setup](docs/STREAM_APPLICATION.md#macos-coreaudio) for channel selection
+and routing requirements.
+
 ### Offline speech and WAV announcements
 
 Linux discovers [FrankenTTS](https://github.com/Dicklesworthstone/franken_tts)

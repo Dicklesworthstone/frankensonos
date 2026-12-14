@@ -7,7 +7,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, ensure};
 
-use super::Launch;
+use super::{Launch, Output};
 
 /// The opt-in owns configuration, IPC and audio routing. Display and media
 /// options remain literal arguments; no shell or user configuration is loaded.
@@ -82,7 +82,7 @@ pub(super) struct Ipc {
 }
 
 impl Ipc {
-    pub(super) fn new(sink: &str) -> anyhow::Result<Self> {
+    pub(super) fn new(output: &Output) -> anyhow::Result<Self> {
         let directory = std::env::temp_dir().join(format!(
             "fsonos-mpv-{}",
             fsonos_core::announce::clip::clip_id()?
@@ -98,7 +98,7 @@ impl Ipc {
         Ok(Self {
             directory,
             path,
-            output: format!("pulse/{sink}"),
+            output: output.mpv_device(),
             retained: false,
         })
     }
@@ -116,9 +116,8 @@ impl Ipc {
             socket,
             OsString::from(format!("--audio-device={}", self.output)),
         ]);
-        command
-            .args(&launch.arguments)
-            .env("PULSE_SINK", &launch.sink);
+        command.args(&launch.arguments);
+        launch.output.configure(&mut command);
         super::configure_stdio(&mut command);
         command
     }

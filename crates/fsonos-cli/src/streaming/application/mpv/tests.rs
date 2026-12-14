@@ -96,7 +96,7 @@ fn one_command_prepares_output_application_probe_and_sync_without_starting_them(
             virtual_output::prepare(&Cli::try_parse_from(command_line).unwrap().args).unwrap();
         let launch = Launch::prepare(&args).unwrap().unwrap();
         assert!(launch.managed_mpv);
-        assert_eq!(launch.sink, "movie");
+        assert_eq!(launch.output, Output::Pulse("movie".into()));
         assert!(
             synchronization::Prepared::from_args(&args)
                 .unwrap()
@@ -142,41 +142,52 @@ fn managed_options_cannot_escape_the_private_ipc_or_output_contract() {
 }
 
 #[test]
-fn private_ipc_and_forced_pulse_output_preserve_literal_media_arguments() {
-    let launch = Launch {
-        program: "mpv".into(),
-        arguments: vec!["--fullscreen".into(), "a movie; $(literal).mkv".into()],
-        sink: "movie".into(),
-        managed_mpv: true,
-    };
-    let ipc = Ipc::new(&launch.sink).unwrap();
-    let directory = ipc.directory.clone();
-    let path = ipc.path.clone();
-    assert_eq!(
-        std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    let command = ipc.command(&launch);
-    assert_eq!(command.get_program(), "mpv");
-    let arguments: Vec<_> = command.get_args().collect();
-    assert_eq!(arguments[0], "--no-config");
-    assert!(arguments.contains(&OsStr::new("--audio-device=pulse/movie")));
-    assert_eq!(
-        &arguments[arguments.len() - 2..],
-        [
-            OsStr::new("--fullscreen"),
-            OsStr::new("a movie; $(literal).mkv")
-        ]
-    );
-    assert_eq!(
-        command.get_envs().collect::<Vec<_>>(),
-        [(OsStr::new("PULSE_SINK"), Some(OsStr::new("movie")))]
-    );
-    let socket = UnixListener::bind(&path).unwrap();
-    drop(socket);
-    drop(ipc);
-    assert!(!path.exists());
-    assert!(!directory.exists());
+fn private_ipc_and_explicit_output_preserve_literal_media_arguments() {
+    let parent_sink = std::env::var_os("PULSE_SINK");
+    for output in [
+        Output::Pulse("movie".into()),
+        Output::CoreAudio("coreaudio/Test Loopback:α".into()),
+    ] {
+        let device = output.mpv_device();
+        let pulse = matches!(&output, Output::Pulse(_));
+        let launch = Launch {
+            program: "mpv".into(),
+            arguments: vec!["--fullscreen".into(), "a movie; $(literal).mkv".into()],
+            output,
+            managed_mpv: true,
+        };
+        let ipc = Ipc::new(&launch.output).unwrap();
+        let directory = ipc.directory.clone();
+        let path = ipc.path.clone();
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let command = ipc.command(&launch);
+        assert_eq!(command.get_program(), "mpv");
+        let arguments: Vec<_> = command.get_args().collect();
+        assert_eq!(arguments[0], "--no-config");
+        assert!(arguments.contains(&OsStr::new(&format!("--audio-device={device}"))));
+        assert_eq!(
+            &arguments[arguments.len() - 2..],
+            [
+                OsStr::new("--fullscreen"),
+                OsStr::new("a movie; $(literal).mkv")
+            ]
+        );
+        let expected_environment = if pulse {
+            vec![(OsStr::new("PULSE_SINK"), Some(OsStr::new("movie")))]
+        } else {
+            vec![]
+        };
+        assert_eq!(command.get_envs().collect::<Vec<_>>(), expected_environment);
+        assert_eq!(std::env::var_os("PULSE_SINK"), parent_sink);
+        let socket = UnixListener::bind(&path).unwrap();
+        drop(socket);
+        drop(ipc);
+        assert!(!path.exists());
+        assert!(!directory.exists());
+    }
 }
 
 #[cfg(target_os = "linux")]

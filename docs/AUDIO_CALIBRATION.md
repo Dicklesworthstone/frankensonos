@@ -107,8 +107,9 @@ correct routing. No audio recording is written to disk or uploaded.
 ## Correct mpv while streaming
 
 Choose either automatic Linux PulseAudio pairing or an already paired capture
-source. For continuous correction, both require `--sync-mpv`; neither may be
-combined with `--latency-wav` or with the other capture option. Without either option, no microphone capture
+source. Continuous correction uses either `--sync-mpv` for an existing player
+or the explicit [managed mpv launch](STREAM_APPLICATION.md#launch-and-synchronize-mpv-in-one-command).
+Neither may be combined with `--latency-wav` or with the other capture option. Without either option, no microphone capture
 starts. Place the microphone near the listening position, with consent from
 anyone whose audio would be captured.
 
@@ -199,6 +200,24 @@ maps the chosen dry channel to the left and the microphone to the right before
 resampling. An absent channel fails capture. Select a dry channel that carries
 the program through the measurement window. Routing, clock drift correction
 and device latency still need verification in the room.
+
+To launch and manage the player in the same command, select its exact CoreAudio
+output UID from `mpv --audio-device=help`:
+
+```sh
+fsonos --direct stream Kitchen --format avfoundation --input ':BlackHole 2ch' \
+  --sync-launched-mpv --mpv-output 'coreaudio/DEVICE_UID' \
+  --sync-input ':Sonos Calibration' --sync-channels 1,3 -- mpv movie.mkv
+```
+
+This uses the configured aggregate; it does not construct or rewire it. The
+program loopback must be the route fed by that UID, and the microphone must
+appear only in the separate measurement input. The managed process gets a
+private IPC socket and exact child/output checks, then uses the same passive
+measurement and ownership-checked delay restoration as an existing player.
+No Pulse microphone/probe flags are accepted with `--mpv-output`. See
+[Application streaming](STREAM_APPLICATION.md#macos-coreaudio) for readiness,
+process cleanup and routing limits.
 
 ### Measurement windows and correction
 

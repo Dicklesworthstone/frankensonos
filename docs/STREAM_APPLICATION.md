@@ -1,4 +1,4 @@
-# Launch a foreground application into a temporary streaming output
+# Launch a foreground application into a streaming output
 
 On Linux with a local PulseAudio or PipeWire Pulse-compatible server, the
 `stream` command can launch a new foreground application with its Pulse output
@@ -47,16 +47,21 @@ input and JSON output separate from the application's output. Child stderr
 remains visible. Use the application's GUI or another explicit control channel
 rather than interactive terminal input.
 
-This mode requires `--virtual-output`. It is separate from `--latency-wav`,
+The Linux foreground-app mode requires `--virtual-output`. The managed macOS
+mpv mode below uses an existing explicit `--mpv-output` instead. Both are
+separate from `--latency-wav`,
 `--measure-latency`, and correction of an already running player through
 `--sync-mpv`. Without the additional opt-in below, it does not start a microphone,
 emit a probe, or correct video latency.
 
 ## Launch and synchronize mpv in one command
 
-`--sync-launched-mpv` joins the temporary output, foreground mpv and existing
-acoustic synchronizer. On Linux PulseAudio or PipeWire's Pulse-compatible
-server, with the existing FFmpeg and virtual-output prerequisites:
+`--sync-launched-mpv` joins an explicit output, foreground mpv and the existing
+acoustic synchronizer. Choose the setup for your platform.
+
+### Linux PulseAudio or PipeWire
+
+With the existing FFmpeg and virtual-output prerequisites:
 
 ```sh
 fsonos --direct stream Kitchen --virtual-output movie \
@@ -73,9 +78,43 @@ Omit `--sync-probe` to estimate from program audio only. A prepared paired sourc
 can use `--sync-input` instead of `--sync-microphone`, without a probe.
 `--sync-base-delay` keeps its existing uncorrected-offset meaning.
 
-This explicit mode supplies `--no-config`, disables automatic scripts and
-terminal input/output, selects `--audio-device=pulse/movie`, and supplies a fresh
-IPC socket in a private mode-0700 directory. `PULSE_SINK` stays child-local.
+### macOS CoreAudio
+
+Configure a program-only loopback output and a separate, clock-aligned aggregate
+input containing that dry program signal and the room microphone. The
+[aggregate capture setup](AUDIO_CALIBRATION.md#macos-aggregate-capture) explains
+channel selection. FFmpeg needs AVFoundation audio capture; mpv needs CoreAudio.
+Find the exact output identifier with `mpv --audio-device=help`, then substitute
+your device UID and actual audio input names:
+
+```sh
+fsonos --direct stream Kitchen --format avfoundation --input ':Program Loopback' \
+  --sync-launched-mpv --mpv-output 'coreaudio/DEVICE_UID' \
+  --sync-input ':Room Calibration' --sync-channels 1,3 -- mpv movie.mkv
+```
+
+`--mpv-output` is macOS-only and requires managed mpv plus a paired `--sync-input`.
+It cannot accompany `--virtual-output`, Linux automatic microphone pairing or
+Pulse probes. The program and calibration captures must be distinct explicit
+audio-only AVFoundation inputs (`:NAME`); default, automatic, empty and video
+selectors are rejected. The output must be an explicit `coreaudio/UID`, never
+`auto` or a system default. Selecting a UID does not prove that it feeds the
+named loopback: configure and verify that physical route before use. The
+microphone must be confined to calibration and never included in `--input`,
+whose audio goes to Sonos. Everyone whose audio is captured should know and agree.
+
+The command creates no loopback or aggregate devices and changes no system
+output defaults. It supplies the selected output only to the new mpv process.
+It measures from program audio; it does not emit a calibration probe on macOS.
+Three confident, agreeing windows are needed before a correction. Existing
+`--sync-base-delay` and `--sync-channels` behavior is preserved.
+
+### Managed player admission
+
+Both explicit modes supply `--no-config`, disable automatic scripts and
+terminal input/output, and select `--audio-device` for the requested Pulse sink
+or CoreAudio UID. They supply a fresh IPC socket in a private mode-0700 directory.
+On Linux, `PULSE_SINK` stays child-local.
 Display, subtitle and media arguments remain literal. Options that override
 configuration, scripts, IPC, routing or lifecycle are rejected before speaker
 writes. Omit `--ao=pulse` here: the exact output is supplied for you. Use the
@@ -83,8 +122,9 @@ existing `--sync-mpv` path to retain custom configuration or manage mpv yourself
 
 After stream delivery begins, the child gets one 15-second startup budget for
 its socket, IPC replies, playback readiness and observer setup. Its IPC `pid`
-must match the child, its selected output must be the temporary sink, its actual
-driver must be Pulse, and playback must be active. Child exit, cancellation,
+must match the child, its selected output must match the requested sink or UID,
+its actual driver must be Pulse or CoreAudio as requested, and playback must
+be active. Child exit, cancellation,
 wrong output, malformed replies or timeout abort startup through the existing
 speaker/output cleanup. No microphone or probe starts before admission. There
 is no player restart or IPC reconnection after admission.

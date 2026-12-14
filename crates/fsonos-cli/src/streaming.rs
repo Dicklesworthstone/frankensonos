@@ -42,10 +42,10 @@ pub struct StreamArgs {
     #[arg(long, default_value = "@DEFAULT_MONITOR@")]
     pub input: String,
     /// Linux Pulse: create a temporary output and capture only apps routed to it.
-    #[arg(long, conflicts_with_all = ["input", "latency_wav"])]
+    #[arg(long, group = "application_output", conflicts_with_all = ["input", "latency_wav"])]
     pub virtual_output: Option<String>,
-    /// After --, launch a foreground Pulse app into --virtual-output; --sync-launched-mpv adds mpv correction.
-    #[arg(last = true, num_args = 1.., value_name = "COMMAND", requires = "virtual_output")]
+    /// After --, launch an app into --virtual-output, or managed mpv into --mpv-output on macOS.
+    #[arg(last = true, num_args = 1.., value_name = "COMMAND", requires = "application_output")]
     #[cfg_attr(unix, arg(conflicts_with_all = ["measure_latency", "sync_mpv"]))]
     pub application: Vec<std::ffi::OsString>,
     /// MP3 bitrate, in kbit/s. Higher rates use more bandwidth.
@@ -63,6 +63,18 @@ pub struct StreamArgs {
     #[cfg(unix)]
     #[command(flatten)]
     pub sync: synchronization::SyncArgs,
+}
+
+#[cfg(unix)]
+fn avfoundation_audio_input(device: &str) -> bool {
+    device.strip_prefix(':').is_some_and(|name| {
+        !name.trim().is_empty()
+            && !["default", "auto", "none"]
+                .iter()
+                .any(|default| name.eq_ignore_ascii_case(default))
+            && !name.contains(':')
+            && !name.chars().any(char::is_control)
+    })
 }
 
 fn encoder_args(args: &StreamArgs) -> Vec<String> {

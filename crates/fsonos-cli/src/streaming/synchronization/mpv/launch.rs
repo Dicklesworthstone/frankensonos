@@ -17,6 +17,14 @@ use super::Client;
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(50);
 
+pub(super) fn output_driver(output: &str) -> anyhow::Result<&'static str> {
+    match output.split_once('/') {
+        Some(("pulse", device)) if !device.is_empty() => Ok("pulse"),
+        Some(("coreaudio", device)) if !device.is_empty() => Ok("coreaudio"),
+        _ => anyhow::bail!("managed mpv requires an explicit Pulse or CoreAudio device"),
+    }
+}
+
 pub(super) struct Budget {
     deadline: Instant,
     stop: Arc<AtomicBool>,
@@ -55,6 +63,7 @@ impl Client {
         timeout: Duration,
         mut check: impl FnMut() -> anyhow::Result<()>,
     ) -> anyhow::Result<Self> {
+        let driver = output_driver(output)?;
         let budget = Budget {
             deadline: Instant::now() + timeout,
             stop,
@@ -94,7 +103,7 @@ impl Client {
             check()?;
             ensure!(
                 client.get("audio-device")?.as_str() == Some(output),
-                "launched mpv is not routed to its temporary output"
+                "launched mpv changed its configured audio device"
             );
             let idle = client
                 .get("core-idle")?
@@ -103,10 +112,10 @@ impl Client {
             let audio =
                 client.request_with_unavailable(&json!(["get_property", "current-ao"]), true)?;
             ensure!(
-                audio.is_null() || audio.as_str() == Some("pulse"),
-                "launched mpv did not open the Pulse output"
+                audio.is_null() || audio.as_str() == Some(driver),
+                "launched mpv did not open the requested {driver} output"
             );
-            if !idle && audio.as_str() == Some("pulse") {
+            if !idle && audio.as_str() == Some(driver) {
                 check()?;
                 client.check_startup()?;
                 return Ok(client);
