@@ -191,6 +191,15 @@ that coordinator's Location; changes in membership, boot or any other player
 reject the repair. Failed destination proof preserves the original inventory
 and failure. A successful repair still permits only one command retry.
 
+Reviewed source playback and ordered queue additions use this proof at their
+retained coordinator address too. A lagging Location no longer invalidates a
+review whose physical players, addresses, grouping and room-policy audience
+still match. The review cannot discover or adopt another address or group.
+An identity mismatch or changed audience prevents dispatch; a change after an
+accepted write retains an uncertain result without replaying that write.
+`fsonos-api`'s `reviewed_endpoint_sim` exercises playing and silent additions,
+ordered repeats, unchanged paused playback and these refusal boundaries on S1/S2.
+
 Guarded command adapters retain these description reads too. Line-in playback,
 announcement startup, saved-queue recall and reconstruction, queue restoration
 and undo, and lost-reply navigation, seek and native sleep-timer confirmation

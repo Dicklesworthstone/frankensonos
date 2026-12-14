@@ -1,7 +1,6 @@
 //! Keep a reviewed physical audience across slow preparation and every write.
 
 use fsonos_core::{CoreError, HouseholdState};
-use fsonos_proto::topology::get_zone_group_state;
 use fsonos_proto::{Discovered, HttpBody, ProtoError, Transport, mdns, soap, ssdp};
 use fsonos_types::PlayerId;
 use std::cell::{Cell, RefCell};
@@ -62,8 +61,11 @@ impl Surface {
                 "the speaker write addresses a player outside the reviewed group",
             ));
         }
-        let topology =
-            get_zone_group_state(&*self.transport, player.ip).map_err(CoreError::from)?;
+        // Inventory can already know this coordinator's new address while its
+        // advertised Location still lags. Prove that exact endpoint before
+        // comparing the retained audience; never discover a different target.
+        let topology = fsonos_core::topology::read_at(&*self.transport, player.ip, coordinator)
+            .map_err(CoreError::from)?;
         fsonos_core::topology::validate_response(&topology, coordinator)?;
         let mut current = house.clone();
         current.apply_topology(&topology);

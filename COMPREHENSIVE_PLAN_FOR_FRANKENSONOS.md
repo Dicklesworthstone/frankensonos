@@ -2382,6 +2382,12 @@ leader's Location. Failed destination proof preserves the original inventory
 and command failure. S1/S2 regressions cover persistent lag, Location catch-up,
 requests naming another member, real address moves and conflicting evidence.
 
+Reviewed source playback and ordered queue additions share the same endpoint
+repair at their already admitted coordinator address. An unchanged physical
+audience can execute while Location lags; the review still cannot adopt a new
+group or address. S1/S2 surface regressions cover successful play/next/append,
+retained repeats and paused playback, identity failures and post-write drift.
+
 Native saved-playlist and My Sonos favorite operations also use the shared
 verified endpoint repair when discovery finds a new address before topology
 updates its Location. Catalog reads, saves, selections and edits retain the
