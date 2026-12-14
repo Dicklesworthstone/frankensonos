@@ -783,3 +783,106 @@ fn an_empty_ranking_finishes_a_reopened_artist_cohort_from_its_catalog() {
     });
     assert_eq!(server.calls("/v1/albums/PendingAlbum50/tracks").len(), 1);
 }
+
+#[test]
+fn unrelated_artist_samples_remain_pending_across_restart_until_credited_music_arrives() {
+    let server = Server::new();
+    populate(&server, 52);
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let file = server.data.join("artist-credited-samples.db");
+        let mut store = SqliteStore::open(&file).unwrap();
+        let first = full(&server, &cx, &mut store).await;
+        assert_eq!(
+            (first.artist_samples.completed, first.artist_samples.pending),
+            (50, 2)
+        );
+        let mut prior = store.library().unwrap()[0].clone();
+        prior.track.source_uri = "spotify:track:PreviousArtistSample".into();
+        prior.track.artist = Some("Performer 50".into());
+        prior.artist_id = Some(id(50));
+        store.upsert_library(std::slice::from_ref(&prior)).unwrap();
+
+        // A namesake in both the ranking and a shared release establishes
+        // neither a completed artist sample nor replacement music.
+        let mut namesake = catalog_song(5000, 999);
+        namesake["artists"][0]["name"] = json!("Performer 50");
+        let unrelated_uri = namesake["uri"].as_str().unwrap().to_owned();
+        server.set(
+            &format!("/v1/artists/{}/top-tracks", id(50)),
+            json!({ "tracks": [namesake.clone()] }),
+        );
+        catalog(&server, 50);
+        server.set(
+            "/v1/albums/PendingAlbum50/tracks",
+            page(vec![namesake], 0, None),
+        );
+        let personal = personal_reads(&server);
+        let next = pending(&server, &cx, &mut store, Some(&first.artist_samples)).await;
+        assert_eq!(
+            (
+                next.artist_samples.completed,
+                next.artist_samples.pending,
+                next.artist_samples.attempted,
+            ),
+            (51, 1, 2)
+        );
+        assert_eq!((next.library.candidates, next.library.retired), (52, 0));
+        let rows = store.library().unwrap();
+        assert!(rows.iter().all(|row| row.track.source_uri != unrelated_uri));
+        assert!(
+            rows.iter()
+                .any(|row| row.track.source_uri == "spotify:track:TestTrack51")
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.track.source_uri == prior.track.source_uri),
+            Some(&prior)
+        );
+        assert_eq!(personal_reads(&server), personal);
+        store.close().unwrap();
+
+        // The same unrelated ranking must still reach the catalog after
+        // restart, without rereading the saved library or artist directories.
+        catalog(&server, 50);
+        let mut store = SqliteStore::open(&file).unwrap();
+        let result = pending(&server, &cx, &mut store, Some(&next.artist_samples)).await;
+        assert_eq!(
+            (
+                result.artist_samples.completed,
+                result.artist_samples.pending,
+                result.artist_samples.attempted,
+            ),
+            (52, 0, 1)
+        );
+        assert_eq!((result.library.candidates, result.library.retired), (55, 0));
+        assert_eq!(result.artist_samples.cycle, first.artist_samples.cycle);
+        let rows = store.library().unwrap();
+        assert!(rows.iter().all(|row| row.track.source_uri != unrelated_uri));
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.track.source_uri == prior.track.source_uri),
+            Some(&prior)
+        );
+        for number in 500..503 {
+            let row = rows
+                .iter()
+                .find(|row| row.track.source_uri == format!("spotify:track:TestTrack{number}"))
+                .unwrap();
+            assert_eq!(row.artist_id.as_deref(), Some(id(50).as_str()));
+            assert_eq!(row.origin, LibraryOrigin::Taste);
+            assert_eq!(row.taste_weight, Some(crate::taste::ARTIST_PM));
+        }
+        assert_eq!(personal_reads(&server), personal);
+        store.close().unwrap();
+
+        let mut store = SqliteStore::open(&file).unwrap();
+        let calls = server.calls("/v1/");
+        let idle = pending(&server, &cx, &mut store, Some(&result.artist_samples)).await;
+        assert_eq!(idle.artist_samples.pending, 0);
+        assert_eq!(idle.artist_samples.attempted, 0);
+        assert_eq!(server.calls("/v1/"), calls);
+        store.close().unwrap();
+    });
+    assert_eq!(server.calls("/v1/albums/PendingAlbum50/tracks").len(), 2);
+}

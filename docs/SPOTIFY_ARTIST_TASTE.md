@@ -20,6 +20,14 @@ rank the artist's most popular recordings. Only albums and tracks that actually
 credit that artist are used. Local files, unavailable tracks and duplicate
 track URIs are skipped.
 
+Ranking and catalog tracks must include the requested artist's stable ID in
+their actual track credits. A matching display name, album credit or ranking
+endpoint alone is insufficient. Guest credits remain eligible and retain the
+original credit order. Unrelated rows consume neither sample slots nor URI
+deduplication entries, and cannot suppress catalog fallback or complete a
+background artist cohort. An unread artist keeps its previous cached music
+and remains eligible for a later pass, including after a daemon restart.
+
 The cached track retains its album URI, artists, release year, duration, disc
 and track numbers, and explicit flag. It is a taste signal rather than a saved
 or liked track. The usual preference rules decide whether explicit music may

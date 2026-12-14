@@ -80,7 +80,7 @@ fn continued_catalog_samples_reach_full_and_background_taste_in_provider_order()
         followed(&server, vec![artist(ARTIST, NAME)]);
         catalog(&server, ARTIST, NAME, ALBUM);
         let mut first = unavailable_songs(1, 50);
-        first[48] = song(49, "SomeoneElse", "Another Artist");
+        first[48] = song(50, "SomeoneElse", NAME);
         first[49] = song(50, ARTIST, NAME);
         let mut first = catalog_page(first, 0, 53);
         if !background {
@@ -431,13 +431,28 @@ fn catalog_reads_at_most_three_unique_credited_albums_without_paging_the_directo
 #[test]
 fn top_tracks_stay_preferred_when_available_and_fill_three_playable_distinct_slots() {
     let server = Server::new();
-    let mut unavailable = track(0);
+    let mut unavailable = ranked_song(0, ARTIST, NAME);
     unavailable["is_playable"] = false.into();
-    let mut restricted_album = track(8);
+    let mut restricted_album = ranked_song(8, ARTIST, NAME);
     restricted_album["album"]["restrictions"] = json!({ "reason": "market" });
+    let mut missing_credit = ranked_song(9, ARTIST, NAME);
+    missing_credit["artists"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("id");
+    let mut guest = ranked_song(2, ARTIST, NAME);
+    guest["artists"] = json!([
+        { "id": "GuestLead", "name": "Harbor Guest" },
+        { "id": ARTIST, "name": NAME }
+    ]);
     server.set(
         &format!("/v1/artists/{ARTIST}/top-tracks"),
-        json!({ "tracks": [unavailable, restricted_album, track(1), track(1), track(2), track(3), track(4)] }),
+        json!({ "tracks": [
+            unavailable, restricted_album, missing_credit,
+            ranked_song(1, "NamesakeArtist", NAME),
+            ranked_song(1, ARTIST, NAME), ranked_song(1, ARTIST, NAME),
+            guest, ranked_song(3, ARTIST, NAME), ranked_song(4, ARTIST, NAME)
+        ] }),
     );
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
@@ -456,9 +471,24 @@ fn top_tracks_stay_preferred_when_available_and_fill_three_playable_distinct_slo
         assert_eq!(samples.tracks.len(), 3);
         assert!(samples.unread_names.is_empty() && samples.unread_ids.is_empty());
         assert_eq!(samples.last_attempted.as_deref(), Some(ARTIST));
-        assert_eq!(samples.tracks[2].source_uri, "spotify:track:TestTrack3");
+        assert_eq!(
+            samples
+                .tracks
+                .iter()
+                .map(|track| track.track_number)
+                .collect::<Vec<_>>(),
+            [Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(samples.tracks[0].artist_id.as_deref(), Some(ARTIST));
+        assert_eq!(samples.tracks[1].artist_id.as_deref(), Some("GuestLead"));
+        assert_eq!(samples.tracks[1].artists, ["Harbor Guest", NAME]);
+        assert_eq!(samples.successful, [ARTIST]);
         assert_eq!(read.artist_reads, 1);
         assert!(read.artist_tracks_unread.is_none());
+        assert_eq!(read.available.len(), 3);
+        assert!(!read.available.contains("spotify:track:CatalogTrack9"));
+        assert!(read.unavailable.contains("spotify:track:CatalogTrack0"));
+        assert!(read.unavailable.contains("spotify:track:CatalogTrack8"));
     });
     assert_eq!(server.calls("/v1/").len(), 1);
 }
@@ -660,6 +690,9 @@ fn empty_or_unusable_rankings_sample_catalog_in_full_and_background_reads() {
             "track restriction",
             "album restriction",
             "local",
+            "namesake",
+            "missing artist id",
+            "album credit only",
         ] {
             let server = Server::new();
             followed(&server, vec![artist(ARTIST, NAME)]);
@@ -674,6 +707,14 @@ fn empty_or_unusable_rankings_sample_catalog_in_full_and_background_reads() {
                     unavailable["album"]["restrictions"] = json!({ "reason": "product" });
                 }
                 "local" => unavailable["is_local"] = json!(true),
+                "namesake" => unavailable["artists"][0]["id"] = json!("NamesakeArtist"),
+                "missing artist id" => {
+                    unavailable["artists"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("id");
+                }
+                "album credit only" => unavailable["artists"] = json!([]),
                 _ => {}
             }
             let ranking = if kind == "empty" {
@@ -726,9 +767,13 @@ fn empty_or_unusable_rankings_sample_catalog_in_full_and_background_reads() {
                 );
                 assert_eq!(
                     read.unavailable.contains("spotify:track:CatalogTrack99"),
-                    !matches!(kind, "empty" | "local"),
+                    matches!(
+                        kind,
+                        "unplayable" | "track restriction" | "album restriction"
+                    ),
                     "the catalog sample must retain the ranking's denial: {kind}"
                 );
+                assert!(!read.available.contains("spotify:track:CatalogTrack99"));
             });
             assert_eq!(server.calls("/v1/artists/").len(), 2, "{kind}");
             assert_eq!(server.calls("/v1/albums/").len(), 1, "{kind}");
@@ -894,9 +939,9 @@ fn sparse_artist_rankings_keep_usable_music_and_denials_in_full_and_background_r
         server.set(
             &format!("/v1/artists/{ARTIST}/top-tracks"),
             json!({ "tracks": [
-            sparse_denial(99), ranked_song(1, ARTIST, NAME),
-            sparse_denial(98), ranked_song(2, ARTIST, NAME)
-        ] }),
+                sparse_denial(99), ranked_song(3, "NamesakeArtist", NAME),
+                ranked_song(1, ARTIST, NAME), sparse_denial(98), ranked_song(2, ARTIST, NAME)
+            ] }),
         );
         runtime().block_on(async {
             let cx = Cx::current().unwrap();
@@ -919,6 +964,7 @@ fn sparse_artist_rankings_keep_usable_music_and_denials_in_full_and_background_r
             };
             assert_eq!(read.artist_tracks, 2);
             assert!(read.artist_tracks_unread.is_none(), "{read:?}");
+            assert!(!read.available.contains("spotify:track:CatalogTrack3"));
             assert_eq!(
                 tracks
                     .iter()

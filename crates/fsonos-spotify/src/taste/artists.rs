@@ -195,6 +195,16 @@ impl Reader<'_> {
                         {
                             continue;
                         }
+                        // The ranking endpoint does not establish a credit.
+                        // Namesakes and missing IDs must not fill the sample
+                        // or suppress this artist's catalog fallback.
+                        if !track
+                            .artists
+                            .iter()
+                            .any(|artist| artist.id.as_deref() == Some(artist_id))
+                        {
+                            continue;
+                        }
                         let item = track
                             .library_item(Origin::Taste, None)
                             .filter(valid_taste_track)

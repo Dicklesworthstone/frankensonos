@@ -37,11 +37,6 @@ fn denial_rows(catalog: bool) -> Vec<Value> {
     }
     rows[2]["is_playable"] = json!(false);
     rows[3]["restrictions"] = json!({ "reason": "future-provider-reason" });
-    if catalog {
-        for row in &mut rows {
-            row["artists"][0]["id"] = json!(ARTIST);
-        }
-    }
     rows
 }
 
@@ -94,6 +89,9 @@ fn source(server: &Server, source: &str) -> &'static str {
             "user-top-read playlist-read-private"
         }
         "artist top" | "artist catalog" => {
+            for row in &mut rows {
+                row["artists"][0]["id"] = json!(ARTIST);
+            }
             server.set("/v1/me/top/tracks", json!({ "items": "invalid" }));
             server.set(
                 "/v1/me/top/artists",
