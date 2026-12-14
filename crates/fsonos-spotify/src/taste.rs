@@ -674,7 +674,7 @@ impl Reader<'_> {
     }
 }
 
-fn valid_taste_track(item: &LibraryItem) -> bool {
+pub(crate) fn valid_taste_track(item: &LibraryItem) -> bool {
     valid_track_uri(&item.source_uri)
         && std::iter::once(item.title.as_str())
             .chain(item.artists.iter().map(String::as_str))

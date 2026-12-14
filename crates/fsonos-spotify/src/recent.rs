@@ -10,15 +10,20 @@
 //! nothing, and a concurrent full refresh cannot replace newer heard evidence.
 //! The store retains at most the latest 10,000 distinct tracks. Account changes
 //! still clear that personal evidence through the existing adoption mechanism.
-//! No library rows, taste weights, full-sync timestamp or speaker state change.
+//! Complete playable metadata also contributes additive taste candidates, using
+//! the existing recent-listening weight. Sparse metadata still records history;
+//! explicit provider denials retire only the named candidates. No additional
+//! requests, full-sync timestamp changes or speaker actions are needed.
 
 use asupersync::Cx;
-use fsonos_core::store::Store;
+use fsonos_core::store::{LibraryEntry, SpotifyRecentPublication, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::SpotifyError;
-use crate::client::{decode, unix_seconds};
+use crate::classical::CandidatePool;
+use crate::client::{FullTrack, TrackObservation, decode, unix_seconds};
+use crate::library::Origin;
 use crate::session::Session;
 
 /// Maximum history rows read in one pass, matching the existing recent endpoint.
@@ -44,6 +49,11 @@ pub struct RecentListening {
     /// Distinct Spotify track identities accepted as heard, including an identity
     /// whose timestamp was already newer in the store. Not a new-row count.
     pub accepted: usize,
+    /// This observation changed candidate metadata, weight or availability.
+    pub catalog_changed: bool,
+    /// Accepted recent-candidate receipt. Callers can recover a pool rebuild or
+    /// enrichment wake-up after a crash between store and checkpoint writes.
+    pub catalog_revision: Option<u64>,
     /// Unavailable, local-file or non-track rows with no usable Spotify identity.
     pub skipped: usize,
     /// An older window was advertised, or this window reached its 50-row limit.
@@ -83,6 +93,20 @@ struct RecentTrack {
     kind: Option<String>,
     #[serde(default)]
     is_local: bool,
+}
+
+#[derive(Deserialize)]
+struct CandidatePage {
+    items: Vec<CandidatePlay>,
+}
+
+#[derive(Deserialize)]
+struct CandidatePlay {
+    #[serde(
+        default,
+        deserialize_with = "TrackObservation::<FullTrack>::deserialize_optional"
+    )]
+    track: Option<TrackObservation<FullTrack>>,
 }
 
 struct Observation {
@@ -145,6 +169,90 @@ fn observation(body: &[u8], now: i64) -> Result<Observation, SpotifyError> {
     })
 }
 
+/// Candidate metadata is optional evidence, separate from the validated heard
+/// identities. One incomplete row cannot discard complete siblings. Duplicate
+/// object keys make the optional projection ambiguous, leaving history intact.
+fn candidate_evidence<S: Store + ?Sized>(
+    store: &S,
+    body: &[u8],
+    plays: &[(String, i64)],
+) -> (Vec<LibraryEntry>, Vec<String>) {
+    let Ok(page) = serde_json::from_slice::<CandidatePage>(body) else {
+        return (Vec::new(), Vec::new());
+    };
+    let heard: HashSet<&str> = plays.iter().map(|(uri, _)| uri.as_str()).collect();
+    let mut items = BTreeMap::new();
+    let mut unavailable = HashSet::new();
+    for row in page.items {
+        match row.track {
+            Some(TrackObservation::Unavailable(uri)) if heard.contains(uri.as_str()) => {
+                unavailable.insert(uri);
+            }
+            Some(TrackObservation::Track(track)) => {
+                let Some(mut item) = track.library_item(Origin::Taste, None).filter(|item| {
+                    heard.contains(item.source_uri.as_str())
+                        && crate::taste::valid_taste_track(item)
+                        && item.album_artists.iter().map(String::len).sum::<usize>()
+                            + item.album_artists.len().saturating_sub(1)
+                                * crate::library::ARTIST_SEPARATOR.len()
+                            <= 16 * 1024
+                        && item
+                            .artist_id
+                            .as_ref()
+                            .is_none_or(|id| id.len() <= 16 * 1024)
+                }) else {
+                    continue;
+                };
+                item.taste_pm = Some(crate::taste::RECENT_PM);
+                items.entry(item.source_uri.clone()).or_insert(item);
+            }
+            _ => {}
+        }
+    }
+    let mut items: Vec<_> = items
+        .into_values()
+        .filter(|item| !unavailable.contains(&item.source_uri))
+        .collect();
+    let genres = crate::genres::cached_genres(store, &items);
+    crate::genres::apply_genres(&genres, &mut items);
+    crate::genre_guess::fill(&mut items);
+    let pool = CandidatePool::build(&items);
+    let mut bytes = 0_usize;
+    let entries = items
+        .iter()
+        .map(|item| crate::cache::to_entry(item, pool.get(&item.source_uri)))
+        .filter(|entry| {
+            if entry.candidate != Some(true) || entry.genres.len() > 256 {
+                return false;
+            }
+            let fields = std::iter::once(entry.track.source_uri.as_str())
+                .chain(std::iter::once(entry.track.title.as_str()))
+                .chain(entry.track.artist.as_deref())
+                .chain(entry.track.album.as_deref())
+                .chain(entry.album_uri.as_deref())
+                .chain(entry.album_artists.as_deref())
+                .chain(entry.artist_id.as_deref())
+                .chain(entry.work_key.as_deref())
+                .chain(entry.genres.iter().map(String::as_str));
+            let mut size = 0_usize;
+            for field in fields {
+                if field.len() > 16 * 1024 {
+                    return false;
+                }
+                size = size.saturating_add(field.len());
+            }
+            if bytes.saturating_add(size) > MAX_PAGE_BYTES {
+                return false;
+            }
+            bytes += size;
+            true
+        })
+        .collect();
+    let mut unavailable: Vec<_> = unavailable.into_iter().collect();
+    unavailable.sort();
+    (entries, unavailable)
+}
+
 /// Full-library taste reads publish through the same monotonic heard-state
 /// merge as the lightweight reader. Validate their whole window too: a future
 /// timestamp must never become permanent evidence through another intake path.
@@ -166,8 +274,8 @@ pub(crate) fn validated_plays(body: &[u8], now: i64) -> Result<Vec<(String, i64)
 /// Missing, malformed and failed windows never erase previous heard-state.
 ///
 /// The daemon can call this before its existing 15-minute enrichment check,
-/// including during unfinished full intake. It need not rebuild the DJ pool:
-/// the next selection already reads current heard-state from the store.
+/// including during unfinished full intake. A changed catalog signals a pool
+/// rebuild; history-only updates are read by the next selection automatically.
 pub async fn refresh_recent_listening<S: Store + ?Sized>(
     session: &mut Session,
     cx: &Cx,
@@ -201,8 +309,14 @@ pub async fn refresh_recent_listening<S: Store + ?Sized>(
         report.requires_refresh = true;
         return Ok(report);
     }
+    // Capture before the HTTP read: newer catalog or availability publications
+    // must not be overwritten by this response when it returns later.
+    let revision = store.library_catalog_revision()?;
+    let recent_revision = store.spotify_recent_revision()?;
     let url = session.endpoints().recently_played();
-    let observed = observation(&session.get_brief(cx, &url).await?, now)?;
+    let body = session.get_brief(cx, &url).await?;
+    let observed = observation(&body, now)?;
+    let (entries, unavailable) = candidate_evidence(store, &body, &observed.plays);
     report.received = observed.received;
     report.skipped = observed.skipped;
     report.more_available = observed.more_available;
@@ -212,10 +326,34 @@ pub async fn refresh_recent_listening<S: Store + ?Sized>(
     }
     let owner = session.read_owner(cx).await?;
     report.retry_after_secs = session.retry_after_secs();
-    if owner != receipt.owner_id || !store.merge_spotify_heard(&receipt, &observed.plays)? {
+    if owner != receipt.owner_id || store.spotify_library_owner()?.as_ref() != Some(&receipt) {
         report.requires_refresh = true;
         return Ok(report);
     }
+    if let (Some(expected_revision), Some(_)) = (revision, recent_revision)
+        && (!entries.is_empty() || !unavailable.is_empty())
+    {
+        let publication = SpotifyRecentPublication {
+            expected_revision,
+            plays: observed.plays.clone(),
+            entries,
+            unavailable,
+        };
+        let Some(changed) = store.publish_spotify_recent(&receipt, &publication)? else {
+            if store.spotify_library_owner()?.as_ref() != Some(&receipt) {
+                report.requires_refresh = true;
+                return Ok(report);
+            }
+            return Err(invalid(
+                "the candidate catalog changed during this observation; retry the recent window",
+            ));
+        };
+        report.catalog_changed = changed;
+    } else if !store.merge_spotify_heard(&receipt, &observed.plays)? {
+        report.requires_refresh = true;
+        return Ok(report);
+    }
+    report.catalog_revision = store.spotify_recent_revision()?;
     report.checked_at = Some(now);
     report.accepted = observed.plays.len();
     Ok(report)

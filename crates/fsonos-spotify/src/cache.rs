@@ -257,6 +257,9 @@ async fn sync_library_observed<S: Store + ?Sized>(
     // saved-library read succeeds. Adoption and retiring the prior owner's
     // candidates are atomic, so a crash cannot label old music as the new
     // owner's cache. An unowned legacy cache needs the same fresh proof.
+    // A newer lightweight recent publication must survive this full snapshot.
+    // This scoped receipt is unaffected by our own optional genre writes.
+    let recent_revision = store.spotify_recent_revision()?;
     let previous = store.library()?;
     let adoption_revision = store.library_catalog_revision()?;
     let Some((receipt, changed_owner)) =
@@ -315,6 +318,7 @@ async fn sync_library_observed<S: Store + ?Sized>(
         &pending_denials,
         availability_revision,
     );
+    availability.expected_recent_revision = recent_revision;
     // Retire obsolete whole-work lists in the same exact-proof transaction as
     // this saved snapshot. Album absence does not deny independently held
     // tracks, but an older completion cache must not restore its stale prefix.
@@ -459,6 +463,7 @@ fn availability_for_read(
         unavailable: unavailable.into_iter().collect(),
         unavailable_albums: Vec::new(),
         expected_revision,
+        expected_recent_revision: None,
     }
 }
 

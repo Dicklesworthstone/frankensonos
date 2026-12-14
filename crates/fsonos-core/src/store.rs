@@ -39,6 +39,8 @@ pub const MAX_FOLLOWED_ARTIST_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SPOTIFY_ARTIST_DISCOVERY_BYTES: usize = 16 * 1024 * 1024;
 /// At most 50 artists contribute three candidate samples in one continuation.
 pub const MAX_SPOTIFY_ARTIST_CONTINUATION_ENTRIES: usize = 150;
+/// One lightweight recent-listening window contributes at most fifty tracks.
+pub const MAX_SPOTIFY_RECENT_ENTRIES: usize = 50;
 /// Maximum compact state retained for an unfinished essential library read.
 /// The Spotify reader also bounds pages, source items and individual metadata.
 pub const MAX_SPOTIFY_LIBRARY_PROGRESS_BYTES: usize = 64 * 1024 * 1024;
@@ -532,6 +534,10 @@ pub struct SpotifyAvailability {
     /// additional receipt; other full-read
     /// fences still apply. A mismatch rejects the entire publication.
     pub expected_revision: Option<u64>,
+    /// Recent-candidate publication observed before this full refresh collected
+    /// optional taste. A later effective recent update rejects this snapshot
+    /// without consuming its saved-library proof.
+    pub expected_recent_revision: Option<u64>,
 }
 
 /// One complete album observation, published only while its account and
@@ -594,6 +600,19 @@ pub struct SpotifyPlaylistPublication {
     /// a delayed denial. Required for nonempty `unavailable`.
     pub unavailable_revision: Option<u64>,
     pub observations: Vec<SpotifyPlaylistPublicationItem>,
+}
+
+/// One bounded recent-listening observation. Candidate metadata is additive;
+/// historical listens remain independent of whether a track is playable now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpotifyRecentPublication {
+    /// Public catalog receipt captured before the recent HTTP read.
+    pub expected_revision: u64,
+    pub plays: Vec<(String, i64)>,
+    pub entries: Vec<LibraryEntry>,
+    /// Explicit denials with identities proved by this history window. Fresh
+    /// positives never clear an exclusion through this additive path.
+    pub unavailable: Vec<String>,
 }
 
 /// Persisted state the daemon reads/writes across restarts.
@@ -682,6 +701,14 @@ pub trait Store {
     /// None disables reuse, including permanently after counter exhaustion.
     /// Custom stores remain safe until they implement the complete contract.
     fn library_catalog_revision(&self) -> Result<Option<u64>, StoreError> {
+        Ok(None)
+    }
+
+    /// Receipt for effective candidate or denial changes from lightweight
+    /// recent listening. Unchanged windows and history-only merges leave it
+    /// intact; other catalog enrichment cannot invalidate it. None disables
+    /// recent candidate publication, including after counter exhaustion.
+    fn spotify_recent_revision(&self) -> Result<Option<u64>, StoreError> {
         Ok(None)
     }
 
@@ -1121,6 +1148,22 @@ pub trait Store {
     ) -> Result<bool, StoreError> {
         Err(StoreError::Backend(
             "this store cannot atomically merge Spotify listening".into(),
+        ))
+    }
+
+    /// Merge heard evidence, additive Taste candidates and explicit denials
+    /// in one transaction while the owner generation and catalog match.
+    /// Existing active rows keep metadata, provenance and stronger weights;
+    /// known exclusions cannot be revoked. Some reports acceptance and whether
+    /// the catalog changed. None is a conflict, with no writes. Only effective
+    /// catalog changes advance both the public and recent-publication receipts.
+    fn publish_spotify_recent(
+        &mut self,
+        _owner: &SpotifyLibraryOwner,
+        _publication: &SpotifyRecentPublication,
+    ) -> Result<Option<bool>, StoreError> {
+        Err(StoreError::Backend(
+            "this store cannot atomically publish recent Spotify candidates".into(),
         ))
     }
 
@@ -1640,6 +1683,79 @@ fn validate_spotify_playlist_publication(
     Ok(())
 }
 
+fn validate_spotify_recent_publication(
+    owner: &SpotifyLibraryOwner,
+    publication: &SpotifyRecentPublication,
+) -> Result<(), StoreError> {
+    validate_spotify_artist_discovery(owner, None, None)?;
+    validate_spotify_availability(&[], &publication.unavailable)?;
+    if i64::try_from(publication.expected_revision).is_err()
+        || publication.plays.len() > MAX_SPOTIFY_RECENT_ENTRIES
+        || publication.entries.len() > MAX_SPOTIFY_RECENT_ENTRIES
+        || publication.unavailable.len() > MAX_SPOTIFY_RECENT_ENTRIES
+    {
+        return Err(StoreError::Backend(
+            "invalid recent Spotify publication bounds".into(),
+        ));
+    }
+    let mut heard = BTreeSet::new();
+    for (uri, at) in &publication.plays {
+        if *at < 0
+            || !uri.strip_prefix("spotify:track:").is_some_and(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            || !heard.insert(uri.as_str())
+        {
+            return Err(StoreError::Backend(
+                "invalid recent Spotify listening evidence".into(),
+            ));
+        }
+    }
+    if publication
+        .unavailable
+        .iter()
+        .any(|uri| !heard.contains(uri.as_str()))
+    {
+        return Err(StoreError::Backend(
+            "recent Spotify denials need observed listening identities".into(),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut bytes = 0_usize;
+    for entry in &publication.entries {
+        if entry.origin != LibraryOrigin::Taste
+            || entry.candidate != Some(true)
+            || !heard.contains(entry.track.source_uri.as_str())
+            || !seen.insert(entry.track.source_uri.as_str())
+            || entry.genres.len() > 256
+        {
+            return Err(StoreError::Backend(
+                "recent Spotify candidates need unique observed taste rows".into(),
+            ));
+        }
+        let fields = std::iter::once(entry.track.source_uri.as_str())
+            .chain(std::iter::once(entry.track.title.as_str()))
+            .chain(entry.track.artist.as_deref())
+            .chain(entry.track.album.as_deref())
+            .chain(entry.album_uri.as_deref())
+            .chain(entry.album_artists.as_deref())
+            .chain(entry.artist_id.as_deref())
+            .chain(entry.work_key.as_deref())
+            .chain(entry.genres.iter().map(String::as_str));
+        for field in fields {
+            bytes = bytes.saturating_add(field.len());
+            if field.len() > 16 * 1024 || bytes > 2 * 1024 * 1024 {
+                return Err(StoreError::Backend(
+                    "recent Spotify candidate metadata is too large".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn stronger_playlist_weight(current: Option<u32>, incoming: Option<u32>) -> Option<u32> {
     incoming.filter(|weight| *weight > current.unwrap_or(1_000))
 }
@@ -1669,6 +1785,7 @@ pub struct MemStore {
     groups: BTreeMap<String, Vec<ZoneGroup>>,
     library: BTreeMap<String, LibraryEntry>,
     catalog_revision: u64,
+    recent_revision: u64,
     spotify_library_owner: Option<SpotifyLibraryOwner>,
     spotify_unavailable: HashSet<String>,
     spotify_library_progress: BTreeMap<String, SpotifyLibraryProgress>,
@@ -1980,6 +2097,10 @@ impl Store for MemStore {
             .map(|_| self.catalog_revision))
     }
 
+    fn spotify_recent_revision(&self) -> Result<Option<u64>, StoreError> {
+        Ok((self.recent_revision < i64::MAX.unsigned_abs()).then_some(self.recent_revision))
+    }
+
     fn spotify_album_observation_revision(
         &self,
         album_uri: &str,
@@ -2225,6 +2346,11 @@ impl Store for MemStore {
         }
         if let Some(revision) = availability.and_then(|evidence| evidence.expected_revision)
             && self.library_catalog_revision()? != Some(revision)
+        {
+            return Ok(false);
+        }
+        if let Some(revision) = availability.and_then(|evidence| evidence.expected_recent_revision)
+            && self.spotify_recent_revision()? != Some(revision)
         {
             return Ok(false);
         }
@@ -2724,6 +2850,28 @@ impl Store for MemStore {
         }
         self.spotify_heard = merge_plays(&self.spotify_heard, plays);
         Ok(true)
+    }
+
+    fn publish_spotify_recent(
+        &mut self,
+        owner: &SpotifyLibraryOwner,
+        publication: &SpotifyRecentPublication,
+    ) -> Result<Option<bool>, StoreError> {
+        validate_spotify_recent_publication(owner, publication)?;
+        if self.spotify_library_owner.as_ref() != Some(owner)
+            || self.library_catalog_revision()? != Some(publication.expected_revision)
+            || self.spotify_recent_revision()?.is_none()
+        {
+            return Ok(None);
+        }
+        let mut changed = self.apply_spotify_availability(&[], &publication.unavailable)?;
+        changed |= self.merge_playlist_library(&publication.entries);
+        self.spotify_heard = merge_plays(&self.spotify_heard, &publication.plays);
+        if changed {
+            self.bump_library_catalog_revision();
+            self.recent_revision = self.recent_revision.saturating_add(1);
+        }
+        Ok(Some(changed))
     }
 
     fn spotify_heard(&self) -> Result<Vec<(String, i64)>, StoreError> {

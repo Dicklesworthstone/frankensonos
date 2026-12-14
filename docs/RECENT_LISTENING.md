@@ -1,8 +1,9 @@
-# Recent Spotify listening and DJ repeat avoidance
+# Recent Spotify listening, DJ candidates and repeat avoidance
 
 The daemon checks what you recently heard on Spotify independently of its full
-saved-library refresh. Listening on a phone or another Spotify device can inform
-the next DJ selection without waiting for the daily library refresh.
+saved-library refresh. Listening on a phone or another Spotify device supplies
+repeat-avoidance evidence and can add playable tracks to the DJ pool without
+waiting for the daily library refresh.
 
 The read uses the existing optional `user-read-recently-played` grant. It reads
 your own account; it does not control Spotify playback, change your library, or
@@ -13,8 +14,11 @@ change what is already queued on Sonos.
 The existing background worker checks approximately every 15 minutes after the
 previous check finishes. A due recent-listening read runs before its normal
 library or enrichment pass, including while a large saved-library intake is
-unfinished. It does not consume an enrichment turn or rebuild the DJ pool:
-the next selection already reads current listening evidence from the store.
+unfinished. It does not consume an enrichment turn. The next selection reads
+current listening evidence and refreshes its cached candidate pool when the
+catalog changes. An effective candidate update also wakes an idle album or
+genre continuation on its next normal turn, retaining its bounded budgets,
+progress and retry deadlines.
 
 One pass makes at most three logical requests: account identity, one window of
 recent plays, then account identity again. The existing HTTP client's bounded
@@ -53,6 +57,36 @@ local Sonos play history and manual preferences remain separate.
 This evidence participates in the DJ's existing repeat-avoidance rules. Those
 rules still depend on the available music and current selection constraints.
 Previously queued works are not removed or reordered when a new window arrives.
+
+## Playable music discovered from recent listening
+
+The same bounded response can contribute complete, playable track metadata to
+the library as additive taste candidates. No extra Spotify request or grant is
+needed. A valid history identity alone is insufficient: incomplete or malformed
+optional metadata remains history-only, and sparse availability denials can
+exclude a named track without inventing titles, album data or explicit flags.
+Ambiguous duplicate-key metadata cannot authorize candidate publication.
+
+Active saved-library rows retain their metadata and provenance. The merge keeps
+the stronger existing taste weight; repeatedly observing the same window does
+not compound its weight. New candidates reuse cached genre information and the
+usual work/candidate conversion. Positive recent metadata cannot clear a
+previously accepted availability exclusion. Unrelated library entries remain
+eligible, while an explicit denial retires only its named track.
+
+History, candidates and denials commit together under the account generation
+and the catalog revision captured before the HTTP read. If another accepted
+catalog change wins the race, the recent window publishes nothing and the
+worker records a retryable failure. The inverse race is also checked: a full
+refresh prepared before an effective recent candidate update cannot publish
+its older snapshot over that update. Its saved-library progress remains
+available for the retry.
+
+A dedicated recent-publication revision survives database reopen. It advances
+only when candidates, weights or retained denials actually change, so an
+unchanged repeated window does not invalidate an otherwise useful full refresh.
+History-only merges still retain their newest accepted listening timestamps.
+The full-refresh timestamp remains unchanged by a recent-listening pass.
 
 Before each new selection, the DJ merges this evidence with local plays from
 its current and earlier coordinator identities. A Spotify observation within

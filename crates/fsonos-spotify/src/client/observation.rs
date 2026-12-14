@@ -15,7 +15,12 @@ pub(crate) enum TrackObservation<T> {
 
 impl<'de, T: DeserializeOwned> Deserialize<'de> for TrackObservation<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = UniqueValue::deserialize(deserializer)?.0;
+        Self::from_value(UniqueValue::deserialize(deserializer)?.0)
+    }
+}
+
+impl<T: DeserializeOwned> TrackObservation<T> {
+    fn from_value<E: serde::de::Error>(value: Value) -> Result<Self, E> {
         if let Some(uri) = unavailable_track_uri(&value) {
             if value.get("id").is_some_and(|id| {
                 !id.is_null() && id.as_str() != uri.strip_prefix("spotify:track:")
@@ -29,6 +34,36 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for TrackObservation<T> {
         serde_json::from_value(value)
             .map(Self::Track)
             .map_err(serde::de::Error::custom)
+    }
+
+    /// Recent history remains useful when optional playable metadata is sparse
+    /// or malformed. Consume each complete row before treating it as absent,
+    /// while duplicate keys still reject the optional projection as ambiguous.
+    pub(crate) fn deserialize_optional<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Self>, D::Error> {
+        let value = UniqueValue::deserialize(deserializer)?.0;
+        let Some(uri) = value.get("uri").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let Some(id) = uri.strip_prefix("spotify:track:").filter(|id| {
+            !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        }) else {
+            return Ok(None);
+        };
+        if value
+            .get("type")
+            .is_some_and(|kind| kind.as_str() != Some("track"))
+            || value
+                .get("is_local")
+                .is_some_and(|local| local.as_bool() != Some(false))
+            || value
+                .get("id")
+                .is_some_and(|value| !value.is_null() && value.as_str() != Some(id))
+        {
+            return Ok(None);
+        }
+        Ok(Self::from_value::<serde_json::Error>(value).ok())
     }
 }
 
@@ -129,6 +164,61 @@ mod tests {
     use serde_json::json;
 
     const URI: &str = "spotify:track:ObservedTrack";
+
+    #[derive(Deserialize)]
+    struct OptionalRow {
+        #[serde(
+            default,
+            deserialize_with = "TrackObservation::<FullTrack>::deserialize_optional"
+        )]
+        track: Option<TrackObservation<FullTrack>>,
+    }
+
+    #[test]
+    fn optional_metadata_keeps_complete_siblings_and_sparse_denials() {
+        let rows: Vec<OptionalRow> = serde_json::from_value(json!([
+            {"track":{"uri":URI,"name":"Song","album":{"name":"Album"},"explicit":false}},
+            {"track":{"uri":"spotify:track:Missing"}},
+            {"track":{"uri":"spotify:track:Malformed","name":"Song","album":false,"explicit":false}},
+            {"track":{"uri":"spotify:track:Denied","restrictions":{"reason":"market"}}},
+            {"track":null},
+            {}
+        ])).unwrap();
+        assert!(matches!(rows[0].track, Some(TrackObservation::Track(_))));
+        assert!(rows[1].track.is_none() && rows[2].track.is_none());
+        assert_eq!(
+            rows[3]
+                .track
+                .as_ref()
+                .and_then(TrackObservation::unavailable_uri),
+            Some("spotify:track:Denied")
+        );
+        assert!(rows[4].track.is_none() && rows[5].track.is_none());
+    }
+
+    #[test]
+    fn optional_metadata_never_promotes_conflicting_identities_or_entities() {
+        let base = json!({"uri":URI,"name":"Song","album":{"name":"Album"},"explicit":false});
+        for (field, value) in [
+            ("id", json!("DifferentTrack")),
+            ("type", json!("episode")),
+            ("is_local", json!(true)),
+            ("explicit", Value::Null),
+            ("is_playable", json!("false")),
+        ] {
+            let mut track = base.clone();
+            track[field] = value;
+            let row: OptionalRow = serde_json::from_value(json!({"track":track})).unwrap();
+            assert!(row.track.is_none(), "{field}");
+        }
+        for raw in [
+            r#"{"track":{"uri":"spotify:track:ObservedTrack","name":"First","name":"Second","album":{"name":"Album"},"explicit":false}}"#,
+            r#"{"track":{"uri":"spotify:track:ObservedTrack","is_playable":true,"is_playable":false}}"#,
+            r#"{"track":{"uri":"spotify:track:ObservedTrack","restrictions":{"reason":null,"reason":"market"}}}"#,
+        ] {
+            assert!(serde_json::from_str::<OptionalRow>(raw).is_err(), "{raw}");
+        }
+    }
 
     #[test]
     fn sparse_denials_need_no_playable_metadata_on_either_track_shape() {

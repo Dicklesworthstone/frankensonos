@@ -17,8 +17,8 @@ use fsonos_core::store::{
     Action, ActionFilter, AlbumTrack, ArtistGenresBatch, AuthEntry, CachedAlbum, CachedPlayer,
     CachedPlaylist, DjSession, Feedback, FeedbackKey, LibraryEntry, LoggedAction, PlayName,
     PlayRecord, SpotifyArtistDiscoveryFence, SpotifyAvailability, SpotifyLibraryOwner,
-    SpotifyPlaylistPublication, SpotifyPlaylistPublicationFence, Store, StoreError, StoredScene,
-    StoredSchedule,
+    SpotifyPlaylistPublication, SpotifyPlaylistPublicationFence, SpotifyRecentPublication, Store,
+    StoreError, StoredScene, StoredSchedule,
 };
 use fsonos_proto::didl::SpotifyRenderParams;
 use fsonos_types::{Player, ZoneGroup};
@@ -169,6 +169,10 @@ impl Store for SharedStore<'_> {
 
     fn library_catalog_revision(&self) -> Result<Option<u64>, StoreError> {
         self.lock().library_catalog_revision()
+    }
+
+    fn spotify_recent_revision(&self) -> Result<Option<u64>, StoreError> {
+        self.lock().spotify_recent_revision()
     }
 
     fn spotify_album_observation_revision(
@@ -527,6 +531,14 @@ impl Store for SharedStore<'_> {
         plays: &[(String, i64)],
     ) -> Result<bool, StoreError> {
         self.lock().merge_spotify_heard(owner, plays)
+    }
+
+    fn publish_spotify_recent(
+        &mut self,
+        owner: &SpotifyLibraryOwner,
+        publication: &SpotifyRecentPublication,
+    ) -> Result<Option<bool>, StoreError> {
+        self.lock().publish_spotify_recent(owner, publication)
     }
 
     fn spotify_heard(&self) -> Result<Vec<(String, i64)>, StoreError> {

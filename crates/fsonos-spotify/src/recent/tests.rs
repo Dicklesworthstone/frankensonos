@@ -168,6 +168,180 @@ fn item(uri: &str, at: i64) -> Value {
     json!({"played_at": stamp(at), "track": {"uri": uri, "type": "track"}})
 }
 
+fn playable(name: &str, at: i64) -> Value {
+    json!({
+        "played_at": stamp(at),
+        "track": {
+            "id":name, "uri":format!("spotify:track:{name}"), "type":"track",
+            "name":format!("Song {name}"), "explicit":false, "duration_ms":180_000,
+            "artists":[{"id":"RecentArtist","name":"Recent performer"}],
+            "album":{"name":"Recent album","uri":"spotify:album:RecentAlbum"}
+        }
+    })
+}
+
+#[test]
+fn complete_recent_metadata_adds_candidates_in_the_same_three_request_window() {
+    let server = Server::new();
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut store = owned_store();
+        let saved = LibraryItem {
+            source_uri: "spotify:track:Saved".into(),
+            title: "Saved title".into(),
+            artists: vec!["Saved performer".into()],
+            origin: Origin::Both,
+            taste_pm: Some(1_500),
+            genres: vec!["jazz".into()],
+            ..LibraryItem::default()
+        };
+        let denied = LibraryItem {
+            source_uri: "spotify:track:Denied".into(),
+            title: "Denied song".into(),
+            ..saved.clone()
+        };
+        apply_library_read(&mut store, &[saved, denied]).unwrap();
+        let kept = store
+            .library()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.track.source_uri == "spotify:track:Saved")
+            .unwrap();
+        let mut malformed = playable("Malformed", NOW);
+        malformed["track"]["explicit"] = Value::Null;
+        server.history(json!({"items":[
+            playable("New", NOW), playable("Saved", NOW), malformed,
+            item("spotify:track:Sparse", NOW),
+            {"played_at":stamp(NOW),"track":{"uri":"spotify:track:Denied","is_playable":false}}
+        ]}));
+        let mut session = server.session(&cx, RECENT_SCOPE);
+        let report = refresh_recent_listening(&mut session, &cx, &mut store, NOW)
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.received, report.accepted, report.skipped),
+            (5, 5, 0)
+        );
+        assert!(report.catalog_changed);
+        assert_eq!(report.catalog_revision, Some(1));
+        assert_eq!(server.calls(), ["/v1/me", HISTORY, "/v1/me"]);
+        let rows = store.library().unwrap();
+        let new = rows
+            .iter()
+            .find(|row| row.track.source_uri == "spotify:track:New")
+            .unwrap();
+        assert!(new.is_candidate());
+        assert_eq!(new.origin, fsonos_core::store::LibraryOrigin::Taste);
+        assert_eq!(new.taste_weight, Some(crate::taste::RECENT_PM));
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.track.source_uri == "spotify:track:Saved"),
+            Some(&kept)
+        );
+        assert!(
+            !rows
+                .iter()
+                .find(|row| row.track.source_uri == "spotify:track:Denied")
+                .unwrap()
+                .is_candidate()
+        );
+        assert!(rows.iter().all(|row| {
+            !["spotify:track:Sparse", "spotify:track:Malformed"]
+                .contains(&row.track.source_uri.as_str())
+        }));
+        assert!(
+            crate::cache::pool_from_store(&store)
+                .unwrap()
+                .get("spotify:track:New")
+                .is_some()
+        );
+        assert!(
+            store
+                .spotify_unavailable_tracks()
+                .unwrap()
+                .contains("spotify:track:Denied")
+        );
+        let revision = store.library_catalog_revision().unwrap();
+        let repeated = refresh_recent_listening(&mut session, &cx, &mut store, NOW + 900)
+            .await
+            .unwrap();
+        assert!(!repeated.catalog_changed);
+        assert_eq!(repeated.catalog_revision, report.catalog_revision);
+        assert_eq!(store.library_catalog_revision().unwrap(), revision);
+        assert_eq!(store.library().unwrap(), rows);
+    });
+}
+
+#[test]
+fn optional_candidate_projection_preserves_history_with_ambiguous_or_oversized_metadata() {
+    let store = owned_store();
+    let mut oversized = playable("Oversized", NOW);
+    oversized["track"]["name"] = json!("x".repeat(16 * 1024 + 1));
+    let mut episode = playable("SharedIdentity", NOW);
+    episode["track"]["type"] = json!("episode");
+    let mut inconsistent = playable("Conflicting", NOW);
+    inconsistent["track"]["id"] = json!("DifferentTrack");
+    let body = serde_json::to_vec(&json!({"items":[
+        oversized, episode, inconsistent, playable("Usable", NOW),
+        item("spotify:track:SharedIdentity", NOW)
+    ]}))
+    .unwrap();
+    let observed = observation(&body, NOW).unwrap();
+    let (entries, denied) = candidate_evidence(&store, &body, &observed.plays);
+    assert_eq!(observed.plays.len(), 4);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].track.source_uri, "spotify:track:Usable");
+    assert!(denied.is_empty());
+
+    // Only display metadata is ambiguous: the historical identity remains valid.
+    let body = format!(
+        r#"{{"items":[{{"played_at":"{}","track":{{"uri":"spotify:track:Ambiguous","name":"one","name":"two","explicit":false,"album":{{"name":"album"}}}}}}]}}"#,
+        stamp(NOW)
+    );
+    let observed = observation(body.as_bytes(), NOW).unwrap();
+    assert_eq!(observed.plays, [("spotify:track:Ambiguous".into(), NOW)]);
+    assert_eq!(
+        candidate_evidence(&store, body.as_bytes(), &observed.plays),
+        (vec![], vec![])
+    );
+}
+
+#[test]
+fn an_inflight_candidate_window_cannot_publish_over_another_sqlite_catalog_writer() {
+    let server = Server::new();
+    let path = server.data.join("candidate-race.db");
+    let change_path = path.clone();
+    server.state.lock().unwrap().before_history = Some(Box::new(move || {
+        let mut current = SqliteStore::open(&change_path).unwrap();
+        let item = LibraryItem {
+            source_uri: "spotify:track:Competing".into(),
+            title: "Competing song".into(),
+            ..LibraryItem::default()
+        };
+        apply_library_read(&mut current, &[item]).unwrap();
+        current.close().unwrap();
+    }));
+    server.history(json!({"items":[playable("Delayed", NOW)]}));
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let mut store = SqliteStore::open(&path).unwrap();
+        store.adopt_spotify_library_owner(OWNER).unwrap();
+        let mut session = server.session(&cx, RECENT_SCOPE);
+        assert!(
+            refresh_recent_listening(&mut session, &cx, &mut store, NOW)
+                .await
+                .is_err()
+        );
+        assert!(store.spotify_heard().unwrap().is_empty());
+        assert_eq!(
+            store.library().unwrap()[0].track.source_uri,
+            "spotify:track:Competing"
+        );
+        assert_eq!(store.spotify_recent_revision().unwrap(), Some(0));
+        store.close().unwrap();
+    });
+}
+
 fn owned_store() -> MemStore {
     let mut store = MemStore::default();
     store.adopt_spotify_library_owner(OWNER).unwrap();

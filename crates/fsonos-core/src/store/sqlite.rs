@@ -12,8 +12,8 @@ use super::{
     CachedPlaylist, DjSession, Feedback, FeedbackKey, LibraryEntry, LibraryOrigin, LoggedAction,
     PlayName, PlayRecord, SpotifyAlbumPublication, SpotifyArtistDiscoveryFence,
     SpotifyAvailability, SpotifyLibraryOwner, SpotifyPlaylistPublication,
-    SpotifyPlaylistPublicationFence, SpotifyPlaylistPublicationItem, Store, StoreError,
-    StoredScene, StoredSchedule,
+    SpotifyPlaylistPublicationFence, SpotifyPlaylistPublicationItem, SpotifyRecentPublication,
+    Store, StoreError, StoredScene, StoredSchedule,
 };
 use fsonos_proto::didl::SpotifyRenderParams;
 use fsonos_types::{Generation, Player, PlayerId, Track, ZoneGroup};
@@ -301,6 +301,13 @@ const MIGRATIONS: &[Migration] = &[
         sql: "
         CREATE TABLE spotify_album_observation_clock (
             album_uri TEXT PRIMARY KEY, revision INTEGER);
+    ",
+    },
+    Migration {
+        version: 28,
+        name: "recent candidate publications fence delayed full library snapshots",
+        sql: "
+        ALTER TABLE library_catalog_clock ADD COLUMN recent_revision INTEGER NOT NULL DEFAULT 0;
     ",
     },
 ];
@@ -794,6 +801,20 @@ fn bump_library_catalog_revision(connection: &AsyncConnection) -> Result<(), Fra
              WHERE singleton = 1",
         )
         .map(drop)
+}
+
+/// The signed maximum is a sticky exhausted receipt, never a reusable value.
+fn read_recent_revision(connection: &AsyncConnection) -> Result<Option<u64>, FrankenError> {
+    let rows = connection
+        .query_sync("SELECT recent_revision FROM library_catalog_clock WHERE singleton = 1")?;
+    let row = rows.first().ok_or_else(|| {
+        FrankenError::Internal("the recent Spotify catalog clock is missing".into())
+    })?;
+    let revision = int(row, 0).map_err(|error| FrankenError::Internal(error.to_string()))?;
+    let revision = u64::try_from(revision).map_err(|_| {
+        FrankenError::Internal("the recent Spotify catalog revision is negative".into())
+    })?;
+    Ok((revision < i64::MAX.unsigned_abs()).then_some(revision))
 }
 
 /// The caller also advances the global clock in this same transaction.
@@ -1793,6 +1814,10 @@ impl Store for SqliteStore {
             .map_err(|_| backend("the library catalog revision is negative"))
     }
 
+    fn spotify_recent_revision(&self) -> Result<Option<u64>, StoreError> {
+        retrying(|| read_recent_revision(&self.conn)).map_err(engine)
+    }
+
     fn spotify_album_observation_revision(
         &self,
         album_uri: &str,
@@ -2006,6 +2031,12 @@ impl Store for SqliteStore {
             }
             if let Some(revision) = availability.and_then(|evidence| evidence.expected_revision)
                 && !catalog_revision_matches(connection, revision)?
+            {
+                return Ok(false);
+            }
+            if let Some(revision) =
+                availability.and_then(|evidence| evidence.expected_recent_revision)
+                && read_recent_revision(connection)? != Some(revision)
             {
                 return Ok(false);
             }
@@ -2862,6 +2893,33 @@ impl Store for SqliteStore {
         })
     }
 
+    fn publish_spotify_recent(
+        &mut self,
+        owner: &SpotifyLibraryOwner,
+        publication: &SpotifyRecentPublication,
+    ) -> Result<Option<bool>, StoreError> {
+        super::validate_spotify_recent_publication(owner, publication)?;
+        let rows = heard_rows(&publication.plays);
+        self.in_transaction(|connection| {
+            if read_spotify_owner(connection)?.as_ref() != Some(owner)
+                || !catalog_revision_matches(connection, publication.expected_revision)?
+                || read_recent_revision(connection)?.is_none()
+            {
+                return Ok(None);
+            }
+            let mut changed = write_spotify_availability(connection, &[], &publication.unavailable)?;
+            changed |= merge_playlist_library(connection, &publication.entries)?;
+            merge_heard_rows(connection, &rows)?;
+            if changed {
+                bump_library_catalog_revision(connection)?;
+                connection.execute_sync(
+                    "UPDATE library_catalog_clock SET recent_revision = recent_revision + 1 WHERE singleton = 1",
+                )?;
+            }
+            Ok(Some(changed))
+        })
+    }
+
     fn album_misses(&self) -> Result<Vec<(String, i64)>, StoreError> {
         self.query(
             "SELECT album_uri, retry_at FROM album_misses ORDER BY album_uri",
@@ -3370,6 +3428,123 @@ mod tests {
     }
 
     #[test]
+    fn recent_receipt_migration_preserves_an_existing_catalog_and_prepared_full_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("recent-receipt-upgrade.db");
+        let mut old =
+            SqliteStore::open_migrated(&file.to_string_lossy(), &MIGRATIONS[..27]).unwrap();
+        let owner = old
+            .adopt_spotify_library_owner("recent-upgrade-owner")
+            .unwrap()
+            .0;
+        old.upsert_library(&[catalog_entry("Kept")]).unwrap();
+        old.merge_spotify_heard(&owner, &[("spotify:track:Kept".into(), 10)])
+            .unwrap();
+        assert!(
+            old.save_spotify_library_progress(&owner.owner_id, Some(&owner), None, "prepared")
+                .unwrap()
+        );
+        let revision = old.library_catalog_revision().unwrap();
+        old.close().unwrap();
+
+        let store = SqliteStore::open(&file).unwrap();
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.spotify_recent_revision().unwrap(), Some(0));
+        assert_eq!(store.library_catalog_revision().unwrap(), revision);
+        assert_eq!(store.library().unwrap(), [catalog_entry("Kept")]);
+        assert_eq!(
+            store.spotify_heard().unwrap(),
+            [("spotify:track:Kept".into(), 10)]
+        );
+        assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
+        assert_eq!(
+            store
+                .spotify_library_progress(&owner.owner_id, Some(&owner))
+                .unwrap()
+                .as_deref(),
+            Some("prepared")
+        );
+        store.close().unwrap();
+        let reopened = SqliteStore::open(&file).unwrap();
+        assert_eq!(reopened.spotify_recent_revision().unwrap(), Some(0));
+        reopened.close().unwrap();
+    }
+
+    #[test]
+    fn recent_publication_rolls_back_denials_candidates_history_and_receipts_together() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let owner = store
+            .adopt_spotify_library_owner("recent-rollback-owner")
+            .unwrap()
+            .0;
+        let mut kept = catalog_entry("Kept");
+        kept.candidate = Some(true);
+        store.upsert_library(&[kept.clone()]).unwrap();
+        let mut added = catalog_entry("Added");
+        added.origin = LibraryOrigin::Taste;
+        added.candidate = Some(true);
+        let revision = store.library_catalog_revision().unwrap().unwrap();
+        let recent_revision = store.spotify_recent_revision().unwrap();
+        let publication = SpotifyRecentPublication {
+            expected_revision: revision,
+            plays: vec![
+                ("spotify:track:Kept".into(), 10),
+                ("spotify:track:Added".into(), 20),
+            ],
+            entries: vec![added],
+            unavailable: vec!["spotify:track:Kept".into()],
+        };
+        // Force the final heard write to fail after availability and candidates.
+        store.execute("DROP TABLE spotify_heard", &[]).unwrap();
+        assert!(store.publish_spotify_recent(&owner, &publication).is_err());
+        assert_eq!(store.library().unwrap(), [kept]);
+        assert!(store.spotify_unavailable_tracks().unwrap().is_empty());
+        assert_eq!(store.library_catalog_revision().unwrap(), Some(revision));
+        assert_eq!(store.spotify_recent_revision().unwrap(), recent_revision);
+    }
+
+    #[test]
+    fn malformed_recent_receipts_fail_and_exhausted_receipts_never_reuse_zero() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let owner = store
+            .adopt_spotify_library_owner("recent-clock-owner")
+            .unwrap()
+            .0;
+        store
+            .execute(
+                "UPDATE library_catalog_clock SET recent_revision = -1 WHERE singleton = 1",
+                &[],
+            )
+            .unwrap();
+        assert!(store.spotify_recent_revision().is_err());
+        store
+            .execute(
+                "UPDATE library_catalog_clock SET recent_revision = 'invalid' WHERE singleton = 1",
+                &[],
+            )
+            .unwrap();
+        assert!(store.spotify_recent_revision().is_err());
+        store
+            .execute(
+                "UPDATE library_catalog_clock SET recent_revision = ?1 WHERE singleton = 1",
+                &[i64::MAX.into()],
+            )
+            .unwrap();
+        assert_eq!(store.spotify_recent_revision().unwrap(), None);
+        let publication = SpotifyRecentPublication {
+            expected_revision: store.library_catalog_revision().unwrap().unwrap(),
+            plays: vec![("spotify:track:Exhausted".into(), 10)],
+            ..SpotifyRecentPublication::default()
+        };
+        assert_eq!(
+            store.publish_spotify_recent(&owner, &publication).unwrap(),
+            None
+        );
+        assert!(store.spotify_heard().unwrap().is_empty());
+        assert_eq!(store.spotify_recent_revision().unwrap(), None);
+    }
+
+    #[test]
     fn album_receipt_migration_preserves_cached_tracks_misses_and_public_revision() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("album-receipt-upgrade.db");
@@ -3396,7 +3571,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&27));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner));
         assert_eq!(store.library().unwrap(), vec![catalog_entry("Kept")]);
         assert_eq!(store.album_tracks(album).unwrap(), cached);
@@ -3497,7 +3672,7 @@ mod tests {
         old.close().unwrap();
 
         let store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&27));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(store.library_catalog_revision().unwrap(), clock);
@@ -3545,7 +3720,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&27));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
         assert_eq!(store.library_catalog_revision().unwrap(), Some(0));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(store.playlists().unwrap(), names);
@@ -3843,7 +4018,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&27));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(
             store.spotify_followed_directory(&owner).unwrap().as_deref(),
@@ -3934,7 +4109,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&27));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(
@@ -4167,7 +4342,7 @@ mod tests {
         legacy.close().unwrap();
 
         let mut store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&27));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
         let mut entry = store.library().unwrap().pop().unwrap();
         assert_eq!(entry.artist_id, None, "a name does not prove an artist ID");
         assert_eq!(entry.origin, LibraryOrigin::Both);
@@ -4208,7 +4383,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27
+                24, 25, 26, 27, 28
             ]
         );
         let lib = store.library().unwrap();
@@ -4252,7 +4427,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27
+                24, 25, 26, 27, 28
             ]
         );
         let lib = store.library().unwrap();
@@ -4312,7 +4487,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27
+                24, 25, 26, 27, 28
             ]
         );
         let lib = store.library().unwrap();

@@ -90,6 +90,9 @@ pub(super) struct Checkpoint {
     album_stalled: usize,
     #[serde(default)]
     album_retry_at: i64,
+    /// New recent candidates may introduce albums after the previous census.
+    #[serde(default)]
+    album_catalog_changed: bool,
     #[serde(default)]
     album_turn: bool,
     #[serde(default)]
@@ -98,6 +101,9 @@ pub(super) struct Checkpoint {
     genre_stalled: usize,
     #[serde(default)]
     genre_retry_at: i64,
+    /// Recheck new artists without losing an existing genre cursor or backoff.
+    #[serde(default)]
+    genre_catalog_changed: bool,
     #[serde(default)]
     followed: Option<FollowedArtistContinuation>,
     #[serde(default)]
@@ -217,6 +223,7 @@ impl Checkpoint {
             } else {
                 self.album_retry_at
             },
+            album_catalog_changed: self.album_catalog_changed,
             album_turn: self.album_turn,
             genres: self.genres.clone(),
             genre_stalled: self.genre_stalled,
@@ -225,6 +232,7 @@ impl Checkpoint {
             } else {
                 self.genre_retry_at
             },
+            genre_catalog_changed: self.genre_catalog_changed,
             next_enrichment: self.next_enrichment,
             followed: self.followed.clone(),
             followed_stalled: self.followed_stalled,
@@ -276,9 +284,10 @@ impl Checkpoint {
             && !self.reconcile
             && now >= self.not_before
             && now >= self.album_retry_at
-            && self.albums.as_ref().is_none_or(|albums| {
-                albums.pending > 0 || albums.recheck_at.is_some_and(|at| now >= at)
-            })
+            && (self.album_catalog_changed
+                || self.albums.as_ref().is_none_or(|albums| {
+                    albums.pending > 0 || albums.recheck_at.is_some_and(|at| now >= at)
+                }))
     }
 
     pub(super) fn has_genres(&self) -> bool {
@@ -290,10 +299,11 @@ impl Checkpoint {
             && !self.reconcile
             && now >= self.not_before
             && now >= self.genre_retry_at
-            && self
-                .genres
-                .as_ref()
-                .is_some_and(|genres| genres.pending > 0)
+            && (self.genre_catalog_changed
+                || self
+                    .genres
+                    .as_ref()
+                    .is_some_and(|genres| genres.pending > 0))
     }
 
     fn reserve_genres(&self, now: i64) -> Self {
@@ -306,6 +316,7 @@ impl Checkpoint {
     }
 
     fn observed_genres(&mut self, report: &GenreContinuation, now: i64, keep_cursor: bool) {
+        self.genre_catalog_changed = false;
         if keep_cursor
             && report.completed == 0
             && !report.requires_refresh
@@ -372,6 +383,7 @@ impl Checkpoint {
     }
 
     fn observed_albums(&mut self, report: &AlbumContinuation, now: i64, keep_pages: bool) {
+        self.album_catalog_changed = false;
         if keep_pages
             && report.completed == 0
             && report.advanced == 0

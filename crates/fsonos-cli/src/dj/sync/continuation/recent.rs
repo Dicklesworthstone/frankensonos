@@ -13,6 +13,7 @@ use fsonos_spotify::client::TokenCache;
 use fsonos_spotify::recent::{RecentListening, refresh_recent_listening};
 use fsonos_spotify::session::Session;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering;
 use std::thread;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +75,29 @@ impl RecentCheckpoint {
             retry_at: now,
             ..Self::default()
         };
+    }
+}
+
+impl Checkpoint {
+    /// Recover the wake-up even when a prior process committed the catalog but
+    /// stopped before writing its status. Existing deadlines and cursors stay
+    /// intact; the normal bounded scheduler observes the added music later.
+    fn observe_recent_catalog(&mut self, report: &RecentListening) -> bool {
+        let previous = self
+            .recent
+            .report
+            .as_ref()
+            .and_then(|report| report.catalog_revision);
+        let changed = report.checked_at.is_some()
+            && (report.catalog_changed
+                || report
+                    .catalog_revision
+                    .is_some_and(|revision| revision > 0 && Some(revision) != previous));
+        if changed {
+            self.album_catalog_changed = true;
+            self.genre_catalog_changed = true;
+        }
+        changed
     }
 }
 
@@ -159,6 +183,9 @@ impl LibrarySync {
         }
         match result {
             Ok(report) => {
+                if saved.observe_recent_catalog(&report) {
+                    self.fresh.store(true, Ordering::Release);
+                }
                 if report.requires_refresh && !saved.requires_refresh {
                     saved.requires_refresh = true;
                     saved.retry_at = at;
@@ -236,6 +263,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recent_candidates_wake_completed_enrichment_without_bypassing_deadlines() {
+        let mut saved = Checkpoint {
+            albums: Some(fsonos_spotify::cache::AlbumContinuation::default()),
+            genres: Some(fsonos_spotify::cache::GenreContinuation::default()),
+            album_retry_at: 2_000,
+            genre_retry_at: 3_000,
+            not_before: 4_000,
+            ..Checkpoint::default()
+        };
+        let report = RecentListening {
+            checked_at: Some(100),
+            catalog_changed: true,
+            catalog_revision: Some(1),
+            ..RecentListening::default()
+        };
+        assert!(saved.observe_recent_catalog(&report));
+        assert!(saved.has_genres());
+        assert_eq!((saved.album_retry_at, saved.genre_retry_at), (2_000, 3_000));
+        assert!(!saved.album_due(3_999) && !saved.genre_due(3_999));
+        assert!(saved.album_due(4_000) && saved.genre_due(4_000));
+        let mut restored: Checkpoint =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert!(restored.album_due(4_000) && restored.genre_due(4_000));
+        restored.observed_genres(
+            &fsonos_spotify::cache::GenreContinuation::default(),
+            4_000,
+            false,
+        );
+        restored.observed_albums(
+            &fsonos_spotify::cache::AlbumContinuation::default(),
+            4_000,
+            false,
+        );
+        assert!(!restored.album_due(10_000) && !restored.genre_due(10_000));
+        assert!(!restored.requires_refresh);
+    }
+
+    #[test]
+    fn an_unacknowledged_catalog_receipt_recovers_once_after_restart() {
+        let mut saved = Checkpoint::default();
+        // Store publication succeeded before the previous process wrote status.
+        let repeated = RecentListening {
+            checked_at: Some(100),
+            catalog_changed: false,
+            catalog_revision: Some(3),
+            ..RecentListening::default()
+        };
+        assert!(saved.observe_recent_catalog(&repeated));
+        saved.recent.accept(repeated.clone(), 100);
+        let mut restored: Checkpoint =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        restored.album_catalog_changed = false;
+        restored.genre_catalog_changed = false;
+        assert!(!restored.observe_recent_catalog(&repeated));
+        assert!(!restored.album_catalog_changed && !restored.genre_catalog_changed);
+        let failed = RecentListening {
+            catalog_revision: Some(4),
+            ..RecentListening::default()
+        };
+        assert!(!restored.observe_recent_catalog(&failed));
+    }
+
+    #[test]
+    fn recent_catalog_wakeup_retains_unfinished_cursors_and_backoff() {
+        let mut saved = Checkpoint {
+            albums: Some(
+                serde_json::from_value(serde_json::json!({
+                    "owner":"listener","generation":1,"pending":2,"cursor":"spotify:album:Later"
+                }))
+                .unwrap(),
+            ),
+            genres: Some(
+                serde_json::from_value(serde_json::json!({
+                    "owner":"listener","generation":1,"pending":3,"cursor":"LaterArtist"
+                }))
+                .unwrap(),
+            ),
+            album_stalled: 3,
+            genre_stalled: 2,
+            album_retry_at: 5_000,
+            genre_retry_at: 6_000,
+            ..Checkpoint::default()
+        };
+        let previous = saved.clone();
+        assert!(saved.observe_recent_catalog(&RecentListening {
+            checked_at: Some(100),
+            catalog_changed: true,
+            catalog_revision: Some(1),
+            ..RecentListening::default()
+        }));
+        assert_eq!(saved.albums, previous.albums);
+        assert_eq!(saved.genres, previous.genres);
+        assert_eq!((saved.album_stalled, saved.genre_stalled), (3, 2));
+        assert_eq!((saved.album_retry_at, saved.genre_retry_at), (5_000, 6_000));
+        assert!(!saved.album_due(4_999) && !saved.genre_due(5_999));
+    }
+
+    #[test]
     fn accepted_windows_and_interrupted_admission_have_separate_deadlines() {
         let mut saved = RecentCheckpoint::default();
         saved.accept(
@@ -303,6 +428,12 @@ mod tests {
             requires_refresh: true,
             ..Checkpoint::default()
         };
+        saved.observe_recent_catalog(&RecentListening {
+            checked_at: Some(500),
+            catalog_changed: true,
+            catalog_revision: Some(1),
+            ..RecentListening::default()
+        });
         saved.recent.accept(
             RecentListening {
                 checked_at: Some(500),
