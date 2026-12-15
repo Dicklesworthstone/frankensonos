@@ -542,6 +542,7 @@ mod tests {
                 track: 3,
                 position_secs: 83,
                 play_mode: Some(fsonos_types::PlayMode::ShuffleNoRepeat),
+                crossfade: None,
                 boot_seq: Some(7),
             },
         };

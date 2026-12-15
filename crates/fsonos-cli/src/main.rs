@@ -46,6 +46,7 @@ mod announce_cmd;
 mod completions;
 mod config;
 mod confine;
+mod crossfade_cmd;
 mod daemon;
 mod direct;
 mod dj;
@@ -247,6 +248,8 @@ enum Command {
     /// Read or set the group's complete shuffle/repeat mode, without starting
     /// playback. No MODE is a read; --expected-mode rejects a stale setting.
     PlayMode(play_mode_cmd::PlayModeArgs),
+    /// Read or set the group's crossfade without restarting its music.
+    Crossfade(crossfade_cmd::CrossfadeArgs),
     /// A room's tone: bass and treble (-10 to 10, 0 is flat) and loudness.
     /// `--bass`, `--treble` or `--loudness` change them, and `fsonos undo`
     /// puts them back.
@@ -667,6 +670,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::QueueRemove(args) => queue_edit_cmd::remove(global, &args),
         Command::QueueMove(args) => queue_edit_cmd::move_entries(global, &args),
         Command::PlayMode(args) => play_mode_cmd::run(global, &args),
+        Command::Crossfade(args) => crossfade_cmd::run(global, &args),
         Command::PlaylistSave(args) => playlist_cmd::run(global, &args),
         Command::FavoriteCurrent { zone } => favorite_cmd::current(global, &zone),
         Command::FavoriteInspect(args) => favorite_cmd::inspect(global, &args),
@@ -1259,6 +1263,7 @@ fn plan_for<'a>(
         | Command::QueueRemove(_)
         | Command::QueueMove(_)
         | Command::PlayMode(_)
+        | Command::Crossfade(_)
         | Command::Eq(_)
         | Command::History { .. }
         | Command::Log { .. }

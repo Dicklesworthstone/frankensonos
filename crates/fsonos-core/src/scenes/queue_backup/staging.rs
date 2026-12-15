@@ -302,6 +302,10 @@ fn silence<T: Transport + ?Sized>(
     if !time_matches
         || owner.group != quiet.group
         || owner.mode != quiet.mode
+        || owner
+            .playback
+            .crossfade
+            .is_some_and(|enabled| quiet.playback.crossfade != Some(enabled))
         || !owner.playback.same_source(&quiet.playback)
         || !matches!(
             quiet.playback.state,

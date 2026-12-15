@@ -65,6 +65,18 @@ impl Playback {
             ..Changes::default()
         }
     }
+
+    /// Crossfade changes neither queue order nor the track's playback clock.
+    pub(crate) fn apply_crossfade(&mut self, player: &PlayerId, enabled: bool) -> Changes {
+        self.observations.mark(player, EventSource::AvTransport);
+        let state = self.players.entry(player.clone()).or_default();
+        let changed = state.crossfade != Some(enabled);
+        state.crossfade = Some(enabled);
+        Changes {
+            crossfade: changed.then_some(enabled),
+            ..Changes::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -115,6 +127,16 @@ mod tests {
             );
             assert_eq!(read.of(&player), pushed.of(&player));
             assert!(read.apply_play_mode(&player, mode).is_empty());
+        }
+        for enabled in [false, true, false, false] {
+            let body = format!("<CurrentCrossfadeMode val=\"{}\"/>", u8::from(enabled));
+            assert_eq!(
+                read.apply_crossfade(&player, enabled),
+                pushed
+                    .apply(&player, EventSource::AvTransport, &event(&body), now)
+                    .unwrap()
+            );
+            assert_eq!(read.of(&player), pushed.of(&player));
         }
         for volume in [0, 43, 100, 100] {
             let mut notify = event("");
@@ -178,6 +200,7 @@ mod tests {
         assert_eq!(mute.group_mute, Some(false));
         assert!(mute.mute.is_none());
         playback.apply_play_mode(&player, PlayMode::from_wire("REPEAT_ALL").unwrap());
+        playback.apply_crossfade(&player, true);
         let state = playback.of(&player).unwrap();
         let mut expected = before;
         expected.volume = Some(100);
@@ -185,6 +208,7 @@ mod tests {
         expected.group_volume = Some(100);
         expected.group_mute = Some(false);
         expected.play_mode = Some("REPEAT_ALL".into());
+        expected.crossfade = Some(true);
         assert_eq!(state, &expected);
         assert_eq!(state.position_at(now + Duration::from_secs(60)), Some(123));
     }

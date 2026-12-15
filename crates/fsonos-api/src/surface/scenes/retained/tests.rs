@@ -33,6 +33,7 @@ fn queue() -> QueueReference {
         track: 2,
         position_secs: 73,
         play_mode: Some(PlayMode::RepeatOne),
+        crossfade: None,
         boot_seq: Some(7),
     }
 }

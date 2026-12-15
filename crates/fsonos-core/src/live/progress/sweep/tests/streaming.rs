@@ -53,8 +53,9 @@ fn hold(f: &mut Fixture, hold_at: usize, panic_after: bool) -> (Arc<HeldStage>, 
 fn completed_services_publish_before_later_replies_on_both_generations() {
     for generation in [1, 2] {
         // The volume/mute pair uses calls 1-2, bracketed playback 3-7,
-        // group volume 8, group mute 9 and settings 10. Hold real HTTP replies.
-        for hold_at in [3, 8, 9, 10] {
+        // group volume 8, group mute 9, settings 10 and crossfade 11.
+        // Hold real HTTP replies.
+        for hold_at in [3, 8, 9, 10, 11] {
             let mut f = Fixture::new(generation, 0, false);
             let (transport, release) = hold(&mut f, hold_at, false);
             let (send, receive) = sync_channel(16);
@@ -78,8 +79,12 @@ fn completed_services_publish_before_later_replies_on_both_generations() {
                 (hold_at >= 8).then_some(41)
             );
             assert_eq!(state.group_volume, (hold_at >= 9).then_some(37));
-            assert_eq!(state.group_mute, (hold_at == 10).then_some(true));
-            assert!(state.play_mode.is_none());
+            assert_eq!(state.group_mute, (hold_at >= 10).then_some(true));
+            assert_eq!(
+                state.play_mode.as_deref(),
+                (hold_at == 11).then_some("NORMAL")
+            );
+            assert!(state.crossfade.is_none());
             assert_eq!(f.model.progress.sweep.len(), 1);
             assert!(!f.model.progress.sweep.pending[0].thread.is_finished());
             assert_eq!(
@@ -110,8 +115,9 @@ fn completed_services_publish_before_later_replies_on_both_generations() {
             assert_eq!(state.play_mode.as_deref(), Some("NORMAL"));
             assert_eq!(state.group_volume, Some(37));
             assert_eq!(state.group_mute, Some(true));
+            assert_eq!(state.crossfade, Some(false));
             let log = f.sim.soap_log();
-            assert_eq!(log.len() - before, 10);
+            assert_eq!(log.len() - before, 11);
             assert!(
                 log[before..]
                     .iter()

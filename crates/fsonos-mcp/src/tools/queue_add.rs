@@ -10,6 +10,7 @@ use fsonos_api::{ErrorCode, Failure, OutcomeDto};
 
 use super::{Backend, respond, said, sentence, with_backend_off_thread};
 
+mod crossfade;
 mod input;
 mod mode;
 

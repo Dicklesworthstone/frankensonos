@@ -334,6 +334,7 @@ pub(super) struct Playback {
     position: PositionInfo,
     state: TransportState,
     mode: Option<PlayMode>,
+    crossfade: Option<bool>,
     queue: Option<Queue>,
     observed: Instant,
 }
@@ -394,11 +395,13 @@ impl Playback {
             None
         };
         let mode = queue.as_ref().and_then(|_| get_play_mode(t, host).ok());
+        let crossfade = soap::get_crossfade_mode(t, host).ok();
         let captured = Self {
             media,
             position,
             state,
             mode,
+            crossfade,
             queue,
             observed,
         };
@@ -470,6 +473,13 @@ impl Playback {
             .is_some_and(|mode| !get_play_mode(t, host).is_ok_and(|actual| actual == mode))
         {
             return Err(changed("the live play mode changed during a handoff"));
+        }
+        if self.crossfade.is_some_and(|enabled| {
+            !soap::get_crossfade_mode(t, host).is_ok_and(|actual| actual == enabled)
+        }) {
+            return Err(changed(
+                "the live crossfade setting changed during a handoff",
+            ));
         }
         let state = soap::get_transport_info(t, host)?.state;
         let media = soap::get_media_info(t, host)?;

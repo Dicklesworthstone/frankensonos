@@ -276,6 +276,11 @@ pub(super) fn verify_start<T: Transport + ?Sized>(
     {
         return Err("queue playback mode changed while preparing capture".into());
     }
+    if let Some(enabled) = before.crossfade
+        && soap::get_crossfade_mode(transport, host).map_err(|error| error.to_string())? != enabled
+    {
+        return Err("crossfade changed while preparing capture".into());
+    }
     check_occurrence(transport, host, before)
 }
 
@@ -315,6 +320,9 @@ pub(super) fn restore<T: Transport + ?Sized>(
     let state = soap::get_transport_info(transport, host)?.state;
     let keep_silent = started && state != TransportState::Playing;
     let mut previous = before.clone();
+    // The stream never changes crossfade. Keep a later owner choice rather
+    // than restoring a setting that this temporary source did not own.
+    previous.crossfade = None;
     if keep_silent {
         previous.transport_state = state;
     }

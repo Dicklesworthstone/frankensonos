@@ -80,6 +80,8 @@ pub struct PlayerPlayback {
     pub queue_position: Option<u32>,
     pub queue_length: Option<u32>,
     pub play_mode: Option<String>,
+    /// Crossfade is independent of shuffle/repeat and remains unknown until read.
+    pub crossfade: Option<bool>,
     pub volume: Option<u8>,
     pub mute: Option<bool>,
     pub group_volume: Option<u8>,
@@ -154,6 +156,7 @@ pub struct Changes {
     pub queue_length: Option<u32>,
     /// The AVTransport play mode changed (NORMAL, shuffle, repeat, ...).
     pub play_mode: Option<String>,
+    pub crossfade: Option<bool>,
     /// Title, artist, album, artwork or duration changed, possibly on the
     /// same stream URI. Reread track details; this is not a new queue entry
     /// or permission to reset its clock or record another listen.
@@ -394,6 +397,12 @@ fn apply_av_transport(
     {
         state.play_mode = Some(mode.to_string());
         changes.play_mode = Some(mode.to_string());
+    }
+    if let Some(enabled) = lc.crossfade()
+        && state.crossfade != Some(enabled)
+    {
+        state.crossfade = Some(enabled);
+        changes.crossfade = Some(enabled);
     }
     if lc.get("CurrentTrackMetaData").is_some() {
         state.now_playing = lc
@@ -836,5 +845,100 @@ mod tests {
             playback.of(&player()).unwrap().play_mode.as_deref(),
             Some("SHUFFLE_NOREPEAT")
         );
+    }
+
+    #[test]
+    fn crossfade_events_preserve_the_playback_clock_and_emit_only_setting_changes() {
+        let now = Instant::now();
+        let mut playback = playing(now);
+        let before = playback.of(&player()).unwrap().clone();
+        for enabled in [false, true, false] {
+            let event = notify(&format!(
+                "<CurrentCrossfadeMode val=\"{}\"/>",
+                u8::from(enabled)
+            ));
+            let change = playback
+                .apply(&player(), EventSource::AvTransport, &event, now)
+                .unwrap();
+            assert_eq!(
+                change,
+                Changes {
+                    crossfade: Some(enabled),
+                    ..Changes::default()
+                }
+            );
+            let state = playback.of(&player()).unwrap();
+            assert_eq!(state.crossfade, Some(enabled));
+            assert_eq!(state.track_uri, before.track_uri);
+            assert_eq!(state.now_playing, before.now_playing);
+            assert_eq!(state.position, before.position);
+            assert_eq!(state.position_at(now + Duration::from_secs(2)), Some(32));
+            assert_eq!(state.play_mode, before.play_mode);
+            assert_eq!(state.queue_position, before.queue_position);
+            assert!(!state.needs_position_sample());
+            assert!(
+                playback
+                    .apply(&player(), EventSource::AvTransport, &event, now)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_crossfade_values_and_other_event_services_do_not_invent_a_setting() {
+        let now = Instant::now();
+        let mut playback = playing(now);
+        for value in ["", "2", "NOT_IMPLEMENTED", "falsey"] {
+            assert!(
+                playback
+                    .apply(
+                        &player(),
+                        EventSource::AvTransport,
+                        &notify(&format!("<CurrentCrossfadeMode val=\"{value}\"/>")),
+                        now,
+                    )
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(playback.of(&player()).unwrap().crossfade, None);
+        }
+        for service in [
+            EventSource::RenderingControl,
+            EventSource::GroupRenderingControl,
+        ] {
+            assert!(
+                playback
+                    .apply(
+                        &player(),
+                        service,
+                        &notify("<CurrentCrossfadeMode val=\"1\"/>"),
+                        now
+                    )
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(playback.of(&player()).unwrap().crossfade, None);
+        }
+        for (wire, enabled) in [("true", true), ("no", false), ("yes", true)] {
+            let change = playback
+                .apply(
+                    &player(),
+                    EventSource::AvTransport,
+                    &notify(&format!("<CurrentCrossfadeMode val=\"{wire}\"/>")),
+                    now,
+                )
+                .unwrap();
+            assert_eq!(change.crossfade, Some(enabled));
+        }
+        playback
+            .apply(
+                &player(),
+                EventSource::AvTransport,
+                &notify("<CurrentCrossfadeMode val=\"unknown\"/>"),
+                now,
+            )
+            .unwrap();
+        assert_eq!(playback.of(&player()).unwrap().crossfade, Some(true));
     }
 }

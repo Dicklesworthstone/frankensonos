@@ -419,9 +419,10 @@ fn put_zone_back<T: Transport + ?Sized>(
         return;
     }
     let mut changed = snap.clone();
-    // The announcement never changed ordering. Keep the current setting,
+    // The announcement never changed ordering or crossfade. Keep the current settings,
     // including a newer choice made by the owner while the clip played.
     changed.play_mode = None;
+    changed.crossfade = None;
     changed.levels.retain(|l| {
         effects.volumes.iter().any(|(p, _)| p == &l.player) || effects.mutes.contains(&l.player)
     });

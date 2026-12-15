@@ -196,6 +196,8 @@ pub(super) struct Playback {
     pub(super) duration: Option<u32>,
     pub(super) state: TransportState,
     pub(super) mode: Option<PlayMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) crossfade: Option<bool>,
 }
 
 impl Playback {
@@ -210,6 +212,7 @@ impl Playback {
             duration: p.position.duration_secs,
             state: p.state,
             mode: owner.mode,
+            crossfade: p.crossfade,
         }
     }
 
@@ -236,6 +239,9 @@ impl Playback {
             && self.duration == other.duration
             && self.state == other.state
             && self.mode == other.mode
+            && self
+                .crossfade
+                .is_none_or(|enabled| other.crossfade == Some(enabled))
             && self.time_matches(other, elapsed)
     }
 }

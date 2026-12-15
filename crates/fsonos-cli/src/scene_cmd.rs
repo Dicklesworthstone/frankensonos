@@ -543,6 +543,7 @@ mod tests {
                 track: 3,
                 position_secs: 83,
                 play_mode: Some("SHUFFLE_NOREPEAT".into()),
+                crossfade: None,
                 boot_seq: Some(7),
             }),
         };

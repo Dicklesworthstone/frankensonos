@@ -22,6 +22,9 @@ use std::time::Duration;
 const STREAM: &str = "x-rincon-mp3radio://example.invalid/other.mp3";
 const CLIP: &str = "http://192.0.2.250:3400/media/mode-test.wav";
 
+#[path = "snapshot_play_mode_sim/crossfade.rs"]
+mod crossfade;
+
 struct Fixture {
     sim: SimHandle,
     lan: SimLan,

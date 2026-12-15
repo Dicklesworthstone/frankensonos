@@ -122,6 +122,10 @@ pub fn finish_queue_replacement<T: Transport + ?Sized>(
         || after.binding != before.binding
         || after.levels != before.levels
         || after.playback.mode != mode
+        || before
+            .playback
+            .crossfade
+            .is_some_and(|enabled| after.playback.crossfade != Some(enabled))
         || after
             .playback
             .position

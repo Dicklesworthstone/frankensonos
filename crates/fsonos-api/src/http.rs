@@ -16,6 +16,8 @@
 //! | `GET /zones/{room}/queue/search?q=<words>` | | revision-bound metadata matches and the examined range; continue with `next_offset` and `expected_revision` |
 //! | `GET /zones/{room}/eq` | | [`crate::surface::eq::EqDto`]: the room's bass, treble and loudness |
 //! | `GET /zones/{room}/play-mode` | | the group's shuffle and repeat, and whether the DJ owns its queue |
+//! | `GET /zones/{room}/crossfade` | | the coordinator's crossfade setting and queue selection |
+//! | `POST /crossfade` | [`crate::surface::queue::CrossfadeRequest`] | confirmed crossfade without changing playback |
 //! | `GET /favorites?zone=<room>` | | `[FavoriteDto]` of the room's household |
 //! | `GET /favorites/current?zone=<room>` | | observed current track/station and a revision for saving |
 //! | `GET /favorites/inspect?zone=<room>&favorite=<id>` | | exact native favorite and a revision for editing |

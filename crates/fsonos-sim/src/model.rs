@@ -180,6 +180,8 @@ pub(crate) struct Transport {
     pub fetched: bool,
     /// Sonos AVTransport play mode (NORMAL unless explicitly changed).
     pub play_mode: String,
+    /// Coordinator-owned AVTransport transition setting, independent of order.
+    pub crossfade: bool,
 }
 
 impl Transport {
@@ -200,6 +202,7 @@ impl Transport {
             sleep_generation: 0,
             fetched: false,
             play_mode: "NORMAL".into(),
+            crossfade: false,
         }
     }
 
@@ -768,6 +771,7 @@ impl State {
         match action {
             "SetAVTransportURI"
             | "SetPlayMode"
+            | "SetCrossfadeMode"
             | "SaveQueue"
             | "AddURIToQueue"
             | "RemoveTrackFromQueue"
@@ -782,9 +786,11 @@ impl State {
             "ConfigureSleepTimer" | "GetRemainingSleepTimerDuration" => {
                 self.sleep_timer(p, action, args, now)
             }
-            "GetTransportInfo" | "GetPositionInfo" | "GetMediaInfo" | "GetTransportSettings" => {
-                self.av_reads(p, action, now)
-            }
+            "GetTransportInfo"
+            | "GetPositionInfo"
+            | "GetMediaInfo"
+            | "GetTransportSettings"
+            | "GetCrossfadeMode" => self.av_reads(p, action, now),
             "ReorderTracksInSavedQueue" => self.reorder_saved_tracks(p, args),
             "AddURIToSavedQueue" => self.append_saved_track(p, args),
             "CreateSavedQueue" => self.create_saved_queue(p, args),
@@ -913,6 +919,16 @@ impl State {
     ) -> Result<Out, Fault> {
         match action {
             "SetPlayMode" => self.set_play_mode(p, args),
+            "SetCrossfadeMode" => {
+                self.require_coordinator(p)?;
+                let enabled = match args.get("CrossfadeMode")? {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err(INVALID_ARGS),
+                };
+                self.players[p].transport.crossfade = enabled;
+                Ok(Vec::new())
+            }
             "SaveQueue" => self.save_queue(p, args),
             "SetAVTransportURI" => self.set_transport_uri(p, args, now),
             "AddURIToQueue" => {
@@ -1118,9 +1134,14 @@ impl State {
         }
     }
 
-    /// Transport reads; a group member answers with its coordinator's state.
+    /// Transport reads. Crossfade, unlike the common playback reads, can
+    /// return the member's own stale setting; callers must use the coordinator.
     fn av_reads(&self, p: usize, action: &str, now: u64) -> Result<Out, Fault> {
         match action {
+            "GetCrossfadeMode" => Ok(vec![(
+                "CrossfadeMode",
+                u8::from(self.players[p].transport.crossfade).to_string(),
+            )]),
             "GetTransportSettings" => {
                 let c = self.players[p].coordinator;
                 Ok(vec![

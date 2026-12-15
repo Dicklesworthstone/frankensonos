@@ -46,6 +46,9 @@ pub struct ZoneStateDto {
     /// `SHUFFLE_NOREPEAT` and so on), when its coordinator says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_mode: Option<String>,
+    /// Whether adjacent queue tracks crossfade, when the coordinator reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<bool>,
     /// What the group is on, when the speaker reports its current source.
     /// An absent track with `track_error` means the source is unknown, not empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]

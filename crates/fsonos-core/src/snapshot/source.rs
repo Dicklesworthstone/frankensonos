@@ -23,6 +23,45 @@ struct Target {
 }
 
 impl Target {
+    fn snapshot<T: Transport + ?Sized>(
+        t: &T,
+        host: IpAddr,
+        snap: &ZoneSnapshot,
+    ) -> Result<Self, CoreError> {
+        Ok(match &snap.source {
+            // An empty original source is restored by Stop, without selecting
+            // an empty URI. Keep the currently selected source bound while
+            // restoring its independent setting before that Stop.
+            SnapshotSource::Nothing => {
+                let media = soap::get_media_info(t, host)?;
+                let revision = media
+                    .uri
+                    .starts_with("x-rincon-queue:")
+                    .then(|| queue_update_id(t, host))
+                    .transpose()?;
+                Self {
+                    uri: media.uri,
+                    metadata: media.uri_metadata,
+                    revision,
+                }
+            }
+            SnapshotSource::Queue { update_id, .. } => Self {
+                uri: format!("x-rincon-queue:{}#0", snap.coordinator.0),
+                metadata: String::new(),
+                revision: Some(*update_id),
+            },
+            SnapshotSource::Uri { uri, metadata, .. } => Self {
+                uri: uri.clone(),
+                metadata: if crate::tv_input::is_tv_input_uri(uri) {
+                    String::new()
+                } else {
+                    metadata.clone()
+                },
+                revision: None,
+            },
+        })
+    }
+
     fn of(snap: &ZoneSnapshot, op: &RestoreOp) -> Option<Self> {
         match op {
             RestoreOp::PlayQueue => Some(Self {
@@ -180,6 +219,9 @@ pub(super) fn restore<T: Transport + ?Sized>(
     op: &RestoreOp,
     vet: &dyn Fn(&RestoreOp) -> Result<RestoreOp, String>,
 ) -> Result<(), CoreError> {
+    if let RestoreOp::SetCrossfade(enabled) = op {
+        return restore_crossfade(t, household, host, snap, *enabled, vet);
+    }
     if let RestoreOp::SetUri { uri, .. } = op
         && (snap.source.tv_input_uri().is_some() || crate::tv_input::is_tv_input_uri(uri))
     {
@@ -280,4 +322,103 @@ pub(super) fn restore<T: Transport + ?Sized>(
         }
     }
     Ok(())
+}
+
+/// Restore only a known setting after its source has been established. The
+/// surrounding guard can reject changed ownership immediately before the write.
+/// A lost reply is reconciled by observation, never by a second Set.
+fn restore_crossfade<T: Transport + ?Sized>(
+    t: &T,
+    household: &HouseholdState,
+    host: IpAddr,
+    snap: &ZoneSnapshot,
+    enabled: bool,
+    vet: &dyn Fn(&RestoreOp) -> Result<RestoreOp, String>,
+) -> Result<(), CoreError> {
+    if snap.crossfade != Some(enabled) {
+        return Err(unproven(
+            "the crossfade setting differs from its captured value",
+        ));
+    }
+    let target = Target::snapshot(t, host, snap)?;
+    let topology = read_at(t, host, &snap.coordinator)?;
+    if !crate::topology::coordinator_at(&topology, host, &snap.coordinator)? {
+        return Err(unproven(
+            "the snapshot player no longer owns its control address",
+        ));
+    }
+    if !snap.members.is_empty() {
+        let expected: Vec<_> = snap
+            .members
+            .iter()
+            .filter(|player| household.rooms.iter().any(|room| room.primary == **player))
+            .collect();
+        let mut current_household = HouseholdState::default();
+        current_household.apply_topology(&topology);
+        let current = super::member_rooms(&current_household, &snap.coordinator);
+        if current.len() != expected.len()
+            || !current.iter().all(|player| expected.contains(&player))
+        {
+            return Err(unproven(
+                "the captured group changed before crossfade restoration",
+            ));
+        }
+    }
+    let current_group = topology
+        .groups
+        .iter()
+        .find(|group| group.coordinator == snap.coordinator)
+        .ok_or_else(|| unproven("the snapshot player no longer leads its group"))?;
+    let mut members: Vec<_> = current_group
+        .members
+        .iter()
+        .map(|member| member.uuid.clone())
+        .collect();
+    members.sort_by_key(|player| player.0.clone());
+    if !target.confirmed(t, host, &snap.coordinator, &members)? {
+        return Err(unproven("the source changed before crossfade restoration"));
+    }
+    let before = soap::get_crossfade_mode(t, host)?;
+    if !target.confirmed(t, host, &snap.coordinator, &members)? {
+        return Err(unproven(
+            "the source or group changed during the crossfade read",
+        ));
+    }
+    if before == enabled {
+        return if soap::get_crossfade_mode(t, host)? == enabled {
+            Ok(())
+        } else {
+            Err(unproven("the crossfade setting changed during restoration"))
+        };
+    }
+    let op = RestoreOp::SetCrossfade(enabled);
+    if !vet(&op).is_ok_and(|approved| approved == op) {
+        return Err(unproven("crossfade restoration authorization changed"));
+    }
+    if !target.confirmed(t, host, &snap.coordinator, &members)?
+        || soap::get_crossfade_mode(t, host)? != before
+    {
+        return Err(unproven(
+            "source, group or crossfade changed before restoration",
+        ));
+    }
+    let result = soap::set_crossfade_mode(t, host, enabled);
+    if let Err(error) = &result
+        && !matches!(error, ProtoError::Network { .. } | ProtoError::Malformed(_))
+    {
+        return result.map_err(CoreError::from);
+    }
+    let confirmed = soap::get_crossfade_mode(t, host).is_ok_and(|actual| actual == enabled)
+        && target
+            .confirmed(t, host, &snap.coordinator, &members)
+            .unwrap_or(false)
+        && soap::get_crossfade_mode(t, host).is_ok_and(|actual| actual == enabled);
+    if confirmed {
+        Ok(())
+    } else {
+        Err(result.err().map_or_else(
+            || unproven("the crossfade setting was not confirmed after restoration"),
+            CoreError::from,
+        ))
+    }
 }

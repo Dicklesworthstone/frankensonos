@@ -307,6 +307,10 @@ pub fn finish_scene_queue_replacement<T: Transport + ?Sized>(
         || after.binding != before.binding
         || after.levels != pending.levels
         || after.playback.mode != mode
+        || before
+            .playback
+            .crossfade
+            .is_some_and(|enabled| after.playback.crossfade != Some(enabled))
         || after.playback.position.is_none_or(|position| {
             if receipt.autoplay {
                 position > started.saturating_add(1)
@@ -386,6 +390,7 @@ pub fn finish_scene_queue_restoration<T: Transport + ?Sized>(
         ));
     }
     let mode = receipt.reference.play_mode.or(before.playback.mode);
+    let crossfade = receipt.reference.crossfade.or(before.playback.crossfade);
     let (after, _) = Proof::read(t, households, coordinator, mode.is_some(), at)?;
     let selected_for = u32::try_from(receipt.selected_at.elapsed().as_secs()).unwrap_or(u32::MAX);
     let position = receipt.reference.position_secs;
@@ -396,6 +401,7 @@ pub fn finish_scene_queue_restoration<T: Transport + ?Sized>(
         || after.levels != pending.levels
         || after.playback.track != receipt.reference.track
         || after.playback.mode != mode
+        || crossfade.is_some_and(|enabled| after.playback.crossfade != Some(enabled))
         || after.playback.position.is_none_or(|current| {
             if receipt.start {
                 current < position
@@ -464,6 +470,9 @@ fn quiet_queue_proof<T: Transport + ?Sized>(
         || restored.playback.track != reference.track
         || restored.playback.position != Some(reference.position_secs)
         || restored.playback.mode != reference.play_mode
+        || reference
+            .crossfade
+            .is_some_and(|enabled| restored.playback.crossfade != Some(enabled))
         || !restored.playback.metadata.is_empty()
         || !matches!(
             restored.playback.state,

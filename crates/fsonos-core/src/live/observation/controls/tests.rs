@@ -191,14 +191,14 @@ fn a_survey_recovers_room_and_group_controls_without_any_notifications() {
         let calls = rig.calls.lock().unwrap().clone();
         assert_eq!(
             calls.len(),
-            12,
-            "five transport, four room, three group reads"
+            13,
+            "five transport, four room, four group reads"
         );
         assert!(calls.iter().all(|(_, action)| action.starts_with("Get")));
         assert!(calls.iter().all(|(host, action)| {
             !matches!(
                 action.as_str(),
-                "GetGroupVolume" | "GetGroupMute" | "GetTransportSettings"
+                "GetGroupVolume" | "GetGroupMute" | "GetTransportSettings" | "GetCrossfadeMode"
             ) || *host == rig.host
         }));
         assert!(super::super::initial(&rig.engine, &mut rig.model).is_empty());
@@ -234,7 +234,12 @@ fn a_partial_room_read_keeps_both_old_values_and_other_rooms_still_recover() {
 
 #[test]
 fn an_unsupported_optional_service_does_not_block_other_controls_or_transport() {
-    for failed in ["GetGroupVolume", "GetGroupMute", "GetTransportSettings"] {
+    for failed in [
+        "GetGroupVolume",
+        "GetGroupMute",
+        "GetTransportSettings",
+        "GetCrossfadeMode",
+    ] {
         let mut rig = fixture(2);
         *rig.fault.lock().unwrap() = Some((rig.host, failed));
         let events = super::super::initial(&rig.engine, &mut rig.model);
@@ -246,6 +251,7 @@ fn an_unsupported_optional_service_does_not_block_other_controls_or_transport() 
         assert_eq!(state.group_volume.is_none(), failed == "GetGroupVolume");
         assert_eq!(state.group_mute.is_none(), failed == "GetGroupMute");
         assert_eq!(state.play_mode.is_none(), failed == "GetTransportSettings");
+        assert_eq!(state.crossfade.is_none(), failed == "GetCrossfadeMode");
         rig.sim.shutdown();
     }
 }
@@ -258,7 +264,7 @@ fn offline_members_and_duplicate_topology_are_not_probed() {
     rig.model.rec.households.push(duplicate);
     survey(&rig.engine, &mut rig.model, &mut Vec::new());
     let calls = rig.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 5);
+    assert_eq!(calls.len(), 6);
     assert!(calls.iter().all(|(host, _)| *host == rig.host));
     assert!(rig.model.playback.of(&rig.member).is_none());
     rig.sim.shutdown();

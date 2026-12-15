@@ -27,6 +27,8 @@ pub struct QueueReference {
     pub position_secs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_mode: Option<PlayMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<bool>,
     /// When reported, prevents a reboot from reusing an old queue revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_seq: Option<u32>,
@@ -244,6 +246,7 @@ pub(super) fn capture<T: Transport + ?Sized>(
         track,
         position_secs,
         play_mode: snap.play_mode,
+        crossfade: snap.crossfade,
         boot_seq: before_boot,
     };
     queue.validate().map_err(|why| invalid(&why))?;
@@ -266,6 +269,9 @@ pub(super) fn capture<T: Transport + ?Sized>(
         || queue
             .play_mode
             .is_some_and(|mode| !get_play_mode(t, host).is_ok_and(|actual| actual == mode))
+        || queue.crossfade.is_some_and(|enabled| {
+            !soap::get_crossfade_mode(t, host).is_ok_and(|actual| actual == enabled)
+        })
         || entry(t, host, &queue)? != selected
         || group(t, host, &snap.coordinator)?.boot_seq != before_boot
     {
@@ -279,6 +285,7 @@ pub(crate) struct Playback {
     pub(crate) media: MediaInfo,
     pub(crate) position: PositionInfo,
     pub(crate) state: TransportState,
+    pub(crate) crossfade: Option<bool>,
     observed: Instant,
 }
 
@@ -287,6 +294,7 @@ impl Playback {
         let media = soap::get_media_info(t, host)?;
         let position = soap::get_position_info(t, host)?;
         let state = soap::get_transport_info(t, host)?.state;
+        let crossfade = soap::get_crossfade_mode(t, host).ok();
         if soap::get_media_info(t, host)?.uri != media.uri {
             return Err(invalid("the source changed during a playback read"));
         }
@@ -294,6 +302,7 @@ impl Playback {
             media,
             position,
             state,
+            crossfade,
             observed: Instant::now(),
         })
     }
@@ -323,7 +332,12 @@ impl Playback {
     }
 
     pub(super) fn agrees(&self, other: &Self) -> bool {
-        self.same_source(other) && self.state == other.state && self.time_agrees(other)
+        self.same_source(other)
+            && self.state == other.state
+            && self.time_agrees(other)
+            && self
+                .crossfade
+                .is_none_or(|enabled| other.crossfade == Some(enabled))
     }
 }
 
@@ -369,6 +383,9 @@ impl<'a, T: Transport + ?Sized> Guarded<'a, T> {
         }
         let selected = entry(t, host, queue)?;
         let current = Playback::read(t, host)?;
+        if queue.crossfade.is_some() && current.crossfade.is_none() {
+            return Err(invalid("the saved crossfade setting cannot be read before recall").into());
+        }
         if baseline.is_some_and(|(before, _)| !before.agrees(&current)) {
             return Err(invalid("playback ownership changed after queue reconstruction").into());
         }
@@ -472,6 +489,12 @@ impl<'a, T: Transport + ?Sized> Guarded<'a, T> {
             let matched = match action {
                 "SetAVTransportURI" => now.media.uri == self.queue.uri() && quiet,
                 "SetPlayMode" => before.agrees(&now) && mode == self.queue.play_mode,
+                "SetCrossfadeMode" => {
+                    before.same_source(&now)
+                        && before.state == now.state
+                        && before.time_agrees(&now)
+                        && now.crossfade == self.queue.crossfade
+                }
                 "Seek" if body.contains("<Unit>TRACK_NR</Unit>") => {
                     self.selected(&now)
                         && now.state == before.state
@@ -490,7 +513,11 @@ impl<'a, T: Transport + ?Sized> Guarded<'a, T> {
             };
             let mode_matches = matches!(action, "SetAVTransportURI" | "SetPlayMode")
                 || mode == *self.expected_mode.borrow();
-            if !matched || !mode_matches {
+            let crossfade_matches = matches!(action, "SetAVTransportURI" | "SetCrossfadeMode")
+                || before
+                    .crossfade
+                    .is_none_or(|enabled| now.crossfade == Some(enabled));
+            if !matched || !mode_matches || !crossfade_matches {
                 return Err(invalid(
                     "the requested queue playback step was not confirmed; no write was repeated",
                 ));
@@ -527,7 +554,13 @@ impl<T: Transport + ?Sized> Transport for Guarded<'_, T> {
         if host != self.host
             || !matches!(
                 name,
-                "SetAVTransportURI" | "SetPlayMode" | "Seek" | "Play" | "Pause" | "Stop"
+                "SetAVTransportURI"
+                    | "SetPlayMode"
+                    | "SetCrossfadeMode"
+                    | "Seek"
+                    | "Play"
+                    | "Pause"
+                    | "Stop"
             )
         {
             return Err(invalid("an unexpected mutation was requested"));
@@ -606,6 +639,9 @@ pub(crate) fn restore_from<T: Transport + ?Sized>(
         let unchanged = guarded.selected(&current)
             && guarded.at_position(&current)
             && *guarded.expected_mode.borrow() == queue.play_mode
+            && queue
+                .crossfade
+                .is_none_or(|enabled| current.crossfade == Some(enabled))
             && state_matches;
         drop(current);
         if unchanged {
@@ -622,6 +658,7 @@ pub(crate) fn restore_from<T: Transport + ?Sized>(
             group_volume: None,
             transport_state: TransportState::Stopped,
             play_mode: queue.play_mode,
+            crossfade: queue.crossfade,
             source: SnapshotSource::Queue {
                 track: queue.track,
                 position_secs: queue.position_secs,

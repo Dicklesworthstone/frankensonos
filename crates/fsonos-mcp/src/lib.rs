@@ -10,6 +10,7 @@
 //! (`fsonos_api::request`) and share its validation, planning, execution and
 //! house policy, so both surfaces answer alike.
 
+mod crossfade;
 mod identity;
 mod library;
 mod play_mode;
@@ -302,6 +303,8 @@ fn configured_server(
             .tool(MoveInQueue)
             .tool(play_mode::GetPlayMode)
             .tool(play_mode::SetPlayMode)
+            .tool(crossfade::GetCrossfade)
+            .tool(crossfade::SetCrossfade)
             .tool(tools::Announce)
             .tool(tools::AnnounceStart)
             .tool(tools::ListAnnouncements)

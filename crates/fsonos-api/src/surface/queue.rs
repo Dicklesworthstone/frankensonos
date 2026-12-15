@@ -34,6 +34,11 @@ pub use targets::{QueueAddOutcome, QueueAddedSetDto, QueueAddedTargetDto, QueueT
 mod mode;
 pub use mode::{MODE_READ, MODE_WRITE, PlayModeDto, PlayModeRequest, PlayModeSetDto};
 
+mod crossfade;
+pub use crossfade::{
+    CROSSFADE_READ, CROSSFADE_WRITE, CrossfadeDto, CrossfadeRequest, CrossfadeSetDto,
+};
+
 mod playback;
 mod search;
 mod snapshot;

@@ -264,7 +264,7 @@ fn both_generations_recover_healthy_rooms_while_one_sweep_is_stalled() {
         f.release();
         f.drive();
         let log = f.sim.soap_log();
-        assert_eq!(log.len() - before, 5 * 10);
+        assert_eq!(log.len() - before, 5 * 11);
         assert!(
             log[before..]
                 .iter()
@@ -508,7 +508,7 @@ fn group_members_only_read_their_own_levels_on_both_generations() {
             .map(|call| call.action.as_str())
             .collect();
         assert_eq!(member_reads, ["GetVolume", "GetMute"]);
-        assert_eq!(log.len() - before, 4 * 10 + 2);
+        assert_eq!(log.len() - before, 4 * 11 + 2);
         assert!(
             log[before..]
                 .iter()
@@ -713,7 +713,7 @@ fn same_address_reboot_cancels_both_worker_kinds_before_fresh_events() {
         );
         f.drive();
         assert_eq!(f.state(0).unwrap().position_at(Instant::now()), Some(41));
-        assert_eq!(f.transport.calls.load(Ordering::Relaxed), 10);
+        assert_eq!(f.transport.calls.load(Ordering::Relaxed), 12);
         f.finish();
     }
 }

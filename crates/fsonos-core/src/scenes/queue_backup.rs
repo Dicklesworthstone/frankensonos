@@ -236,6 +236,7 @@ pub(crate) fn capture<T: Transport + ?Sized>(
     if reference.update_id != original.update_id
         || reference.track != original.track
         || reference.play_mode != original.play_mode
+        || reference.crossfade != original.crossfade
         || after.transport_state != snap.transport_state
         || reference.position_secs < original.position_secs
         || reference.position_secs > original.position_secs.saturating_add(advance)
@@ -305,6 +306,10 @@ impl Owner {
         let quiet = Self::read(t, host, coordinator, self.mode.is_some())?;
         if self.group != quiet.group
             || self.mode != quiet.mode
+            || self
+                .playback
+                .crossfade
+                .is_some_and(|enabled| quiet.playback.crossfade != Some(enabled))
             || !self.playback.same_source(&quiet.playback)
             || !self.playback.time_agrees(&quiet.playback)
             || !matches!(
@@ -330,6 +335,10 @@ impl Owner {
         let now = Self::read(t, host, coordinator, self.mode.is_some())?;
         if self.group != now.group
             || self.mode != now.mode
+            || self
+                .playback
+                .crossfade
+                .is_some_and(|enabled| now.playback.crossfade != Some(enabled))
             || self.playback.media.uri != now.playback.media.uri
             || self.playback.media.uri_metadata != now.playback.media.uri_metadata
             || !matches!(

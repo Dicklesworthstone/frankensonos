@@ -1695,6 +1695,7 @@ mod tests {
             group_volume: None,
             transport_state: state,
             play_mode: None,
+            crossfade: None,
             source,
             captured_at: 0,
         }
@@ -2136,6 +2137,7 @@ mod tests {
             track: 1,
             position_secs: 7,
             play_mode: None,
+            crossfade: None,
             boot_seq: None,
         };
         let uri = "x-rincon-mp3radio://example.invalid/radio";

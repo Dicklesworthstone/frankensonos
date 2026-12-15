@@ -12,8 +12,9 @@
 //! queue's contents are not captured, only its reference: if the queue changed
 //! since (its ContentDirectory `UpdateID` moved), the source and position are
 //! reported as not restorable rather than resuming something else. Queue play
-//! mode (shuffle / repeat), when readable, is restored with its source before
-//! seeking and resuming. Older snapshots and unsupported settings stay unknown.
+//! mode (shuffle / repeat) and crossfade, when readable, are restored with the
+//! source before seeking and resuming. Older snapshots and unsupported settings
+//! stay unknown.
 
 use crate::{CoreError, HouseholdState};
 use fsonos_proto::content::{self, BrowseFlag};
@@ -79,6 +80,10 @@ pub struct ZoneSnapshot {
     /// Queue ordering/repeat, when known. Absent in older saved snapshots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_mode: Option<PlayMode>,
+    /// Coordinator crossfade, independent of queue ordering. Legacy snapshots
+    /// omit it rather than assuming that crossfade was disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<bool>,
     pub source: SnapshotSource,
     /// Unix seconds, stamped by the caller.
     pub captured_at: i64,
@@ -103,6 +108,8 @@ pub enum RestoreOp {
     },
     SeekTrack(u32),
     SeekPosition(u32),
+    /// Change only the coordinator's transition setting, with read-back.
+    SetCrossfade(bool),
     SetVolume {
         player: PlayerId,
         level: u8,
@@ -126,7 +133,7 @@ pub enum RestoreOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Aspect {
     Group,
-    /// The media source, including its captured queue ordering/repeat mode.
+    /// The media source, including known queue ordering/repeat and crossfade.
     Source,
     Position,
     Volume,
@@ -170,6 +177,7 @@ pub(crate) struct SourceObservation {
     pub source: SnapshotSource,
     pub transport: soap::TransportInfo,
     pub play_mode: Option<PlayMode>,
+    pub crossfade: Option<bool>,
 }
 
 pub(crate) fn observe_source<T: Transport + ?Sized>(
@@ -311,10 +319,14 @@ fn plan_source(snap: &ZoneSnapshot, queue_update_id: Option<u32>, plan: &mut Res
                 metadata: String::new(),
             },
         );
+        plan_crossfade(snap, plan);
         return true;
     }
     match &snap.source {
-        SnapshotSource::Nothing => true,
+        SnapshotSource::Nothing => {
+            plan_crossfade(snap, plan);
+            true
+        }
         SnapshotSource::Queue {
             track,
             position_secs,
@@ -327,6 +339,7 @@ fn plan_source(snap: &ZoneSnapshot, queue_update_id: Option<u32>, plan: &mut Res
                 return false;
             }
             plan.op(Aspect::Source, RestoreOp::PlayQueue);
+            plan_crossfade(snap, plan);
             if *track > 0 {
                 plan.op(Aspect::Position, RestoreOp::SeekTrack(*track));
             }
@@ -347,11 +360,18 @@ fn plan_source(snap: &ZoneSnapshot, queue_update_id: Option<u32>, plan: &mut Res
                     metadata: metadata.clone(),
                 },
             );
+            plan_crossfade(snap, plan);
             if let Some(p) = position_secs.filter(|p| *p > 0) {
                 plan.op(Aspect::Position, RestoreOp::SeekPosition(p));
             }
             true
         }
+    }
+}
+
+fn plan_crossfade(snap: &ZoneSnapshot, plan: &mut RestorePlan) {
+    if let Some(enabled) = snap.crossfade {
+        plan.op(Aspect::Source, RestoreOp::SetCrossfade(enabled));
     }
 }
 
@@ -461,6 +481,7 @@ pub fn restore_vetted<T: Transport + ?Sized>(
     let mut blocked = None;
     for (aspect, planned) in ops.into_iter().filter(|(a, _)| aspects.contains(a)) {
         let prerequisite = match aspect {
+            Aspect::Source if matches!(planned, RestoreOp::SetCrossfade(_)) => blocked,
             Aspect::Source => blocked.filter(|a| *a == Aspect::Group),
             Aspect::Position | Aspect::Transport => blocked,
             Aspect::Volume | Aspect::Mute
@@ -484,7 +505,15 @@ pub fn restore_vetted<T: Transport + ?Sized>(
             ));
             continue;
         }
-        let op = match vet(&planned) {
+        // Crossfade first reads whether a write is necessary. Its guarded
+        // implementation calls vet immediately before any actual mutation;
+        // unchanged settings do not need a new control permission for undo.
+        let approved = if matches!(planned, RestoreOp::SetCrossfade(_)) {
+            Ok(planned.clone())
+        } else {
+            vet(&planned)
+        };
+        let op = match approved {
             Ok(op) => op,
             Err(why) => {
                 restored.retain(|a| *a != aspect);
@@ -534,6 +563,12 @@ fn run<T: Transport + ?Sized>(
         RestoreOp::SetUri { uri, metadata } => soap::set_av_transport_uri(t, host, uri, metadata)?,
         RestoreOp::SeekTrack(n) => soap::seek_track(t, host, *n)?,
         RestoreOp::SeekPosition(s) => soap::seek_position(t, host, *s)?,
+        RestoreOp::SetCrossfade(_) => {
+            return Err(fsonos_proto::ProtoError::Malformed(
+                "crossfade restoration needs its captured source and group proof".into(),
+            )
+            .into());
+        }
         RestoreOp::SetVolume { player, level } => {
             soap::set_volume(t, ip(household, player)?, *level)?;
         }
@@ -607,6 +642,7 @@ mod tests {
             group_volume: Some(30),
             transport_state: state,
             play_mode: None,
+            crossfade: None,
             source,
             captured_at: 0,
         }

@@ -177,6 +177,10 @@ pub struct RoomAfter {
     /// What that group played: its AVTransport URI (a queue, a stream, a
     /// track), or empty for nothing.
     pub source: String,
+    /// Coordinator setting observed after the action. An absent value is
+    /// unknown and cannot prove ownership of a known snapshot setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<bool>,
     /// For a room whose speaker was still ramping to `volume` when this was
     /// taken (a fade at its own pace): the level it ramped from. Any level
     /// between the two is the ramp, not a change.
@@ -194,7 +198,7 @@ pub fn rooms_after<T: Transport + ?Sized>(
 ) -> Vec<RoomAfter> {
     let mut seen: Vec<&PlayerId> = Vec::new();
     // One read per group: its members play what its coordinator plays.
-    let mut sources: Vec<(PlayerId, String)> = Vec::new();
+    let mut sources: Vec<(PlayerId, String, Option<bool>)> = Vec::new();
     let mut after = Vec::new();
     for room in rooms {
         if seen.contains(&room) {
@@ -209,12 +213,13 @@ pub fn rooms_after<T: Transport + ?Sized>(
         else {
             continue;
         };
-        let source = match sources.iter().find(|(c, _)| *c == coordinator) {
-            Some((_, uri)) => uri.clone(),
+        let (source, crossfade) = match sources.iter().find(|(c, _, _)| *c == coordinator) {
+            Some((_, uri, crossfade)) => (uri.clone(), *crossfade),
             None => match fsonos_proto::control::get_media_info(t, lead.ip) {
                 Ok(info) => {
-                    sources.push((coordinator.clone(), info.uri.clone()));
-                    info.uri
+                    let crossfade = fsonos_proto::control::get_crossfade_mode(t, lead.ip).ok();
+                    sources.push((coordinator.clone(), info.uri.clone(), crossfade));
+                    (info.uri, crossfade)
                 }
                 Err(_) => continue,
             },
@@ -226,6 +231,7 @@ pub fn rooms_after<T: Transport + ?Sized>(
                 mute: fsonos_proto::control::get_mute(t, at.ip)?,
                 coordinator: coordinator.clone(),
                 source: source.clone(),
+                crossfade,
                 ramp_from: None,
             })
         };
@@ -243,6 +249,22 @@ pub fn rooms_after<T: Transport + ?Sized>(
 #[must_use]
 pub fn with_after(before: Option<String>, after: &[RoomAfter]) -> Option<String> {
     let before = before?;
+    if BeforeState::parse(&before).is_ok_and(|saved| {
+        saved.level_scope.is_none()
+            && saved.zones.iter().any(|zone| {
+                zone.crossfade.is_some()
+                    && (zone.members.is_empty()
+                        || zone.members.iter().any(|player| {
+                            !after
+                                .iter()
+                                .any(|room| room.player == *player && room.crossfade.is_some())
+                        }))
+            })
+    }) {
+        return Some(before_state_not_undoable(
+            "playback change without a verified crossfade after-state",
+        ));
+    }
     if after.is_empty() {
         return Some(before);
     }
@@ -320,6 +342,17 @@ fn drift<T: Transport + ?Sized>(
             changes.push(format!("{room} regrouped"));
         } else if is.source != was.source {
             changes.push(format!("{room}'s group plays something else"));
+        }
+        if snap.crossfade.is_some() {
+            match (was.crossfade, is.crossfade) {
+                (Some(before), Some(after)) if before != after => {
+                    changes.push(format!("{room}'s crossfade changed"));
+                }
+                (None, _) | (_, None) => {
+                    changes.push(format!("{room}'s crossfade could not be verified"));
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1089,6 +1122,7 @@ mod tests {
             group_volume: Some(20),
             transport_state: TransportState::Playing,
             play_mode: None,
+            crossfade: None,
             source: SnapshotSource::Uri {
                 uri: "x-rincon-mp3radio://example.invalid/stream".into(),
                 metadata: String::new(),
@@ -1177,6 +1211,7 @@ mod tests {
             mute: false,
             coordinator: PlayerId("RINCON_A".into()),
             source: "x-rincon-queue:RINCON_A#0".into(),
+            crossfade: None,
             ramp_from: None,
         }];
         assert_eq!(with_after(None, &after), None, "nothing to undo stays so");
@@ -1196,6 +1231,78 @@ mod tests {
     }
 
     #[test]
+    fn known_crossfade_requires_a_complete_after_state_but_scoped_levels_do_not() {
+        let mut zone = snap("RINCON_A");
+        zone.crossfade = Some(false);
+        let before = before_state(&[zone.clone()]);
+        let after = RoomAfter {
+            player: zone.coordinator.clone(),
+            volume: 30,
+            mute: false,
+            coordinator: zone.coordinator.clone(),
+            source: "x-rincon-queue:RINCON_A#0".into(),
+            crossfade: Some(true),
+            ramp_from: None,
+        };
+        let known = with_after(before.clone(), std::slice::from_ref(&after)).unwrap();
+        let known = BeforeState::parse(&known).unwrap();
+        assert_eq!(known.zones, [zone.clone()]);
+        assert_eq!(known.after, [after.clone()]);
+        assert!(known.not_undoable.is_none());
+
+        for after in [
+            Vec::new(),
+            vec![RoomAfter {
+                crossfade: None,
+                ..after.clone()
+            }],
+        ] {
+            let unknown = with_after(before.clone(), &after).unwrap();
+            let unknown = BeforeState::parse(&unknown).unwrap();
+            assert!(unknown.not_undoable.is_some());
+            assert!(unknown.zones.is_empty());
+        }
+        zone.members.push(PlayerId("RINCON_B".into()));
+        let incomplete = with_after(before_state(&[zone]), &[after]).unwrap();
+        assert!(
+            BeforeState::parse(&incomplete)
+                .unwrap()
+                .not_undoable
+                .is_some()
+        );
+
+        // Scoped level undo never restores crossfade, even though the original
+        // snapshot records it. An empty scope is also an explicit restriction.
+        for scope in [
+            Vec::new(),
+            vec![LevelScope {
+                player: PlayerId("RINCON_A".into()),
+                volume: true,
+                mute: false,
+            }],
+        ] {
+            let scoped = with_level_scope(before.clone(), &scope);
+            assert_eq!(with_after(scoped.clone(), &[]), scoped);
+        }
+    }
+
+    #[test]
+    fn old_room_after_rows_keep_crossfade_unknown() {
+        let old: RoomAfter = serde_json::from_value(serde_json::json!({
+            "player": "RINCON_A", "volume": 20, "mute": false,
+            "coordinator": "RINCON_A", "source": ""
+        }))
+        .unwrap();
+        assert_eq!(old.crossfade, None);
+        assert!(
+            serde_json::to_value(old)
+                .unwrap()
+                .get("crossfade")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_room_still_ramping_to_its_level_has_not_moved() {
         let was = |ramp_from| RoomAfter {
             player: PlayerId("RINCON_A".into()),
@@ -1203,6 +1310,7 @@ mod tests {
             mute: false,
             coordinator: PlayerId("RINCON_A".into()),
             source: String::new(),
+            crossfade: None,
             ramp_from,
         };
         assert!(!volume_moved(&was(None), 10));

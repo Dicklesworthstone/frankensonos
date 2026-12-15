@@ -120,6 +120,31 @@ pub fn set_normal_play_mode<T: Transport + ?Sized>(t: &T, host: IpAddr) -> Resul
     .map(drop)
 }
 
+/// The coordinator's crossfade setting. A missing or malformed response is
+/// unknown, never an implicit off. Members can report their own stale setting.
+/// See the [device-derived AVTransport schema](https://sonos.svrooij.io/services/av-transport.html#getcrossfademode).
+pub fn get_crossfade_mode<T: Transport + ?Sized>(t: &T, host: IpAddr) -> Result<bool, ProtoError> {
+    let response = call(t, host, &AV_TRANSPORT, "GetCrossfadeMode", &[INSTANCE])?;
+    boolean_arg(&response, "CrossfadeMode")
+}
+
+/// Set crossfade without selecting a source, changing queue order or starting
+/// playback. The caller resolves the coordinator and confirms the result.
+pub fn set_crossfade_mode<T: Transport + ?Sized>(
+    t: &T,
+    host: IpAddr,
+    enabled: bool,
+) -> Result<(), ProtoError> {
+    call(
+        t,
+        host,
+        &AV_TRANSPORT,
+        "SetCrossfadeMode",
+        &[INSTANCE, ("CrossfadeMode", if enabled { "1" } else { "0" })],
+    )
+    .map(drop)
+}
+
 /// Make the player render the queue of the group `coordinator` leads.
 pub fn play_from_queue<T: Transport + ?Sized>(
     t: &T,
@@ -913,6 +938,56 @@ mod tests {
         assert!(action.ends_with("#SetPlayMode\""), "{action}");
         assert!(body.contains("<InstanceID>0</InstanceID>"), "{body}");
         assert!(body.contains("<NewPlayMode>NORMAL</NewPlayMode>"), "{body}");
+    }
+
+    #[test]
+    fn crossfade_reads_require_a_known_boolean_and_use_avtransport() {
+        for (value, expected) in [
+            ("1", true),
+            ("true", true),
+            ("yes", true),
+            ("0", false),
+            ("false", false),
+            ("no", false),
+        ] {
+            let t = Canned::new(&format!("<CrossfadeMode> {value} </CrossfadeMode>"));
+            assert_eq!(get_crossfade_mode(&t, host()).unwrap(), expected);
+            let (path, action, body) = t.last();
+            assert_eq!(path, AV_TRANSPORT.control_path);
+            assert!(action.ends_with("#GetCrossfadeMode\""));
+            assert!(body.contains("<InstanceID>0</InstanceID>"));
+            assert!(!body.contains("<Channel>"));
+            assert_eq!(t.sent.borrow().len(), 1);
+        }
+        for body in [
+            "",
+            "<CrossfadeMode/>",
+            "<CrossfadeMode>2</CrossfadeMode>",
+            "<CrossfadeMode>NOT_IMPLEMENTED</CrossfadeMode>",
+        ] {
+            assert!(matches!(
+                get_crossfade_mode(&Canned::new(body), host()),
+                Err(ProtoError::Malformed(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn crossfade_writes_are_one_setting_without_queue_or_playback_commands() {
+        for enabled in [false, true] {
+            let t = Canned::new("");
+            set_crossfade_mode(&t, host(), enabled).unwrap();
+            let (path, action, body) = t.last();
+            assert_eq!(path, AV_TRANSPORT.control_path);
+            assert!(action.ends_with("#SetCrossfadeMode\""));
+            assert!(body.contains("<InstanceID>0</InstanceID>"));
+            assert!(body.contains(&format!(
+                "<CrossfadeMode>{}</CrossfadeMode>",
+                u8::from(enabled)
+            )));
+            assert!(!body.contains("<Channel>"));
+            assert_eq!(t.sent.borrow().len(), 1);
+        }
     }
 
     #[test]

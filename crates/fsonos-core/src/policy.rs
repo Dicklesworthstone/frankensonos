@@ -94,6 +94,7 @@ pub const CLASSES: [(&str, &[&str]); 10] = [
             "setup_test_play",
             "play_queue",
             "set_play_mode",
+            "set_crossfade",
             "set_sleep_timer",
         ],
     ),

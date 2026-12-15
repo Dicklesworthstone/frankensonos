@@ -57,6 +57,9 @@ pub(super) fn capture<T: Transport + ?Sized>(
         || before.playback.position.unwrap_or(0) != 0
         || before.playback.state != TransportState::Stopped
         || before.playback.mode != snapshot.play_mode
+        || snapshot
+            .crossfade
+            .is_some_and(|enabled| before.playback.crossfade != Some(enabled))
         || levels != before.levels
     {
         return Err(unavailable("the empty queue changed during capture"));
@@ -139,6 +142,11 @@ pub(super) fn restore<T: Transport + ?Sized>(
     expected.at = stopped.at;
     expected.playback.position = stopped.playback.position;
     expected.playback.state = TransportState::Stopped;
+    // Old receipts did not record crossfade. Preserve the just-observed
+    // setting as execution ownership without inventing a value to restore.
+    if expected.playback.crossfade.is_none() {
+        expected.playback.crossfade = stopped.playback.crossfade;
+    }
     if stopped != expected {
         return Err(unavailable(
             "the stopped queue does not match the replacement",
@@ -148,6 +156,13 @@ pub(super) fn restore<T: Transport + ?Sized>(
         expected.confirm(t, households, now())?;
         observable(set_play_mode(t, host, original_mode))?;
         expected.playback.mode = Some(original_mode);
+    }
+    if let Some(enabled) = saved.snapshot.crossfade
+        && expected.playback.crossfade != Some(enabled)
+    {
+        expected.confirm(t, households, now())?;
+        observable(soap::set_crossfade_mode(t, host, enabled))?;
+        expected.playback.crossfade = Some(enabled);
     }
     let count = u32::try_from(expected.uris.len()).map_err(unavailable)?;
     let before = Snapshot {
@@ -170,6 +185,10 @@ pub(super) fn restore<T: Transport + ?Sized>(
         || empty.playback.source != expected.playback.source
         || empty.playback.metadata != expected.playback.metadata
         || empty.playback.mode != Some(original_mode)
+        || expected
+            .playback
+            .crossfade
+            .is_some_and(|enabled| empty.playback.crossfade != Some(enabled))
         || empty.playback.position.unwrap_or(0) != 0
     {
         return Err(unavailable("the original empty queue was not confirmed"));

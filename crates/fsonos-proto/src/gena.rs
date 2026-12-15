@@ -221,6 +221,13 @@ impl LastChange {
         self.get("TransportState").map(transport_state)
     }
 
+    /// The coordinator's crossfade setting (AVTransport). Unknown and omitted
+    /// values do not overwrite a previously observed setting.
+    #[must_use]
+    pub fn crossfade(&self) -> Option<bool> {
+        self.get("CurrentCrossfadeMode").and_then(xml::boolean)
+    }
+
     /// The Master volume (RenderingControl).
     #[must_use]
     pub fn volume(&self) -> Option<u8> {

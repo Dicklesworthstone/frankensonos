@@ -13,7 +13,7 @@
 //!
 //! | `event:` | `data:` |
 //! |---|---|
-//! | `zone.state` | `{player, room, transport?, transport_status?, track?, volume?, mute?, group_volume?, group_mute?, queue_length?, queue_changed?, metadata_changed?, source_changed?, shuffle?, repeat?, play_mode?}`: only what changed (`repeat`: `off`, `all` or `one`; `play_mode` as `set_play_mode` takes it) |
+//! | `zone.state` | `{player, room, transport?, transport_status?, track?, volume?, mute?, group_volume?, group_mute?, queue_length?, queue_changed?, metadata_changed?, source_changed?, shuffle?, repeat?, play_mode?, crossfade?}`: only what changed (`repeat`: `off`, `all` or `one`; `play_mode` as `set_play_mode` takes it) |
 //! | `topology.changed` | `{households, rooms}` (read `GET /zones` for the new shape) |
 //! | `player.health` | `{player, room, health}`: `healthy`, `degraded` or `offline` |
 //! | `catalog.changed` | `{player, room?, household?, favorites, playlists}`: reread the indicated native household catalogs; no catalog contents or revision is implied |
@@ -425,6 +425,9 @@ impl EventBus {
                 if let Some(mute) = changes.group_mute {
                     data.insert("group_mute".into(), json!(mute));
                 }
+                if let Some(enabled) = changes.crossfade {
+                    data.insert("crossfade".into(), json!(enabled));
+                }
                 if let Some(length) = changes.queue_length {
                     data.insert("queue_length".into(), json!(length));
                 }
@@ -677,6 +680,33 @@ mod tests {
             for unrelated in ["mute", "volume", "group_volume", "transport", "track"] {
                 assert!(event.data.get(unrelated).is_none(), "{unrelated}");
             }
+        }
+        assert_eq!(bus.after(0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn crossfade_only_changes_publish_both_enabled_and_disabled() {
+        let bus = EventBus::new();
+        let households = crate::zones::fixtures::households();
+        let player = crate::zones::fixtures::id("RINCON_DEN");
+        for enabled in [true, false] {
+            let changes = fsonos_core::playback::Changes {
+                crossfade: Some(enabled),
+                ..Default::default()
+            };
+            bus.publish_live(
+                &LiveEvent::Playback {
+                    player: player.clone(),
+                    changes,
+                },
+                &households,
+            );
+            let events = bus.after(0).unwrap();
+            let event = events.last().unwrap();
+            assert_eq!(event.kind, "zone.state");
+            assert_eq!(event.data["crossfade"], json!(enabled));
+            assert!(event.data.get("shuffle").is_none());
+            assert!(event.data.get("transport").is_none());
         }
         assert_eq!(bus.after(0).unwrap().len(), 2);
     }

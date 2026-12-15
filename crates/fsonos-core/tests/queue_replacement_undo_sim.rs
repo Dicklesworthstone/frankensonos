@@ -323,6 +323,76 @@ fn replacement_backup_and_exact_result_survive_sqlite_close_and_reopen() {
     }
 }
 
+#[test]
+fn queue_reconstruction_preserves_crossfade_without_extra_write_permission() {
+    for generation in [1, 2] {
+        for enabled in [false, true] {
+            let f = Fixture::new(generation, true);
+            soap::set_crossfade_mode(&f.lan, f.host, enabled).unwrap();
+            let pending = f.capture();
+            let receipt = f.tracks(&f.lan).unwrap();
+            let saved = f.finish(pending, &receipt);
+            let mut store = MemStore::default();
+            record(&mut store, saved);
+            let start = f.sim.soap_log().len();
+            let report = actions::undo_last_vetted(
+                &f.lan,
+                &f.houses,
+                &mut store,
+                None,
+                &Client::Cli,
+                "test",
+                102,
+                false,
+                &|op| {
+                    if matches!(op, fsonos_core::snapshot::RestoreOp::SetCrossfade(_)) {
+                        Err("no crossfade write permission".into())
+                    } else {
+                        Ok(op.clone())
+                    }
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert!(report.failures.is_empty(), "{report:?}");
+            assert!(
+                report
+                    .zones
+                    .iter()
+                    .all(|(_, report)| report.skipped.is_empty()),
+                "{report:?}"
+            );
+            f.restored(true);
+            assert_eq!(soap::get_crossfade_mode(&f.lan, f.host).unwrap(), enabled);
+            assert!(
+                !f.writes_since(start)
+                    .iter()
+                    .any(|action| action == "SetCrossfadeMode")
+            );
+        }
+    }
+}
+
+#[test]
+fn later_crossfade_changes_retire_queue_reconstruction_even_under_force() {
+    for generation in [1, 2] {
+        for force in [false, true] {
+            let f = Fixture::new(generation, true);
+            let pending = f.capture();
+            let receipt = f.tracks(&f.lan).unwrap();
+            let mut store = MemStore::default();
+            record(&mut store, f.finish(pending, &receipt));
+            soap::set_crossfade_mode(&f.lan, f.host, true).unwrap();
+            let before = f.queue();
+            let start = f.sim.soap_log().len();
+            assert!(f.undo(&mut store, force).is_err());
+            assert_eq!(f.queue(), before);
+            assert!(soap::get_crossfade_mode(&f.lan, f.host).unwrap());
+            assert!(f.writes_since(start).is_empty());
+        }
+    }
+}
+
 struct RefuseRendererOnce<'a> {
     inner: &'a SimLan,
     refused: Cell<bool>,

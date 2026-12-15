@@ -322,6 +322,7 @@ impl State {
             ("TransportState", t.state.as_str().to_string()),
             ("TransportStatus", t.status.as_str().to_string()),
             ("CurrentPlayMode", t.play_mode.clone()),
+            ("CurrentCrossfadeMode", u8::from(t.crossfade).to_string()),
             ("NumberOfTracks", tracks.to_string()),
             ("CurrentTrack", t.track.to_string()),
             ("CurrentSection", "0".to_string()),

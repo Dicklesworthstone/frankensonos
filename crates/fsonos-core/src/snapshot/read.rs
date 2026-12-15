@@ -29,6 +29,7 @@ struct Playback {
     position: PositionInfo,
     queue: Option<QueueStamp>,
     mode: Option<PlayMode>,
+    crossfade: Option<bool>,
 }
 
 fn changed() -> CoreError {
@@ -123,6 +124,7 @@ impl Playback {
             .then(|| queue_stamp(t, host))
             .transpose()?;
         let mode = queue.and_then(|_| get_play_mode(t, host).ok());
+        let crossfade = soap::get_crossfade_mode(t, host).ok();
         let position = position(t, host, &media)?;
         Ok(Self {
             media,
@@ -131,6 +133,7 @@ impl Playback {
             position,
             queue,
             mode,
+            crossfade,
         })
     }
 
@@ -142,6 +145,7 @@ impl Playback {
         // Reverse the opening read order. Source/state/revision changes during
         // a slow room read invalidate the entire candidate, including levels.
         let position = position(t, host, &self.media)?;
+        let crossfade = soap::get_crossfade_mode(t, host).ok();
         let mode = self.queue.and_then(|_| get_play_mode(t, host).ok());
         let (queue, selection_matches) = match self.queue {
             Some(_) => {
@@ -160,6 +164,7 @@ impl Playback {
                 position,
                 queue,
                 mode,
+                crossfade,
             },
             selection_matches,
         ))
@@ -171,7 +176,8 @@ impl Playback {
             // metadata or a recognized transport state (e.g. no HDMI signal).
             return self.media.uri == after.media.uri
                 && self.state == after.state
-                && self.status == after.status;
+                && self.status == after.status
+                && self.crossfade == after.crossfade;
         }
         super::same_media(&self.media, &after.media)
             && self.state == after.state
@@ -182,6 +188,7 @@ impl Playback {
             )
             && self.queue == after.queue
             && self.mode == after.mode
+            && self.crossfade == after.crossfade
             && self.position.track == after.position.track
             && same_track(&self.position.uri, &after.position.uri)
             && self.position.duration_secs == after.position.duration_secs
@@ -242,6 +249,7 @@ pub(super) fn observe_source<T: Transport + ?Sized>(
             status: after.status.clone(),
         },
         play_mode: after.mode,
+        crossfade: after.crossfade,
         source: after.source(),
     })
 }
@@ -306,6 +314,7 @@ pub(super) fn capture<T: Transport + ?Sized>(
                 group_volume,
                 transport_state: after.state,
                 play_mode: after.mode,
+                crossfade: after.crossfade,
                 source: after.source(),
                 captured_at,
             });

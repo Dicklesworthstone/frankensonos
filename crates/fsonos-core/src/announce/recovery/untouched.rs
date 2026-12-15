@@ -17,6 +17,7 @@ pub(in crate::announce) struct Origin {
     source: SnapshotSource,
     transport: TransportInfo,
     mode: Option<PlayMode>,
+    crossfade: Option<bool>,
     observed: Instant,
 }
 
@@ -33,6 +34,7 @@ impl Origin {
             source: source.source,
             transport: source.transport,
             mode: source.play_mode,
+            crossfade: source.crossfade,
             observed,
         })
     }
@@ -41,6 +43,7 @@ impl Origin {
         self.coordinator == snapshot.coordinator
             && self.transport.state == snapshot.transport_state
             && self.mode == snapshot.play_mode
+            && self.crossfade == snapshot.crossfade
             && same_source(
                 &self.source,
                 &snapshot.source,
@@ -69,6 +72,7 @@ pub(super) fn source_current<T: Transport + ?Sized>(
     if !same_group(household, &latest, &before.coordinator)
         || current.transport != origin.transport
         || current.mode != origin.mode
+        || current.crossfade != origin.crossfade
         || !same_source(
             &origin.source,
             &current.source,
@@ -180,6 +184,7 @@ fn agrees(before: &ZoneSnapshot, after: &ZoneSnapshot, elapsed: Duration) -> boo
             TransportState::Playing | TransportState::Paused | TransportState::Stopped
         )
         && before.play_mode == after.play_mode
+        && before.crossfade == after.crossfade
         && same_source(
             &before.source,
             &after.source,

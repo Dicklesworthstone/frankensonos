@@ -18,6 +18,7 @@ use crate::surface::queue::{
     QueueSelectionRequest, QueueTracksRequest, REMOVE,
 };
 
+mod crossfade;
 mod mode;
 mod search;
 
@@ -103,6 +104,7 @@ pub(super) fn routes(cx: &Ctx<'_>) -> Vec<RouteEntry> {
         .response_schema::<QueueMovedDto>(200, "The queue order was confirmed"),
     ];
     routes.extend(mode::routes(cx));
+    routes.extend(crossfade::routes(cx));
     routes.extend(search::routes(cx));
     routes
 }

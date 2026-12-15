@@ -151,6 +151,7 @@ impl Fixture {
 fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time_and_mode() {
     for (generation, hidden) in [(1, false), (2, false), (1, true), (2, true)] {
         let f = Fixture::with_hidden_owner(generation, hidden);
+        soap::set_crossfade_mode(&f.lan, f.host, true).unwrap();
         let bookmark = scenes::capture(&f.lan, &f.houses, "Bookmark", &[], 1).unwrap();
         assert!(matches!(
             bookmark.groups[0].source,
@@ -164,6 +165,7 @@ fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time
         assert_eq!(backup.entries[0].uri, backup.entries[1].uri);
         assert_eq!(backup.reference.coordinator, f.coordinator);
         assert_eq!(backup.reference.track, 2);
+        assert_eq!(backup.reference.crossfade, Some(true));
         assert_eq!(scene.groups[0].coordinator, "Alpha");
         backup
             .reference
@@ -176,11 +178,13 @@ fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time
         scenes::save(&mut store, &scene, 1).unwrap();
         let scene = scenes::load(&store, "Saved evening").unwrap();
         f.replace();
+        soap::set_crossfade_mode(&f.lan, f.host, false).unwrap();
         f.sim.reboot(&f.coordinator.0, Duration::ZERO).unwrap();
         let start = f.sim.soap_log().len();
         let report = f.apply(&f.lan, &scene);
         assert!(report.is_complete(), "{report:?}");
         f.restored(true);
+        assert!(soap::get_crossfade_mode(&f.lan, f.host).unwrap());
         let writes = f.writes_since(start);
         assert!(!writes.iter().any(|name| name == "RemoveAllTracksFromQueue"));
         assert_eq!(
@@ -213,13 +217,16 @@ fn saved_contents_survive_queue_edits_and_reboots_with_duplicate_occurrence_time
 fn paused_queue_reconstruction_never_plays_even_when_the_previous_source_was_playing() {
     for (generation, hidden) in [(1, false), (2, false), (1, true), (2, true)] {
         let f = Fixture::with_hidden_owner(generation, hidden);
+        soap::set_crossfade_mode(&f.lan, f.host, true).unwrap();
         soap::pause(&f.lan, f.host).unwrap();
         let scene = f.capture();
         f.replace();
+        soap::set_crossfade_mode(&f.lan, f.host, false).unwrap();
         let start = f.sim.soap_log().len();
         let report = f.apply(&f.lan, &scene);
         assert!(report.is_complete(), "{report:?}");
         f.restored(false);
+        assert!(soap::get_crossfade_mode(&f.lan, f.host).unwrap());
         assert!(!f.writes_since(start).iter().any(|name| name == "Play"));
     }
 }

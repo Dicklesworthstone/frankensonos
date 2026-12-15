@@ -9,7 +9,7 @@ use crate::live::LiveEvent;
 use crate::live::routes::CallbackFence;
 use crate::playback::{Changes, EventSource, Playback, PlaybackObservation, Stamp};
 use crate::reconcile::Health;
-use fsonos_proto::control::{get_group_mute, get_group_volume};
+use fsonos_proto::control::{get_crossfade_mode, get_group_mute, get_group_volume};
 use fsonos_proto::play_mode::get_play_mode;
 use fsonos_proto::{ProtoError, Transport};
 use fsonos_types::{Generation, HouseholdId, PlayMode, PlayerId, ZoneGroup};
@@ -82,6 +82,7 @@ struct Sample {
     group_volume: Part<u8>,
     group_mute: Part<bool>,
     mode: Part<PlayMode>,
+    crossfade: Part<bool>,
 }
 
 impl Sample {
@@ -91,6 +92,7 @@ impl Sample {
             && matches!(&self.group_volume, Ok(None))
             && matches!(&self.group_mute, Ok(None))
             && matches!(&self.mode, Ok(None))
+            && matches!(&self.crossfade, Ok(None))
     }
 }
 
@@ -110,6 +112,7 @@ impl Default for Sample {
             group_volume: Ok(None),
             group_mute: Ok(None),
             mode: Ok(None),
+            crossfade: Ok(None),
         }
     }
 }
@@ -147,6 +150,11 @@ fn read(
         .group_mute = mute;
     let mode = one(&stopping, || get_play_mode(transport, host));
     sample.lock().unwrap_or_else(PoisonError::into_inner).mode = mode;
+    let crossfade = one(&stopping, || get_crossfade_mode(transport, host));
+    sample
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .crossfade = crossfade;
 }
 
 struct Pending {
@@ -352,6 +360,13 @@ fn apply(model: &mut Model, pending: &mut Pending, sample: Sample, events: &mut 
     }
     if let Some(mode) = accepted(sample.mode, av_current, "transport settings") {
         let changes = model.playback.apply_play_mode(player, mode);
+        pending.stamps.transport = model
+            .playback
+            .observation_stamp(player, EventSource::AvTransport);
+        record(events, player, changes);
+    }
+    if let Some(enabled) = accepted(sample.crossfade, av_current, "crossfade setting") {
+        let changes = model.playback.apply_crossfade(player, enabled);
         pending.stamps.transport = model
             .playback
             .observation_stamp(player, EventSource::AvTransport);

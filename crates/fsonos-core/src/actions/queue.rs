@@ -224,6 +224,9 @@ fn capture<T: Transport + ?Sized>(
                 .collect::<Vec<_>>()
         || before.playback.track != backup.reference.track
         || before.playback.mode != snapshot.play_mode
+        || snapshot
+            .crossfade
+            .is_some_and(|enabled| before.playback.crossfade != Some(enabled))
         || before.playback.state != snapshot.transport_state
         || !initial.playback.agrees(
             &before.playback,
@@ -304,6 +307,7 @@ impl QueueUndo {
             || (!matches!(self.version, 3 | 4) && self.scene.is_some())
             || (matches!(self.version, 3 | 4) && !scene::valid_result(self))
             || self.snapshot.play_mode != saved.play_mode
+            || self.snapshot.crossfade != saved.crossfade
             || self.snapshot.source
                 != (SnapshotSource::Queue {
                     track: saved.track,
@@ -362,6 +366,10 @@ pub fn finish_queue_undo<T: Transport + ?Sized>(
         || before.playback.metadata != after.playback.metadata
         || after.playback.track != expected.track
         || before.playback.mode != after.playback.mode
+        || before
+            .playback
+            .crossfade
+            .is_some_and(|enabled| after.playback.crossfade != Some(enabled))
         || (!expected.removed_selection && before.playback.duration != after.playback.duration)
         || !clock
         || !state
@@ -531,6 +539,16 @@ pub(super) fn restore<T: Transport + ?Sized>(
         return Err(unavailable(
             "queue undo authorization changed the requested operation",
         ));
+    }
+    if let Some(enabled) = saved.snapshot.crossfade
+        && saved.after.playback.crossfade != Some(enabled)
+    {
+        let setting = RestoreOp::SetCrossfade(enabled);
+        if vet(&setting).map_err(unavailable)? != setting {
+            return Err(unavailable(
+                "crossfade undo authorization changed the setting",
+            ));
+        }
     }
     if matches!(saved.backup, Original::Empty { .. }) {
         return empty::restore(t, households, saved, at);

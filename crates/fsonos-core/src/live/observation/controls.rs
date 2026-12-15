@@ -10,7 +10,7 @@ use crate::playback::Changes;
 #[cfg(test)]
 use crate::reconcile::Health;
 #[cfg(test)]
-use fsonos_proto::control::{get_group_mute, get_group_volume};
+use fsonos_proto::control::{get_crossfade_mode, get_group_mute, get_group_volume};
 use fsonos_proto::control::{get_mute, get_volume};
 #[cfg(test)]
 use fsonos_proto::play_mode::get_play_mode;
@@ -134,6 +134,19 @@ pub(super) fn survey(engine: &Engine, model: &mut Model, events: &mut Vec<LiveEv
             ),
             Err(error) => {
                 tracing::debug!(%error, "play mode read-back failed; retaining live state");
+            }
+        }
+        if stopping() {
+            return;
+        }
+        match get_crossfade_mode(&engine.via(), host) {
+            Ok(enabled) => record(
+                events,
+                &player,
+                model.playback.apply_crossfade(&player, enabled),
+            ),
+            Err(error) => {
+                tracing::debug!(%error, "crossfade read-back failed; retaining live state");
             }
         }
     }

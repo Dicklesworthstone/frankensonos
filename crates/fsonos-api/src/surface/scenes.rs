@@ -260,6 +260,8 @@ pub struct SceneQueueDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_seq: Option<u32>,
     /// Saved entries, present only when queue contents were backed up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,6 +304,7 @@ impl From<&scenes::QueueReference> for SceneQueueDto {
             track: queue.track,
             position_secs: queue.position_secs,
             play_mode: queue.play_mode.map(|mode| mode.as_str().to_owned()),
+            crossfade: queue.crossfade,
             boot_seq: queue.boot_seq,
             total: None,
         }
@@ -2098,6 +2101,9 @@ fn authorize_op(guard: &Guard<'_>, op: &SceneOp) -> Result<(), Failure> {
         guard.authorize("seek", false)?;
         if queue.play_mode.is_some() {
             guard.authorize("set_play_mode", false)?;
+        }
+        if queue.crossfade.is_some() {
+            guard.authorize("set_crossfade", false)?;
         }
         guard.authorize(if start { "play" } else { "pause" }, false)?;
     }

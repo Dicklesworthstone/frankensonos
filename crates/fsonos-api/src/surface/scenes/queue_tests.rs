@@ -10,6 +10,7 @@ fn reference() -> scenes::QueueReference {
         track: 3,
         position_secs: 83,
         play_mode: Some(PlayMode::ShuffleNoRepeat),
+        crossfade: Some(false),
         boot_seq: Some(7),
     }
 }
@@ -23,7 +24,7 @@ fn captured_queue_wire_keeps_occurrence_identity_and_known_play_mode() {
         json!({"kind": "queue", "queue": {
             "coordinator": "RINCON_TEST", "household": "TEST-HOUSE",
             "update_id": 42, "track": 3, "position_secs": 83,
-            "play_mode": "SHUFFLE_NOREPEAT", "boot_seq": 7
+            "play_mode": "SHUFFLE_NOREPEAT", "crossfade": false, "boot_seq": 7
         }})
     );
     assert_eq!(
@@ -49,6 +50,7 @@ fn legacy_sources_and_unknown_optional_queue_state_remain_compatible() {
     let queue = scenes::QueueReference {
         household: None,
         play_mode: None,
+        crossfade: None,
         boot_seq: None,
         ..reference()
     };
@@ -56,6 +58,7 @@ fn legacy_sources_and_unknown_optional_queue_state_remain_compatible() {
     let wire = serde_json::to_value(&source).unwrap();
     assert!(wire["queue"].get("household").is_none());
     assert!(wire["queue"].get("play_mode").is_none());
+    assert!(wire["queue"].get("crossfade").is_none());
     assert!(wire["queue"].get("boot_seq").is_none());
     assert_eq!(
         serde_json::from_value::<SceneSourceDto>(wire).unwrap(),

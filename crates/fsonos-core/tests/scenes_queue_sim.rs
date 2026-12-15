@@ -126,6 +126,7 @@ impl Fixture {
 fn a_queue_bookmark_round_trips_duplicates_mode_and_time_without_editing_either_generation() {
     for (generation, hidden) in [(1, false), (2, false), (1, true), (2, true)] {
         let f = Fixture::with_hidden_owner(generation, hidden);
+        soap::set_crossfade_mode(&f.lan, f.host, true).unwrap();
         let before = browse_snapshot(&f.lan, f.host, "Q:0").unwrap();
         let scene = f.capture();
         let SceneSource::Queue { queue } = &scene.groups[0].source else {
@@ -137,6 +138,7 @@ fn a_queue_bookmark_round_trips_duplicates_mode_and_time_without_editing_either_
             (2, 17, Some(1))
         );
         assert_eq!(queue.play_mode, Some(PlayMode::RepeatAll));
+        assert_eq!(queue.crossfade, Some(true));
         assert_eq!(scene.groups[0].coordinator, "Alpha");
         let primary = PlayerId(f.sim.player("Alpha").unwrap().uuid.clone());
         queue.check_room(&f.houses, &primary).unwrap();
@@ -144,6 +146,7 @@ fn a_queue_bookmark_round_trips_duplicates_mode_and_time_without_editing_either_
         scenes::save(&mut store, &scene, 1).unwrap();
         let scene = scenes::load(&store, "Queue evening").unwrap();
         f.radio();
+        soap::set_crossfade_mode(&f.lan, f.host, false).unwrap();
         let start = f.sim.soap_log().len();
         let report = f.apply(&f.lan, &scene);
         assert!(report.is_complete(), "{report:?}");
@@ -155,6 +158,7 @@ fn a_queue_bookmark_round_trips_duplicates_mode_and_time_without_editing_either_
         assert_eq!((position.track, position.position_secs), (2, Some(17)));
         assert_eq!(position.uri, DUPLICATE);
         assert_eq!(get_play_mode(&f.lan, f.host).unwrap(), PlayMode::RepeatAll);
+        assert!(soap::get_crossfade_mode(&f.lan, f.host).unwrap());
         assert_eq!(
             soap::get_transport_info(&f.lan, f.host).unwrap().state,
             TransportState::Playing
@@ -182,13 +186,16 @@ fn a_queue_bookmark_round_trips_duplicates_mode_and_time_without_editing_either_
 fn a_paused_bookmark_and_the_beginning_of_its_track_are_recalled_without_play() {
     for (generation, hidden) in [(1, false), (2, false), (1, true), (2, true)] {
         let f = Fixture::with_hidden_owner(generation, hidden);
+        soap::set_crossfade_mode(&f.lan, f.host, true).unwrap();
         soap::pause(&f.lan, f.host).unwrap();
         soap::seek_position(&f.lan, f.host, 0).unwrap();
         let scene = f.capture();
         f.radio();
+        soap::set_crossfade_mode(&f.lan, f.host, false).unwrap();
         let start = f.sim.soap_log().len();
         let report = f.apply(&f.lan, &scene);
         assert!(report.is_complete(), "{report:?}");
+        assert!(soap::get_crossfade_mode(&f.lan, f.host).unwrap());
         assert!(!f.writes_since(start).iter().any(|name| name == "Play"));
         let position = soap::get_position_info(&f.lan, f.host).unwrap();
         assert_eq!((position.track, position.position_secs), (2, Some(0)));

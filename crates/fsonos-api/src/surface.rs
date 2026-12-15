@@ -1208,7 +1208,7 @@ impl Surface {
         before.as_ref()?;
         let rooms: Vec<PlayerId> = snaps.iter().flat_map(|s| s.members.clone()).collect();
         let Ok(households) = self.households() else {
-            return before;
+            return actions::with_after(before, &[]);
         };
         if let Some(scope) = before
             .as_deref()
@@ -2007,6 +2007,13 @@ impl Surface {
             .or_else(|| {
                 fsonos_proto::play_mode::get_play_mode(&*self.transport, target.coordinator.ip).ok()
             });
+        let crossfade = group
+            .as_ref()
+            .and_then(|group| group.crossfade)
+            .or_else(|| {
+                fsonos_proto::control::get_crossfade_mode(&*self.transport, target.coordinator.ip)
+                    .ok()
+            });
         let (shuffle, repeat) = mode
             .map(crate::zones::shuffle_and_repeat)
             .map_or((None, None), |(shuffle, repeat)| {
@@ -2023,6 +2030,7 @@ impl Surface {
             shuffle,
             repeat,
             play_mode: mode.map(|mode| mode.as_str().to_owned()),
+            crossfade,
             track,
             track_error,
         })
@@ -2254,6 +2262,7 @@ fn vet_restore(
     let tool = match op {
         RestoreOp::SetVolume { .. } => "set_volume",
         RestoreOp::SetMute { .. } => "mute",
+        RestoreOp::SetCrossfade(_) => "set_crossfade",
         RestoreOp::Join { .. } => "group",
         RestoreOp::Leave { .. } => "ungroup",
         RestoreOp::Stop => "pause",

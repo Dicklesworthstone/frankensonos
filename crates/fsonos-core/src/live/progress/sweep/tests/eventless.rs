@@ -31,7 +31,7 @@ fn eventless_sweeps_keep_the_shared_worker_bound_and_do_not_add_polling() {
         f.release();
         f.drive();
         let calls = f.transport.calls.load(Ordering::Relaxed);
-        assert_eq!(calls, 5 * 10);
+        assert_eq!(calls, 5 * 11);
         for _ in 0..20 {
             progress::recover(&f.engine, &mut f.model);
         }
