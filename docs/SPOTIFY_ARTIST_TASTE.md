@@ -28,6 +28,14 @@ deduplication entries, and cannot suppress catalog fallback or complete a
 background artist cohort. An unread artist keeps its previous cached music
 and remains eligible for a later pass, including after a daemon restart.
 
+Every observed track-credit ID is now retained with the cached sample, so an
+exact artist URI also reaches guest appearances in DJ steering and standing
+favor, avoid, pin and ban preferences. Failed artist reads retain cached guest
+music by ID when known; a different artist with the same display name cannot
+claim that retained sample. Name fallback remains available for legacy or
+genuinely unknown credits. Whole-work album continuations retain each added
+movement's own artist IDs through checkpoint verification and cache reopen.
+
 The cached track retains its album URI, artists, release year, duration, disc
 and track numbers, and explicit flag. It is a taste signal rather than a saved
 or liked track. The usual preference rules decide whether explicit music may

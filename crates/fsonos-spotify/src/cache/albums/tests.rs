@@ -142,6 +142,7 @@ fn liked_movement(album: &str) -> LibraryItem {
 
 fn cache_movement(store: &mut impl Store, item: &LibraryItem, at: i64) {
     let track = fsonos_core::store::AlbumTrack {
+        artist_ids: Vec::new(),
         disc_number: 1,
         track_number: 2,
         source_uri: item.source_uri.clone(),

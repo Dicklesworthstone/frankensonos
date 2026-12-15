@@ -36,6 +36,8 @@ use crate::taste::{
 };
 
 mod albums;
+#[cfg(test)]
+mod artist_credit_tests;
 mod artists;
 mod followed;
 #[cfg(test)]
@@ -557,23 +559,40 @@ fn retain_unread_taste<S: Store + ?Sized>(
                 .iter()
                 .filter(|e| e.origin == LibraryOrigin::Taste && e.is_candidate())
                 .filter(|e| !read.unavailable.contains(&e.track.source_uri))
-                .filter(|e| {
-                    e.artist_id
-                        .as_deref()
-                        .is_some_and(|id| unread_ids.contains(id))
-                        || e.track.artist.as_deref().is_some_and(|joined| {
-                            split_artists(joined)
-                                .iter()
-                                // A known lead ID takes precedence over its
-                                // name. Guest IDs are not stored yet.
-                                .skip(usize::from(e.artist_id.is_some()))
-                                .any(|name| unread_names.contains(name.to_lowercase().as_str()))
-                        })
-                })
+                .filter(|e| credited_to_unread(e, &unread_ids, &unread_names))
                 .map(from_entry),
         );
     }
     Ok(())
+}
+
+fn credited_to_unread(
+    entry: &LibraryEntry,
+    unread_ids: &HashSet<&str>,
+    unread_names: &HashSet<&str>,
+) -> bool {
+    if entry
+        .artist_id
+        .as_deref()
+        .into_iter()
+        .chain(entry.artist_ids.iter().filter_map(Option::as_deref))
+        .any(|id| unread_ids.contains(id))
+    {
+        return true;
+    }
+    let names = entry.track.artist.as_deref().map_or_default(split_artists);
+    // Name fallback is only for genuinely unknown credits. A known guest ID
+    // cannot inherit another artist's failed read merely because names match.
+    let aligned = entry.artist_ids.is_empty() || entry.artist_ids.len() == names.len();
+    aligned
+        && names.iter().enumerate().any(|(index, name)| {
+            let id = entry
+                .artist_ids
+                .get(index)
+                .and_then(Option::as_deref)
+                .or_else(|| (index == 0).then_some(entry.artist_id.as_deref()).flatten());
+            id.is_none() && unread_names.contains(name.to_lowercase().as_str())
+        })
 }
 
 fn acknowledge_playlists(taste: &Taste, continuation: &mut PlaylistContinuation) {
@@ -798,6 +817,7 @@ pub fn to_entry(item: &LibraryItem, candidate: Option<&ClassicalTrack>) -> Libra
         added: item.added_at.unwrap_or(0),
         album_uri: item.album_uri.clone(),
         artist_id: item.artist_id.clone(),
+        artist_ids: item.artist_ids.clone(),
         album_artists: (!item.album_artists.is_empty())
             .then(|| item.album_artists.join(ARTIST_SEPARATOR)),
         origin: match item.origin {
@@ -829,6 +849,7 @@ pub fn from_entry(entry: &LibraryEntry) -> LibraryItem {
     let mut item = LibraryItem::from_track(&entry.track, origin);
     item.album_uri.clone_from(&entry.album_uri);
     item.artist_id.clone_from(&entry.artist_id);
+    item.artist_ids.clone_from(&entry.artist_ids);
     item.album_artists = entry.album_artists.as_deref().map_or_default(split_artists);
     item.disc_number = entry.disc_number;
     item.track_number = entry.track_number;

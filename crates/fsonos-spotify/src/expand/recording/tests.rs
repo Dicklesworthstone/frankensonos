@@ -104,6 +104,7 @@ fn album(works: u32) -> Vec<AlbumTrack> {
             {
                 let index = u32::try_from(index).unwrap();
                 tracks.push(AlbumTrack {
+                    artist_ids: Vec::new(),
                     disc_number: disc,
                     track_number: (piece - 1) * 5 + index + 1,
                     source_uri: format!("spotify:track:Piece{piece}Take{disc}Movement{index}"),

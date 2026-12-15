@@ -183,8 +183,8 @@ pub struct Taste {
     /// read meant to bring and didn't: more of them than one sync reads, or
     /// their read failed. The sync keeps what it cached for them before.
     pub artists_unread: Vec<String>,
-    /// Stable identities of unread artists, for exact lead-artist retention.
-    /// Names above remain a fallback for guest credits and legacy rows.
+    /// Stable identities of unread artists, for exact credited-artist retention.
+    /// Names above remain a fallback only for unknown credits and legacy rows.
     pub(crate) artists_unread_ids: Vec<String>,
     /// Last attempted artist, published atomically with this full library.
     pub(crate) artist_cursor: Option<String>,

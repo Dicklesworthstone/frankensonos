@@ -310,6 +310,14 @@ const MIGRATIONS: &[Migration] = &[
         ALTER TABLE library_catalog_clock ADD COLUMN recent_revision INTEGER NOT NULL DEFAULT 0;
     ",
     },
+    Migration {
+        version: 29,
+        name: "all credited Spotify artist identities survive library and album caches",
+        sql: "
+        ALTER TABLE spotify_library ADD COLUMN artist_ids TEXT;
+        ALTER TABLE album_tracks ADD COLUMN artist_ids TEXT;
+    ",
+    },
 ];
 
 /// How `spotify_library.genres` and `artist_genres.genres` join tags.
@@ -322,6 +330,20 @@ fn split_genres(joined: Option<String>) -> Vec<String> {
             .map(str::to_string)
             .collect()
     })
+}
+
+fn artist_ids_value(ids: &[Option<String>]) -> SqliteValue {
+    opt_value(
+        (!ids.is_empty())
+            .then(|| serde_json::to_string(ids).expect("artist IDs contain only optional strings")),
+    )
+}
+
+fn artist_ids_row(row: &Row, index: usize) -> Result<Vec<Option<String>>, StoreError> {
+    opt_text(row, index)?.map_or_else(
+        || Ok(Vec::new()),
+        |json| serde_json::from_str(&json).map_err(|error| backend(format!("artist IDs: {error}"))),
+    )
 }
 
 /// History search reads metadata for a bounded archive batch at a time.
@@ -862,6 +884,7 @@ fn library_rows(entries: &[LibraryEntry]) -> Vec<Vec<SqliteValue>> {
                 opt_value(e.candidate.map(i64::from)),
                 opt_value(e.taste_weight.map(i64::from)),
                 opt_value(e.artist_id.as_deref()),
+                artist_ids_value(&e.artist_ids),
             ]
         })
         .collect()
@@ -878,9 +901,9 @@ fn write_library(
         "INSERT OR REPLACE INTO spotify_library \
              (source_uri, title, artist, album, duration_secs, is_classical, added, \
               album_uri, album_artists, origin, disc_number, track_number, work_key, \
-              genres, release_year, explicit, candidate, taste_weight, artist_id) \
+              genres, release_year, explicit, candidate, taste_weight, artist_id, artist_ids) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-              ?16, ?17, ?18, ?19)",
+              ?16, ?17, ?18, ?19, ?20)",
         rows,
     )?;
     retire_unavailable_library(connection).map(drop)
@@ -971,6 +994,7 @@ fn album_track_rows(
                 opt_value(track.duration_secs.map(i64::from)),
                 fetched_at.into(),
                 opt_value(track.explicit.map(i64::from)),
+                artist_ids_value(&track.artist_ids),
             ]
         })
         .collect()
@@ -990,7 +1014,7 @@ fn write_album_tracks(
         connection.execute_many_with_params_in_transaction_sync(
             "INSERT OR REPLACE INTO album_tracks \
              (album_uri, disc_number, track_number, source_uri, title, duration_secs, \
-              fetched_at, explicit) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+              fetched_at, explicit, artist_ids) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rows,
         )?;
     }
@@ -1752,7 +1776,7 @@ impl Store for SqliteStore {
         self.query(
             "SELECT source_uri, title, artist, album, duration_secs, is_classical, added, \
              album_uri, album_artists, origin, disc_number, track_number, work_key, \
-             genres, release_year, explicit, candidate, taste_weight, artist_id \
+             genres, release_year, explicit, candidate, taste_weight, artist_id, artist_ids \
              FROM spotify_library ORDER BY added, source_uri",
             &[],
         )?
@@ -1779,6 +1803,7 @@ impl Store for SqliteStore {
                 candidate: opt_int(r, 16)?.map(|c| c != 0),
                 taste_weight: small(17, "taste_weight")?,
                 artist_id: opt_text(r, 18)?,
+                artist_ids: artist_ids_row(r, 19)?,
                 track: Track {
                     source_uri: text(r, 0)?,
                     title: text(r, 1)?,
@@ -2381,7 +2406,7 @@ impl Store for SqliteStore {
 
     fn album_tracks(&self, album_uri: &str) -> Result<Option<CachedAlbum>, StoreError> {
         let rows = self.query(
-            "SELECT disc_number, track_number, source_uri, title, duration_secs, fetched_at, explicit \
+            "SELECT disc_number, track_number, source_uri, title, duration_secs, fetched_at, explicit, artist_ids \
              FROM album_tracks WHERE album_uri = ?1 ORDER BY disc_number, track_number",
             &[album_uri.into()],
         )?;
@@ -2401,6 +2426,7 @@ impl Store for SqliteStore {
                         .map(|d| u32_of(d, "duration_secs"))
                         .transpose()?,
                     explicit: opt_int(r, 6)?.map(|value| value != 0),
+                    artist_ids: artist_ids_row(r, 7)?,
                 })
             })
             .collect::<Result<_, StoreError>>()?;
@@ -2424,7 +2450,7 @@ impl Store for SqliteStore {
                 .join(", ");
             let sql = format!(
                 "SELECT album_uri, disc_number, track_number, source_uri, title, \
-                 duration_secs, fetched_at, explicit FROM album_tracks \
+                 duration_secs, fetched_at, explicit, artist_ids FROM album_tracks \
                  WHERE album_uri IN ({placeholders}) \
                  ORDER BY album_uri, disc_number, track_number"
             );
@@ -2440,6 +2466,7 @@ impl Store for SqliteStore {
                         .map(|d| u32_of(d, "duration_secs"))
                         .transpose()?,
                     explicit: opt_int(&row, 7)?.map(|value| value != 0),
+                    artist_ids: artist_ids_row(&row, 8)?,
                 };
                 let fetched_at = int(&row, 6)?;
                 match out.last_mut() {
@@ -3428,6 +3455,72 @@ mod tests {
     }
 
     #[test]
+    fn credited_artist_migration_preserves_legacy_lead_and_cached_movements() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("artist-credit-upgrade.db");
+        let mut old =
+            SqliteStore::open_migrated(&file.to_string_lossy(), &MIGRATIONS[..28]).unwrap();
+        let owner = old
+            .adopt_spotify_library_owner("synthetic-credit-owner")
+            .unwrap()
+            .0;
+        old.execute(
+            "INSERT INTO spotify_library \
+             (source_uri, title, artist, is_classical, added, artist_id, origin, candidate) \
+             VALUES ('spotify:track:LegacyCredit', 'LegacyCredit', 'Lead; Guest', 0, 17, \
+             'ObservedLead', 'both', 1)",
+            &[],
+        )
+        .unwrap();
+        let album = "spotify:album:LegacyCredit";
+        old.execute(
+            "INSERT INTO album_tracks \
+             (album_uri, disc_number, track_number, source_uri, title, fetched_at, explicit) \
+             VALUES (?1, 1, 1, 'spotify:track:LegacyCredit', 'LegacyCredit', 18, 0)",
+            &[album.into()],
+        )
+        .unwrap();
+        assert!(
+            old.save_spotify_library_progress(&owner.owner_id, Some(&owner), None, "prepared-read")
+                .unwrap()
+        );
+        let revision = old.library_catalog_revision().unwrap();
+        old.close().unwrap();
+
+        let mut store = SqliteStore::open(&file).unwrap();
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
+        assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
+        assert_eq!(store.library_catalog_revision().unwrap(), revision);
+        assert_eq!(
+            store
+                .spotify_library_progress(&owner.owner_id, Some(&owner))
+                .unwrap()
+                .as_deref(),
+            Some("prepared-read")
+        );
+        let mut entry = store.library().unwrap().pop().unwrap();
+        assert_eq!(entry.track.artist.as_deref(), Some("Lead; Guest"));
+        assert_eq!(entry.artist_id.as_deref(), Some("ObservedLead"));
+        assert_eq!(entry.origin, LibraryOrigin::Both);
+        assert_eq!(entry.added, 17);
+        assert!(entry.is_candidate());
+        assert!(
+            entry.artist_ids.is_empty(),
+            "legacy guest names are not artist IDs"
+        );
+        let cached = store.album_tracks(album).unwrap().unwrap();
+        assert_eq!(cached.fetched_at, 18);
+        assert_eq!(cached.tracks[0].explicit, Some(false));
+        assert!(cached.tracks[0].artist_ids.is_empty());
+        assert_eq!(store.album_tracks_many(&[album]).unwrap()[0].1, cached);
+
+        entry.artist_ids = vec![Some("ObservedLead".into()), Some("ObservedGuest".into())];
+        store.upsert_library(std::slice::from_ref(&entry)).unwrap();
+        assert_eq!(store.library().unwrap(), [entry]);
+        store.close().unwrap();
+    }
+
+    #[test]
     fn recent_receipt_migration_preserves_an_existing_catalog_and_prepared_full_read() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("recent-receipt-upgrade.db");
@@ -3437,7 +3530,12 @@ mod tests {
             .adopt_spotify_library_owner("recent-upgrade-owner")
             .unwrap()
             .0;
-        old.upsert_library(&[catalog_entry("Kept")]).unwrap();
+        old.execute(
+            "INSERT INTO spotify_library (source_uri, title, is_classical, added) \
+             VALUES ('spotify:track:Kept', 'Kept', 0, 0)",
+            &[],
+        )
+        .unwrap();
         old.merge_spotify_heard(&owner, &[("spotify:track:Kept".into(), 10)])
             .unwrap();
         assert!(
@@ -3448,7 +3546,7 @@ mod tests {
         old.close().unwrap();
 
         let store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
         assert_eq!(store.spotify_recent_revision().unwrap(), Some(0));
         assert_eq!(store.library_catalog_revision().unwrap(), revision);
         assert_eq!(store.library().unwrap(), [catalog_entry("Kept")]);
@@ -3554,7 +3652,12 @@ mod tests {
             .adopt_spotify_library_owner("album-cache-owner")
             .unwrap()
             .0;
-        old.upsert_library(&[catalog_entry("Kept")]).unwrap();
+        old.execute(
+            "INSERT INTO spotify_library (source_uri, title, is_classical, added) \
+             VALUES ('spotify:track:Kept', 'Kept', 0, 0)",
+            &[],
+        )
+        .unwrap();
         let album = "spotify:album:Kept";
         old.execute(
             "INSERT INTO album_tracks (album_uri, disc_number, track_number, source_uri, title, fetched_at) \
@@ -3566,12 +3669,23 @@ mod tests {
             &[album.into()],
         )
         .unwrap();
-        let cached = old.album_tracks(album).unwrap();
+        let cached = Some(CachedAlbum {
+            tracks: vec![AlbumTrack {
+                disc_number: 1,
+                track_number: 1,
+                source_uri: "spotify:track:Kept".into(),
+                title: "Kept".into(),
+                duration_secs: None,
+                explicit: None,
+                artist_ids: Vec::new(),
+            }],
+            fetched_at: 10,
+        });
         let revision = old.library_catalog_revision().unwrap();
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner));
         assert_eq!(store.library().unwrap(), vec![catalog_entry("Kept")]);
         assert_eq!(store.album_tracks(album).unwrap(), cached);
@@ -3667,12 +3781,21 @@ mod tests {
             )
             .unwrap()
         );
-        let library = old.library().unwrap();
+        let library = vec![LibraryEntry {
+            track: Track {
+                title: "Existing movement".into(),
+                ..catalog_entry("ExistingMovement").track
+            },
+            is_classical: true,
+            added: 10,
+            candidate: Some(true),
+            ..LibraryEntry::default()
+        }];
         let clock = old.library_catalog_revision().unwrap();
         old.close().unwrap();
 
         let store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(store.library_catalog_revision().unwrap(), clock);
@@ -3714,13 +3837,27 @@ mod tests {
             ],
         )
         .unwrap();
-        let library = old.library().unwrap();
+        let library = vec![LibraryEntry {
+            added: 10,
+            ..catalog_entry("Existing")
+        }];
         let names = old.playlists().unwrap();
-        let album = old.album_tracks("spotify:album:Existing").unwrap();
+        let album = Some(CachedAlbum {
+            tracks: vec![AlbumTrack {
+                disc_number: 1,
+                track_number: 1,
+                source_uri: "spotify:track:Existing".into(),
+                title: "Existing album track".into(),
+                duration_secs: None,
+                explicit: None,
+                artist_ids: Vec::new(),
+            }],
+            fetched_at: 11,
+        });
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
         assert_eq!(store.library_catalog_revision().unwrap(), Some(0));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(store.playlists().unwrap(), names);
@@ -4018,7 +4155,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(
             store.spotify_followed_directory(&owner).unwrap().as_deref(),
@@ -4092,7 +4229,13 @@ mod tests {
         )
         .unwrap();
         let owner = old.spotify_library_owner().unwrap().unwrap();
-        let library = old.library().unwrap();
+        let library = vec![LibraryEntry {
+            added: 10,
+            candidate: Some(true),
+            taste_weight: Some(1080),
+            artist_id: Some("CatalogArtist".into()),
+            ..catalog_entry("Existing")
+        }];
         assert!(
             old.save_spotify_playlist_directory(&owner, None, "playlist prefix", None)
                 .unwrap()
@@ -4109,7 +4252,7 @@ mod tests {
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
         assert_eq!(store.spotify_library_owner().unwrap(), Some(owner.clone()));
         assert_eq!(store.library().unwrap(), library);
         assert_eq!(
@@ -4166,7 +4309,13 @@ mod tests {
         )
         .unwrap();
         let owner = old.spotify_library_owner().unwrap().unwrap();
-        let library = old.library().unwrap();
+        let library = vec![LibraryEntry {
+            added: 10,
+            candidate: Some(true),
+            taste_weight: Some(1200),
+            artist_id: Some("CatalogArtist".into()),
+            ..catalog_entry("Existing")
+        }];
         old.close().unwrap();
 
         let mut store = SqliteStore::open(&file).unwrap();
@@ -4342,7 +4491,7 @@ mod tests {
         legacy.close().unwrap();
 
         let mut store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_versions().unwrap().last(), Some(&28));
+        assert_eq!(store.schema_versions().unwrap().last(), Some(&29));
         let mut entry = store.library().unwrap().pop().unwrap();
         assert_eq!(entry.artist_id, None, "a name does not prove an artist ID");
         assert_eq!(entry.origin, LibraryOrigin::Both);
@@ -4383,7 +4532,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28
+                24, 25, 26, 27, 28, 29
             ]
         );
         let lib = store.library().unwrap();
@@ -4427,7 +4576,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28
+                24, 25, 26, 27, 28, 29
             ]
         );
         let lib = store.library().unwrap();
@@ -4487,7 +4636,7 @@ mod tests {
             store.schema_versions().unwrap(),
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28
+                24, 25, 26, 27, 28, 29
             ]
         );
         let lib = store.library().unwrap();

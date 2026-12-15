@@ -50,6 +50,7 @@ fn recording() -> Vec<AlbumTrack> {
     ]
     .into_iter()
     .map(|(disc_number, track_number, id, title)| AlbumTrack {
+        artist_ids: Vec::new(),
         disc_number,
         track_number,
         source_uri: format!("spotify:track:{id}"),

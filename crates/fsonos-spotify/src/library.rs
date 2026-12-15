@@ -72,6 +72,10 @@ pub struct LibraryItem {
     /// tags are read by it; see `crate::genres`).
     #[serde(default)]
     pub artist_id: Option<String>,
+    /// Observed Spotify IDs in the same order as `artists`. Missing IDs stay
+    /// `None`; an empty vector is a legacy observation with only `artist_id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_ids: Vec<Option<String>>,
     pub album: Option<String>,
     pub album_uri: Option<String>,
     pub album_artists: Vec<String>,
@@ -110,6 +114,7 @@ impl LibraryItem {
             title: track.title.clone(),
             artists: track.artist.as_deref().map_or_default(split_artists),
             artist_id: None,
+            artist_ids: Vec::new(),
             album: track.album.clone(),
             album_uri: None,
             album_artists: Vec::new(),
@@ -157,6 +162,54 @@ impl LibraryItem {
         ))
     }
 
+    /// Every observed credited identity, including the lead-only legacy field.
+    /// Names are never converted into IDs; repeated credits are harmless here.
+    pub fn credited_artist_ids(&self) -> impl Iterator<Item = &str> {
+        self.artist_id
+            .as_deref()
+            .into_iter()
+            .chain(self.artist_ids.iter().filter_map(Option::as_deref))
+            .filter(|id| !id.is_empty())
+    }
+
+    fn credit_id(&self, index: usize) -> Option<&str> {
+        self.artist_ids
+            .get(index)
+            .and_then(Option::as_deref)
+            .or_else(|| (index == 0).then_some(self.artist_id.as_deref()).flatten())
+    }
+
+    fn absorb_artists(&mut self, other: &Self) {
+        if self.artists.is_empty() && self.artist_id.is_none() && self.artist_ids.is_empty() {
+            self.artists.clone_from(&other.artists);
+        }
+        // Credit order belongs to the retained names. A same-name artist with
+        // a different known ID cannot donate identities to the other slots.
+        let aligned = self.artists == other.artists
+            && (self.artist_ids.is_empty() || self.artist_ids.len() == self.artists.len())
+            && (other.artist_ids.is_empty() || other.artist_ids.len() == other.artists.len())
+            && (0..self.artists.len()).all(|index| {
+                self.credit_id(index)
+                    .zip(other.credit_id(index))
+                    .is_none_or(|(current, incoming)| current == incoming)
+            });
+        if aligned && !other.artist_ids.is_empty() {
+            self.artist_ids.resize(self.artists.len(), None);
+            for (index, id) in self.artist_ids.iter_mut().enumerate() {
+                if id.is_none() {
+                    *id = other.credit_id(index).map(str::to_owned);
+                }
+            }
+        }
+        if self.artist_id.is_none() && self.artists.first() == other.artists.first() {
+            self.artist_id = self
+                .artist_ids
+                .first()
+                .and_then(Clone::clone)
+                .or_else(|| other.artist_id.clone());
+        }
+    }
+
     /// Fold a second sighting of the same track into this one: merge the
     /// origin and fill any metadata this sighting lacked.
     pub fn absorb(&mut self, other: &Self) {
@@ -176,12 +229,7 @@ impl LibraryItem {
         if self.release_year.is_none() {
             self.release_year = other.release_year;
         }
-        if self.artists.is_empty() && self.artist_id.is_none() {
-            self.artists.clone_from(&other.artists);
-        }
-        if self.artist_id.is_none() && self.artists.first() == other.artists.first() {
-            self.artist_id.clone_from(&other.artist_id);
-        }
+        self.absorb_artists(other);
         self.taste_pm = match (self.taste_pm, other.taste_pm) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
@@ -464,6 +512,7 @@ mod tests {
 
     fn item(uri: &str, origin: Origin) -> LibraryItem {
         LibraryItem {
+            artist_ids: Vec::new(),
             source_uri: uri.into(),
             title: "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude".into(),
             artists: vec!["Johann Sebastian Bach".into(), "Yo-Yo Ma".into()],

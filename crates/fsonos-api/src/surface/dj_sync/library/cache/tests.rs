@@ -76,6 +76,7 @@ impl Fixture {
             CachedAlbum {
                 fetched_at: 1234,
                 tracks: vec![AlbumTrack {
+                    artist_ids: Vec::new(),
                     source_uri: "spotify:track:T00000".into(),
                     title: format!("Catalog {id}"),
                     disc_number: 1,

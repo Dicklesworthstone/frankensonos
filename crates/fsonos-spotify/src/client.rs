@@ -1189,6 +1189,7 @@ impl Album {
             title: track.name.clone(),
             artists: names(&track.artists),
             artist_id: lead_id(&track.artists),
+            artist_ids: artist_ids(&track.artists),
             album: Some(self.name.clone()),
             album_uri: Some(self.uri.clone()),
             album_artists: names(&self.artists),
@@ -1245,6 +1246,7 @@ impl FullTrack {
             title: self.name.clone(),
             artists: names(&self.artists),
             artist_id: lead_id(&self.artists),
+            artist_ids: artist_ids(&self.artists),
             album: Some(self.album.name.clone()),
             album_uri: self.album.uri.clone(),
             album_artists: names(&self.album.artists),
@@ -1274,6 +1276,14 @@ fn lead_id(artists: &[SimplifiedArtist]) -> Option<String> {
         .first()
         .and_then(|a| a.id.clone())
         .filter(|id| !id.is_empty())
+}
+
+/// Preserve unknown credit slots instead of shifting a guest into the lead.
+pub(crate) fn artist_ids(artists: &[SimplifiedArtist]) -> Vec<Option<String>> {
+    artists
+        .iter()
+        .map(|artist| artist.id.clone().filter(|id| !id.is_empty()))
+        .collect()
 }
 
 /// Sonos renders real Spotify tracks without a provider-declared restriction.

@@ -905,6 +905,9 @@ pub struct ClassicalTrack {
     /// Observed Spotify identity of this track's lead artist. A classical
     /// composer's grouping key can differ from the credited artist.
     pub lead_artist_id: Option<String>,
+    /// Every observed Spotify track credit, including featured performers.
+    /// These match artist requests without changing lead/composer grouping.
+    pub artist_ids: Vec<String>,
     pub known_composer: bool,
     /// Judged classical ([`CandidatePool::build`]): analysed into work and
     /// movement, with energy from its tempo marking. False for a song.
@@ -969,6 +972,7 @@ pub fn analyze(item: &LibraryItem) -> ClassicalTrack {
         composer: name,
         composer_key,
         lead_artist_id: item.artist_id.clone(),
+        artist_ids: item.credited_artist_ids().map(str::to_owned).collect(),
         known_composer: known,
         classical: true,
         period: composer.map_or_else(|| period_from_genres(&item.genres), |c| c.period),
@@ -1024,6 +1028,7 @@ pub fn analyze_song(item: &LibraryItem) -> ClassicalTrack {
         composer: artist,
         composer_key: artist_key,
         lead_artist_id: item.artist_id.clone(),
+        artist_ids: item.credited_artist_ids().map(str::to_owned).collect(),
         known_composer: false,
         classical: false,
         period: Period::Unknown,
@@ -1327,6 +1332,7 @@ mod tests {
 
     fn item(title: &str, artists: &[&str], album: Option<&str>) -> LibraryItem {
         LibraryItem {
+            artist_ids: Vec::new(),
             source_uri: format!("spotify:track:{}", normalize(title).replace(' ', "")),
             title: title.into(),
             artists: artists.iter().map(|s| (*s).to_owned()).collect(),

@@ -53,6 +53,7 @@ fn song(n: usize) -> LibraryItem {
         title: format!("Synthetic song {n}"),
         artists: vec![format!("Synthetic artist {n}")],
         artist_id: None,
+        artist_ids: Vec::new(),
         album: Some(format!("Synthetic album {n}")),
         album_uri: Some(format!("spotify:album:{n:022}")),
         album_artists: vec![format!("Synthetic artist {n}")],

@@ -37,9 +37,14 @@ fsonos dj steer Kitchen --artist 'spotify:artist:<artist-id>' --strict
 ```
 
 The same URI works with avoid, pin, ban, and artist exclusions. The DJ matches
-the case-sensitive ID of the lead artist observed on a library track. A
-classical work qualifies if any held movement credits that lead artist.
-Featured artists whose IDs were not cached can still be matched by name.
+the case-sensitive ID of any observed track credit, including featured artists
+and classical performers. These IDs survive saved-library, playlist, artist
+sample and recent-listening publication, as well as cache reloads. A classical
+work qualifies if any held or completed movement credits that artist; each
+completed movement uses its own observed IDs, never an anchor movement's IDs.
+Migration 29 preserves older library and album rows without inventing missing
+credits. A fresh read fills those IDs. Unknown guest IDs can still be matched
+by name, and the original lead ID continues to govern song identity and spacing.
 A name still applies to every matching credit, including namesakes. Strict
 steering keeps the artist filter in effect even when the library has no match.
 

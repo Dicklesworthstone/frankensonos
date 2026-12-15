@@ -535,6 +535,7 @@ pub(crate) fn album_track(t: &SimplifiedTrack) -> Option<AlbumTrack> {
         title: t.name.clone(),
         duration_secs: secs(t.duration_ms),
         explicit: Some(t.explicit),
+        artist_ids: crate::client::artist_ids(&t.artists),
     })
 }
 
@@ -576,8 +577,8 @@ fn filled_in(template: &ClassicalTrack, t: &AlbumTrack) -> Option<ClassicalTrack
         },
         composer: template.composer.clone(),
         composer_key: template.composer_key.clone(),
-        // The album-track cache identifies the movement, but not its artist.
-        lead_artist_id: None,
+        lead_artist_id: t.artist_ids.first().and_then(Clone::clone),
+        artist_ids: t.artist_ids.iter().filter_map(Clone::clone).collect(),
         known_composer: template.known_composer,
         classical: template.classical,
         period: template.period,
@@ -628,6 +629,7 @@ mod tests {
     /// The one movement Liked Songs holds.
     fn liked(uri: &str, album_uri: &str) -> LibraryItem {
         LibraryItem {
+            artist_ids: Vec::new(),
             source_uri: uri.into(),
             title: "Symphony No. 5 in C-Sharp Minor: IV. Adagietto. Sehr langsam".into(),
             artists: vec!["Gustav Mahler".into(), "Test Philharmonic".into()],
@@ -796,6 +798,7 @@ mod tests {
 
         // Unnumbered movements split where one repeats.
         let suite = |n: u32, movement: &str| AlbumTrack {
+            artist_ids: Vec::new(),
             disc_number: 1,
             track_number: n,
             source_uri: format!("spotify:track:FakeSuite{n:013}"),

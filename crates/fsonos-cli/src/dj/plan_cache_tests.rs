@@ -29,6 +29,7 @@ fn song(n: usize, artist: &str) -> LibraryItem {
         title: format!("Song {n}"),
         artists: vec![artist.into()],
         artist_id: None,
+        artist_ids: Vec::new(),
         album: Some(format!("Album {n}")),
         album_uri: Some(format!("spotify:album:{n:022}")),
         album_artists: vec![artist.into()],

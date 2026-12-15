@@ -46,6 +46,7 @@ fn seed(store: &mut dyn Store) {
         .save_album_tracks(
             ALBUM,
             &[AlbumTrack {
+                artist_ids: Vec::new(),
                 disc_number: 1,
                 track_number: 1,
                 source_uri: TRACK.into(),

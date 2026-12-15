@@ -52,6 +52,8 @@ struct PartialTrack {
     duration_secs: Option<u32>,
     #[serde(default)]
     explicit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    artist_ids: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +76,7 @@ impl From<AlbumTrack> for PartialTrack {
             title: track.title,
             duration_secs: track.duration_secs,
             explicit: track.explicit,
+            artist_ids: track.artist_ids,
         }
     }
 }
@@ -87,6 +90,7 @@ impl From<PartialTrack> for AlbumTrack {
             title: track.title,
             duration_secs: track.duration_secs,
             explicit: track.explicit,
+            artist_ids: track.artist_ids,
         }
     }
 }

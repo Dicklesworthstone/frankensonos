@@ -16,6 +16,7 @@ const PROOF: &str = "complete saved album observation";
 fn tracks() -> Vec<AlbumTrack> {
     vec![
         AlbumTrack {
+            artist_ids: Vec::new(),
             disc_number: 1,
             track_number: 1,
             source_uri: TRACK.into(),
@@ -24,6 +25,7 @@ fn tracks() -> Vec<AlbumTrack> {
             explicit: Some(false),
         },
         AlbumTrack {
+            artist_ids: Vec::new(),
             disc_number: 1,
             track_number: 2,
             source_uri: "spotify:track:OldCachedCompanion".into(),

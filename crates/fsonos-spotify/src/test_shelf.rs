@@ -53,6 +53,7 @@ pub(crate) fn item(
     origin: Origin,
 ) -> LibraryItem {
     LibraryItem {
+        artist_ids: Vec::new(),
         source_uri: uri,
         title,
         artists: vec![composer.into(), "Test Ensemble".into()],
@@ -192,6 +193,7 @@ pub(crate) fn song_items() -> Vec<LibraryItem> {
     for (a, &(artist, album, genre, titles)) in SONGS.iter().enumerate() {
         for (t, title) in (1u32..).zip(titles.iter()) {
             items.push(LibraryItem {
+                artist_ids: Vec::new(),
                 source_uri: format!("spotify:track:song-{a}-{t}"),
                 title: (*title).to_owned(),
                 artists: vec![artist.into()],
@@ -280,6 +282,7 @@ pub(crate) fn broad_song_items() -> Vec<LibraryItem> {
     for (a, &(artist, genre)) in ARTISTS.iter().enumerate() {
         for t in 1..=4 {
             items.push(LibraryItem {
+                artist_ids: Vec::new(),
                 source_uri: format!("spotify:track:broad-{a}-{t}"),
                 title: format!("{artist} Song {t}"),
                 artists: vec![artist.into()],

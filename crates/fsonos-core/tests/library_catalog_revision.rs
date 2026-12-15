@@ -87,6 +87,7 @@ fn ordinary_writes(store: &mut dyn Store) {
     assert_eq!(store.library().unwrap(), [row.clone()]);
 
     let track = AlbumTrack {
+        artist_ids: Vec::new(),
         disc_number: 1,
         track_number: 1,
         source_uri: row.track.source_uri.clone(),

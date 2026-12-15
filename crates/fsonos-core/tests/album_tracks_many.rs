@@ -7,6 +7,7 @@ use fsonos_core::store::{AlbumTrack, SqliteStore, Store};
 
 fn track(n: u32) -> AlbumTrack {
     AlbumTrack {
+        artist_ids: Vec::new(),
         disc_number: 1,
         track_number: n,
         source_uri: format!("spotify:track:FakeTrack{n:013}"),

@@ -11,6 +11,7 @@ fn box_set() -> (Vec<AlbumTrack>, Vec<Work>) {
         {
             let number = u32::try_from(index).unwrap() + 1;
             album.push(AlbumTrack {
+                artist_ids: Vec::new(),
                 disc_number: piece,
                 track_number: number,
                 source_uri: format!("spotify:track:BoxSet{piece}Movement{number}"),

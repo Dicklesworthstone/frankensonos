@@ -700,6 +700,7 @@ mod tests {
         for (a, (album, composer, origin, tracks)) in corpus().into_iter().enumerate() {
             for (t, (title, disc, track)) in tracks.into_iter().enumerate() {
                 items.push(LibraryItem {
+                    artist_ids: Vec::new(),
                     source_uri: format!("spotify:track:works-{a}-{t}"),
                     title,
                     artists: vec![composer.into(), "Test Ensemble".into()],

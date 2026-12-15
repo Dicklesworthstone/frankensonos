@@ -16,6 +16,7 @@ fn sections() -> Vec<AlbumTrack> {
     .into_iter()
     .zip(1u32..)
     .map(|(movement, number)| AlbumTrack {
+        artist_ids: Vec::new(),
         disc_number: 1,
         track_number: number,
         source_uri: format!("spotify:track:Section{number}"),
@@ -455,6 +456,7 @@ fn saved_and_liked_alternate_takes_share_boundaries_without_a_numeral_decrease()
                 let track_number = u32::try_from(index + 1).unwrap();
                 let suffix = if disc == 2 { " - Remastered 2020" } else { "" };
                 album.push(AlbumTrack {
+                    artist_ids: Vec::new(),
                     disc_number: disc,
                     track_number,
                     source_uri: format!("spotify:track:Alternate{disc}{track_number}"),
@@ -516,6 +518,7 @@ fn separate_performances_of_one_movement_pieces_do_not_become_one_long_work() {
     .into_iter()
     .zip(1u32..)
     .map(|(title, track_number)| AlbumTrack {
+        artist_ids: Vec::new(),
         disc_number: 1,
         track_number,
         source_uri: format!("spotify:track:GymnopedieTake{track_number}"),
@@ -570,6 +573,7 @@ fn standalone_acts_remain_distinct_parts_of_one_work_after_title_cleanup() {
     .into_iter()
     .zip(1u32..)
     .map(|(title, track_number)| AlbumTrack {
+        artist_ids: Vec::new(),
         disc_number: 1,
         track_number,
         source_uri: format!("spotify:track:StandaloneAct{track_number}"),
@@ -643,6 +647,7 @@ fn repeated_tempos_and_a_disc_boundary_keep_distinct_numbered_movements_together
         .into_iter()
         .enumerate()
         .map(|(index, movement)| AlbumTrack {
+            artist_ids: Vec::new(),
             disc_number: u32::try_from(index / 2 + 1).unwrap(),
             track_number: u32::try_from(index % 2 + 1).unwrap(),
             source_uri: format!("spotify:track:DiscContinuation{index}"),
@@ -694,6 +699,7 @@ fn act_and_scene_restarts_stay_inside_their_own_performance() {
     .into_iter()
     .zip(0u32..)
     .map(|((section, movement), index)| AlbumTrack {
+        artist_ids: Vec::new(),
         // The recording boundary and disc boundary deliberately differ.
         disc_number: index / 4 + 1,
         track_number: index % 4 + 1,

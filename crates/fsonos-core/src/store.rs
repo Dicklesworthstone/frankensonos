@@ -101,6 +101,9 @@ pub struct LibraryEntry {
     /// Spotify ID of the lead artist, for resumable catalog genre enrichment.
     /// Older cache rows have no ID until the next library read.
     pub artist_id: Option<String>,
+    /// Spotify IDs in track-credit order, preserving unknown positions. Empty
+    /// in legacy rows; the separate lead ID retains its existing meaning.
+    pub artist_ids: Vec<Option<String>>,
     pub origin: LibraryOrigin,
     pub disc_number: Option<u32>,
     pub track_number: Option<u32>,
@@ -290,6 +293,7 @@ impl Default for LibraryEntry {
             album_uri: None,
             album_artists: None,
             artist_id: None,
+            artist_ids: Vec::new(),
             origin: LibraryOrigin::default(),
             disc_number: None,
             track_number: None,
@@ -446,6 +450,9 @@ pub struct AlbumTrack {
     /// Spotify's content flag. Older cache rows did not retain it; `None`
     /// must be refreshed before this track can become an expanded movement.
     pub explicit: Option<bool>,
+    /// Spotify IDs in this movement's actual credit order. Unknown or legacy
+    /// credits are never borrowed from another movement in the work.
+    pub artist_ids: Vec<Option<String>>,
 }
 
 /// An album's cached track list.
@@ -1511,6 +1518,7 @@ fn validate_spotify_artist_publication(
             || !source
             || !seen.insert(&entry.track.source_uri)
             || entry.genres.len() > 256
+            || entry.artist_ids.len() > 256
         {
             return Err(StoreError::Backend(
                 "artist continuation needs unique playable candidate taste rows".into(),
@@ -1523,6 +1531,7 @@ fn validate_spotify_artist_publication(
             .chain(entry.album_uri.as_deref())
             .chain(entry.album_artists.as_deref())
             .chain(entry.artist_id.as_deref())
+            .chain(entry.artist_ids.iter().filter_map(Option::as_deref))
             .chain(entry.work_key.as_deref())
             .chain(entry.genres.iter().map(String::as_str));
         for field in fields {
@@ -1730,6 +1739,7 @@ fn validate_spotify_recent_publication(
             || !heard.contains(entry.track.source_uri.as_str())
             || !seen.insert(entry.track.source_uri.as_str())
             || entry.genres.len() > 256
+            || entry.artist_ids.len() > 256
         {
             return Err(StoreError::Backend(
                 "recent Spotify candidates need unique observed taste rows".into(),
@@ -1742,6 +1752,7 @@ fn validate_spotify_recent_publication(
             .chain(entry.album_uri.as_deref())
             .chain(entry.album_artists.as_deref())
             .chain(entry.artist_id.as_deref())
+            .chain(entry.artist_ids.iter().filter_map(Option::as_deref))
             .chain(entry.work_key.as_deref())
             .chain(entry.genres.iter().map(String::as_str));
         for field in fields {

@@ -581,6 +581,7 @@ fn completed_album_metadata_and_occurrences_reach_agent_text_and_structured_cont
     let mut store = MemStore::default();
     let tracks = (1..=3)
         .map(|track_number| fsonos_core::store::AlbumTrack {
+            artist_ids: Vec::new(),
             disc_number: 1,
             track_number,
             source_uri: if track_number == 2 {

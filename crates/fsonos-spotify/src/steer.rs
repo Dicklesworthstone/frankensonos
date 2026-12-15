@@ -40,7 +40,7 @@ pub struct DjConstraints {
     /// Never these composers.
     pub exclude_composers: Vec<String>,
     /// Only works matching a credited name ("Miles Davis", "Beatles", …)
-    /// or an exact Spotify URI for an observed lead artist.
+    /// or an exact Spotify URI for any observed track credit.
     pub include_artists: Vec<String>,
     /// Never works crediting one of these artists.
     pub exclude_artists: Vec<String>,
@@ -472,7 +472,7 @@ pub fn names(work: &Work, constraints: &DjConstraints) -> bool {
                 .any(|t| c.include_genres.iter().any(|q| genre_matches(q, t))))
 }
 
-/// A URI matches only observed lead-artist IDs. Name queries match all
+/// A URI matches observed IDs from every track credit. Name queries match all
 /// credits, including featured artists, composers and classical performers.
 pub(crate) fn credits_any(work: &Work, queries: &[String]) -> bool {
     let mut names = None;
@@ -483,6 +483,7 @@ pub(crate) fn credits_any(work: &Work, queries: &[String]) -> bool {
                 !id.is_empty()
                     && work.movements.iter().any(|movement| {
                         movement.lead_artist_id.as_deref().map(str::trim) == Some(id)
+                            || movement.artist_ids.iter().any(|credit| credit == id)
                     })
             });
         }

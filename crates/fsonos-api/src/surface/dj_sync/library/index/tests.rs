@@ -61,6 +61,7 @@ fn catalog() -> CachedAlbum {
         .into_iter()
         .map(
             |(disc_number, track_number, id, title, explicit)| AlbumTrack {
+                artist_ids: Vec::new(),
                 source_uri: format!("spotify:track:{id}"),
                 title: title.into(),
                 disc_number,

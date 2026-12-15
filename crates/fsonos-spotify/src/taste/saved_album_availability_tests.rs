@@ -274,6 +274,7 @@ fn catalog_tracks() -> Vec<AlbumTrack> {
         .map(|number| {
             let item = movement(number);
             AlbumTrack {
+                artist_ids: Vec::new(),
                 source_uri: item.source_uri,
                 title: item.title,
                 disc_number: 1,

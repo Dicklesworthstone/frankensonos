@@ -155,11 +155,94 @@ fn unused_json_metadata_and_key_order_do_not_restart_catalog_reads() {
             "explicit":false,"is_playable":true,"duration_ms":180000,
             "track_number":1,"disc_number":1,"name":"Sonata: Movement 1",
             "uri":"spotify:track:Proof1","popularity":98,
-            "artists":[{"name":"Unused credit","id":"UnusedArtist"}]
+            "external_urls":{"spotify":"https://example.invalid/unused"}
         }],"next":null
     }"#;
     assert!(part.verify(0, body, &Endpoints::default()).unwrap());
     assert!(part.ready());
+}
+
+fn credited_page(guest: Option<&str>) -> Vec<u8> {
+    let mut item = track(1);
+    item["artists"] = json!([
+        {"name": "Lead without an ID"},
+        {"name": "Guest", "id": guest}
+    ]);
+    serde_json::to_vec(&json!({"items": [item], "offset": 0, "total": 1})).unwrap()
+}
+
+#[test]
+fn every_observed_credit_survives_checkpoint_reload_and_verification() {
+    let endpoints = Endpoints::default();
+    let body = credited_page(Some("ObservedGuest"));
+    let mut part = PartialAlbum::new(ALBUM.into(), NOW);
+    part.ingest(&body, &endpoints).unwrap();
+    let mut loaded = reopened(&part, NOW + 1);
+    assert!(!loaded.ready());
+    assert!(loaded.verify(0, &body, &endpoints).unwrap());
+    assert!(loaded.ready());
+    assert_eq!(loaded.album_tracks(), part.album_tracks());
+    assert_eq!(
+        loaded.album_tracks()[0].artist_ids,
+        [None, Some("ObservedGuest".into())]
+    );
+
+    let mut corrupted = serde_json::to_value(&part).unwrap();
+    corrupted["tracks"][0]["artist_ids"][1] = json!("AnotherGuest");
+    let mut corrupted: PartialAlbum = serde_json::from_value(corrupted).unwrap();
+    assert!(!corrupted.resume(NOW + 1));
+}
+
+#[test]
+fn changed_or_reordered_artist_ids_cannot_complete_retained_album_pages() {
+    let endpoints = Endpoints::default();
+    let original = credited_page(Some("ObservedGuest"));
+    let mut part = PartialAlbum::new(ALBUM.into(), NOW);
+    part.ingest(&original, &endpoints).unwrap();
+    for changed in [Some("AnotherGuest"), None] {
+        let mut loaded = reopened(&part, NOW + 1);
+        let before = loaded.clone();
+        assert!(
+            !loaded
+                .verify(0, &credited_page(changed), &endpoints)
+                .unwrap()
+        );
+        assert_eq!(loaded, before);
+    }
+    let mut reordered: Value = serde_json::from_slice(&original).unwrap();
+    reordered["items"][0]["artists"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let mut loaded = reopened(&part, NOW + 1);
+    assert!(
+        !loaded
+            .verify(0, &serde_json::to_vec(&reordered).unwrap(), &endpoints)
+            .unwrap()
+    );
+    assert!(!loaded.ready());
+}
+
+#[test]
+fn legacy_album_proofs_remain_readable_but_new_credit_evidence_requires_a_fresh_read() {
+    let mut legacy = reopened(&read(1, 1), NOW + 1);
+    assert!(legacy.album_tracks()[0].artist_ids.is_empty());
+    assert!(
+        !legacy
+            .verify(
+                0,
+                &credited_page(Some("ObservedGuest")),
+                &Endpoints::default()
+            )
+            .unwrap()
+    );
+    assert!(!legacy.ready());
+    assert!(
+        legacy
+            .verify(0, &page(0, 1), &Endpoints::default())
+            .unwrap()
+    );
+    assert!(legacy.ready());
 }
 
 #[test]

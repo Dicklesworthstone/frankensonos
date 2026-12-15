@@ -113,6 +113,7 @@ fn completed_album_replacement_and_deletion_invalidate_a_warm_drill_down() {
             .save_album_tracks(
                 "spotify:album:A",
                 &[AlbumTrack {
+                    artist_ids: Vec::new(),
                     source_uri: "spotify:track:Catalog".into(),
                     title: "Catalog-only".into(),
                     disc_number: 1,
