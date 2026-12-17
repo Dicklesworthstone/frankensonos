@@ -337,9 +337,9 @@ enum Command {
         /// Retains the queue; a live input cannot be queued.
         #[arg(long, value_name = "SOURCE", conflicts_with_all = ["source_uri", "favorite", "playlist", "search", "pick", "title", "next", "queue"])]
         line_in: Option<String>,
-        /// Switch a home theater room to its own optical or HDMI TV input.
+        /// Switch a home theater room to its own optical (SPDIF) or HDMI TV input.
         /// The room must lead its group. Its queue is retained.
-        #[arg(long, conflicts_with_all = ["source_uri", "favorite", "playlist", "line_in", "search", "pick", "title", "next", "queue"])]
+        #[arg(long, visible_alias = "spdif", conflicts_with_all = ["source_uri", "favorite", "playlist", "line_in", "search", "pick", "title", "next", "queue"])]
         tv: bool,
         /// Search the library and the room's favorites, and play the best
         /// match (title words, a composer or performer, "bwv 988").
@@ -2094,10 +2094,12 @@ mod tests {
 
     #[test]
     fn tv_input_rejects_queueing_and_other_sources() {
-        assert!(matches!(
-            parse(&["play", "Den@S2", "--tv"]),
-            Command::Play { tv: true, .. }
-        ));
+        for flag in ["--tv", "--spdif"] {
+            assert!(matches!(
+                parse(&["play", "Den@S2", flag]),
+                Command::Play { tv: true, .. }
+            ));
+        }
         for extra in [
             vec!["spotify:track:abc"],
             vec!["--favorite", "News"],
@@ -2120,6 +2122,7 @@ mod tests {
         for command in [
             vec!["line-in", "Den@S1"],
             vec!["play", "Den@S1", "--tv"],
+            vec!["play", "Den@S1", "--spdif"],
             vec!["play", "Den@S1", "--line-in", "RINCON_INPUT_RIGHT"],
         ] {
             for mode in [vec!["--direct"], vec!["--daemon"]] {

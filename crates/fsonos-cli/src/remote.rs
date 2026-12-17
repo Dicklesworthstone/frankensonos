@@ -1314,14 +1314,16 @@ mod tests {
             .unwrap()
             .command;
         assert!(routable(&read));
-        let tv = crate::Cli::try_parse_from(["fsonos", "play", "Den & Study@S2", "--tv"])
-            .unwrap()
-            .command;
-        assert!(routable(&tv));
-        assert_eq!(
-            control_request(&daemon, &tv).unwrap(),
-            ("/tv-input", serde_json::json!({"zone":"Den & Study@S2"}))
-        );
+        for flag in ["--tv", "--spdif"] {
+            let tv = crate::Cli::try_parse_from(["fsonos", "play", "Den & Study@S2", flag])
+                .unwrap()
+                .command;
+            assert!(routable(&tv));
+            assert_eq!(
+                control_request(&daemon, &tv).unwrap(),
+                ("/tv-input", serde_json::json!({"zone":"Den & Study@S2"}))
+            );
+        }
         for source in ["RINCON_INPUT_RIGHT", "Music Room@S2", "turntable"] {
             let command = crate::Cli::try_parse_from([
                 "fsonos",

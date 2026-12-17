@@ -224,12 +224,14 @@ fn live_openapi_preserves_catalog_job_and_sync_response_names() {
     assert!(api.actions().is_empty());
 }
 
-fn sources() -> [Value; 4] {
+fn sources() -> [Value; 6] {
     [
         json!({"kind":"uri", "source_uri":"spotify:track:0123456789abcdefghijkl"}),
         json!({"kind":"tracks", "tracks":[{"source_uri":"spotify:track:0123456789abcdefghijkl"}]}),
         json!({"kind":"favorite", "favorite":"FV:2/1"}),
         json!({"kind":"playlist", "playlist":"SQ:1"}),
+        json!({"kind":"line_in", "source":"RINCON_INPUT"}),
+        json!({"kind":"tv_input"}),
     ]
 }
 
@@ -239,12 +241,14 @@ fn published_source_alternatives_are_exact_exclusive_wire_objects() {
     let (_, doc) = api.get("/openapi.json");
     let source = field(&doc, body(&doc, "/sources/control"), "source");
     let branches = source["oneOf"].as_array().unwrap();
-    assert_eq!(branches.len(), 4);
-    for (sample, required) in sources().into_iter().zip([
-        ["kind", "source_uri"],
-        ["kind", "tracks"],
-        ["kind", "favorite"],
-        ["kind", "playlist"],
+    assert_eq!(branches.len(), 6);
+    for (sample, (required, prop_count)) in sources().into_iter().zip([
+        (&["kind", "source_uri"][..], 3usize),
+        (&["kind", "tracks"][..], 2),
+        (&["kind", "favorite"][..], 2),
+        (&["kind", "playlist"][..], 2),
+        (&["kind", "source"][..], 2),
+        (&["kind"][..], 1),
     ]) {
         let matching: Vec<_> = branches
             .iter()
@@ -255,10 +259,7 @@ fn published_source_alternatives_are_exact_exclusive_wire_objects() {
         assert_eq!(branch["required"], json!(required));
         assert_eq!(branch["additionalProperties"], false);
         assert!(branch["properties"].get("type").is_none());
-        assert_eq!(
-            branch["properties"].as_object().unwrap().len(),
-            if sample["kind"] == "uri" { 3 } else { 2 },
-        );
+        assert_eq!(branch["properties"].as_object().unwrap().len(), prop_count);
         let decoded = serde_json::from_value::<ReviewedSource>(sample.clone()).unwrap();
         assert_eq!(
             serde_json::to_value(decoded).unwrap()["kind"],
@@ -283,13 +284,18 @@ fn every_published_request_choice_passes_http_deserialization() {
     };
     for mode in choices(&doc, "/sources/control", "mode") {
         for source in sources() {
-            denied(
-                "/sources/control",
-                json!({
-                    "zone":"Kitchen", "expected_revision":"a".repeat(64),
-                    "mode":mode, "source":source,
-                }),
-            );
+            let live_input = matches!(source["kind"].as_str(), Some("line_in" | "tv_input"));
+            let request = json!({
+                "zone":"Kitchen", "expected_revision":"a".repeat(64),
+                "mode":mode, "source":source,
+            });
+            if live_input && mode.as_str() != Some("play") {
+                let (status, reply) = api.post("/sources/control", &request);
+                assert_eq!(status, 422, "/sources/control: {request} => {reply}");
+                assert_eq!(reply["code"], "INVALID_ARGUMENT");
+            } else {
+                denied("/sources/control", request);
+            }
         }
     }
     for action in choices(&doc, "/dj/control", "action") {

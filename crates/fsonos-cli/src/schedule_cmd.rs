@@ -301,7 +301,9 @@ pub fn schedule_request(when: &str, action: &[String]) -> Result<ScheduleRequest
     };
     let named = |words: &[&str]| Some(words.join(" "));
     match words.as_slice() {
-        ["tv-input" | "tv", room @ ..] if !room.is_empty() && !room.iter().any(|w| w.starts_with("--")) => {
+        ["tv-input" | "tv" | "spdif", room @ ..]
+            if !room.is_empty() && !room.iter().any(|w| w.starts_with("--")) =>
+        {
             let request = req("tv_input", named(room), None);
             request.validate()?;
             Ok(request)
@@ -603,11 +605,18 @@ mod tests {
             ),
             ("pause", Some("Bedroom"), Some(120))
         );
-        let tv = add("daily 19:00", "tv-input Living Room@S2").unwrap();
-        assert_eq!(tv.action, "tv_input");
-        assert_eq!(tv.zone.as_deref(), Some("Living Room@S2"));
+        for phrase in [
+            "tv-input Living Room@S2",
+            "tv Living Room@S2",
+            "spdif Living Room@S2",
+        ] {
+            let tv = add("daily 19:00", phrase).unwrap();
+            assert_eq!(tv.action, "tv_input", "{phrase}");
+            assert_eq!(tv.zone.as_deref(), Some("Living Room@S2"), "{phrase}");
+        }
         for bad in [
             "tv-input",
+            "spdif",
             "tv-input Living Room --fade 15s",
             "tv-input Den --volume 15",
         ] {
