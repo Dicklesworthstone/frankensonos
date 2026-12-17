@@ -35,7 +35,7 @@ use clap::Args;
 use fsonos_api::surface::dj_sync::{LibrarySyncDto, SyncedDto};
 use fsonos_api::{ErrorCode, Failure};
 use fsonos_core::clock::{Clock, SystemClock};
-use fsonos_core::store::SqliteStore;
+use fsonos_core::store::{SqliteStore, StoreError};
 use fsonos_spotify::SpotifyError;
 use fsonos_spotify::cache::{
     AlbumContinuation, LibrarySyncDetailed, SavedLibraryProgress, continue_albums,
@@ -77,10 +77,107 @@ pub struct LibrarySync {
     settings: crate::spotify_app::Settings,
     data_dir: PathBuf,
     state: Mutex<Running>,
+    /// One persistent store connection owned by the refresh worker: reopening
+    /// `fsonos.db` on each pass while the daemon holds the same file makes
+    /// fsqlite defer redundant descriptor closes until process exit.
+    store: Arc<StoreSlot>,
     /// A refresh landed since the DJ last rebuilt its pool.
     fresh: AtomicBool,
     /// When a refresh happens and is due (the system clock by default).
     clock: Box<dyn Clock>,
+}
+
+struct CachedStore {
+    store: SqliteStore,
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
+}
+
+impl CachedStore {
+    fn open(path: &Path) -> Result<Self, StoreError> {
+        let store = SqliteStore::open(path)?;
+        Ok(Self {
+            store,
+            #[cfg(unix)]
+            identity: file_identity(path),
+        })
+    }
+
+    fn matches_path(&self, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            self.identity.is_some() && self.identity == file_identity(path)
+        }
+        #[cfg(not(unix))]
+        {
+            path.exists()
+        }
+    }
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[derive(Default)]
+pub(super) struct StoreSlot {
+    cached: Mutex<Option<CachedStore>>,
+    #[cfg(test)]
+    opens: std::sync::atomic::AtomicUsize,
+}
+
+pub(super) struct StoreLease {
+    slot: Arc<StoreSlot>,
+    cached: Option<CachedStore>,
+}
+
+impl StoreLease {
+    pub(super) fn checkout(slot: Arc<StoreSlot>, path: &Path) -> Result<Self, StoreError> {
+        let existing = slot
+            .cached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let cached = match existing {
+            Some(cached) if cached.matches_path(path) => cached,
+            _ => {
+                let opened = CachedStore::open(path)?;
+                #[cfg(test)]
+                slot.opens.fetch_add(1, Ordering::Relaxed);
+                opened
+            }
+        };
+        Ok(Self {
+            slot,
+            cached: Some(cached),
+        })
+    }
+
+    pub(super) fn store(&self) -> &SqliteStore {
+        &self.cached.as_ref().expect("checked out store").store
+    }
+
+    pub(super) fn store_mut(&mut self) -> &mut SqliteStore {
+        &mut self.cached.as_mut().expect("checked out store").store
+    }
+}
+
+impl Drop for StoreLease {
+    fn drop(&mut self) {
+        if let Some(cached) = self.cached.take() {
+            let mut guard = self
+                .slot
+                .cached
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.is_none() {
+                *guard = Some(cached);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -119,9 +216,22 @@ impl LibrarySync {
             settings,
             data_dir,
             state: Mutex::new(Running::default()),
+            store: Arc::new(StoreSlot::default()),
             fresh: AtomicBool::new(false),
             clock: Box::new(SystemClock),
         }
+    }
+
+    pub(super) fn checkout_store(&self) -> Result<StoreLease, StoreError> {
+        StoreLease::checkout(
+            Arc::clone(&self.store),
+            &self.data_dir.join(crate::daemon::DB_FILE),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn store_opens(&self) -> usize {
+        self.store.opens.load(Ordering::Relaxed)
     }
 
     /// The same refresh on `clock`.
@@ -264,6 +374,7 @@ impl LibrarySync {
     ) -> Result<ReadResult, Failure> {
         let config = self.settings.resolve(&self.data_dir)?;
         let dir = self.data_dir.clone();
+        let store_slot = Arc::clone(&self.store);
         thread::Builder::new()
             .stack_size(STACK)
             .spawn(move || {
@@ -281,11 +392,13 @@ impl LibrarySync {
                     }
                     if session.authorization_id() != authorization.as_deref() {
                         return Err(SpotifyError::Auth(
-                            "Spotify sign-in changed before the library read; retry the new sign-in"
+                            "Spotify sign-in changed before the library read; retry the refresh"
                                 .into(),
                         ));
                     }
-                    let mut store = SqliteStore::open(&dir.join(crate::daemon::DB_FILE))?;
+                    let mut lease =
+                        StoreLease::checkout(store_slot, &dir.join(crate::daemon::DB_FILE))?;
+                    let store = lease.store_mut();
                     let mut progress = None;
                     let mut progress_observed = false;
                     let result = match pass {
@@ -293,7 +406,7 @@ impl LibrarySync {
                             let attempt = sync_library_attempt_with_albums(
                                 &mut session,
                                 &cx,
-                                &mut store,
+                                store,
                                 previous_albums.as_ref(),
                             )
                             .await;
@@ -305,29 +418,24 @@ impl LibrarySync {
                             continue_playlists_with_albums(
                                 &mut session,
                                 &cx,
-                                &mut store,
+                                store,
                                 &owner,
                                 previous_albums.as_ref(),
                             )
                             .await
                         }
                         Pass::Albums(previous) => {
-                            continue_albums(&mut session, &cx, &mut store, previous.as_ref()).await
+                            continue_albums(&mut session, &cx, store, previous.as_ref()).await
                         }
                         Pass::Genres(previous) => {
-                            continue_genres(&mut session, &cx, &mut store, previous.as_ref()).await
+                            continue_genres(&mut session, &cx, store, previous.as_ref()).await
                         }
                         Pass::Followed(owner) => {
-                            continue_followed_artists(&mut session, &cx, &mut store, &owner).await
+                            continue_followed_artists(&mut session, &cx, store, &owner).await
                         }
                         Pass::Artists(previous) => {
-                            continue_artist_samples(
-                                &mut session,
-                                &cx,
-                                &mut store,
-                                previous.as_ref(),
-                            )
-                            .await
+                            continue_artist_samples(&mut session, &cx, store, previous.as_ref())
+                                .await
                         }
                     };
                     Ok(ReadResult {

@@ -5,6 +5,7 @@ use super::*;
 use crate::dj::sync::continuation::PassKind;
 use crate::dj::sync::{ReadResult, SyncedDto};
 use fsonos_core::clock::FakeClock;
+use fsonos_core::store::SqliteStore;
 use fsonos_spotify::cache::{SavedLibraryPhase, SavedLibraryProgress};
 use fsonos_spotify::client::SpotifyConfig;
 use std::path::PathBuf;
@@ -248,4 +249,66 @@ fn unknown_ownership_discards_personal_status_but_keeps_scope_and_retry_informat
     );
     assert!(!saved.retain_owner(None));
     assert!(saved.report.unwrap().missing_scope);
+}
+
+#[test]
+fn repeated_fence_checks_reuse_one_store_and_observe_live_owner_changes() {
+    let mut fixture = fixture("reuse-store");
+    for _ in 0..12 {
+        assert!(!fixture.sync.fence_recent_status(&mut fixture.saved));
+    }
+    assert_eq!(
+        fixture.sync.store_opens(),
+        1,
+        "repeated fence checks must reuse one SqliteStore handle"
+    );
+
+    // An adoption committed by the daemon's own store is observed immediately
+    // through the reused handle without opening another connection.
+    fixture
+        .store
+        .adopt_spotify_library_owner("account-b")
+        .unwrap();
+    assert!(fixture.sync.fence_recent_status(&mut fixture.saved));
+    assert!(fixture.saved.recent.report.is_none());
+    assert_eq!(fixture.sync.store_opens(), 1);
+
+    // Replacing the database file at a new inode triggers a clean reopen.
+    #[cfg(unix)]
+    {
+        fixture.store.close().unwrap();
+        let db = fixture.directory.join(crate::daemon::DB_FILE);
+        for suffix in ["-wal", "-shm", "-wal-cert", "-fsqlite-ns-use"] {
+            let sidecar = PathBuf::from(format!("{}{suffix}", db.display()));
+            if sidecar.exists() {
+                let moved = PathBuf::from(format!("{}{suffix}.prev", db.display()));
+                let _ = std::fs::rename(&sidecar, &moved);
+            }
+        }
+        let replacement_path = fixture.directory.join("fsonos-replacement.db");
+        let mut replacement = SqliteStore::open(&replacement_path).unwrap();
+        let (owner_c, _) = replacement
+            .adopt_spotify_library_owner("account-c")
+            .unwrap();
+        replacement.close().unwrap();
+        std::fs::rename(&replacement_path, &db).unwrap();
+
+        fixture.saved.recent.accept(
+            RecentListening {
+                owner: Some(owner_c.owner_id.clone()),
+                generation: Some(owner_c.generation),
+                checked_at: Some(NOW),
+                received: 1,
+                accepted: 1,
+                ..RecentListening::default()
+            },
+            NOW,
+        );
+        assert!(!fixture.sync.fence_recent_status(&mut fixture.saved));
+        assert_eq!(
+            fixture.sync.store_opens(),
+            2,
+            "replacing the database inode must reopen cleanly"
+        );
+    }
 }

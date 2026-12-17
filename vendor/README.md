@@ -111,6 +111,22 @@ API answers (`fsonos_mcp::tool_error`). Terminal framework errors, the
 2024-11-05 result (text only, as for successes) and every tool with an
 `outputSchema` are unchanged.
 
+## Readiness-gated idle accept loops
+
+Both `fastmcp-server`'s HTTP/WebSocket accept loops (`HTTP_ACCEPT_CANCEL_POLL = 20 ms`)
+and `fastapi-http`'s concurrent accept loops (`accept_poll_interval = 50 ms`) previously
+wrapped `TcpListener::accept()` in a short `asupersync::time::timeout(...)`. Because
+`asupersync 0.5.0`'s `TcpListener::poll_accept` treats repeated `WouldBlock` polls within
+its 50 ms `ACCEPT_STORM_WINDOW` as an accept storm and schedules additive retry timers on
+`accept_waiters`, an idle MCP listener crossed the storm threshold after ~1.3 s and
+entered a self-amplifying timer/eventfd-write storm (~130% CPU and thousands of `write`
+syscalls/s). The local patch replaces those timeout-repolled accepts with a
+readiness-gated `poll_fn` wait (`accept_until_cancelled` in `fastmcp-server`,
+`accept_until_stop` in `fastapi-http`) that arms `listener.accept()` once and only
+re-polls it when the reactor signals readiness, while periodic 200-250 ms timer ticks
+handle cancellation, session reaping, and finished-handle cleanup without touching the
+listener socket.
+
 ## Regression coverage
 
 `crates/fsonos-cli/tests/e2e_announce.rs` sends a WAV with two MiB of metadata

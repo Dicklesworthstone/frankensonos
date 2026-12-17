@@ -106,28 +106,37 @@ pub fn policy(data_dir: &Path) -> Result<Policy, Failure> {
 pub fn surface(global: &GlobalArgs, policy: Policy) -> Result<Surface, Failure> {
     // Stdio may forward every call. Read this host's seed file only when
     // a survey actually runs here, and use its current contents.
+    let known = global.data_dir().map(crate::known_players::Cache::new);
     let discover_config = global.clone();
+    let discover_known = known.clone();
     let discovery: fsonos_api::surface::DiscoverySurvey = Box::new(move |transport| {
         let seeds = discover_config.seed_addrs()?;
-        let data_dir = discover_config.data_dir();
-        let known = crate::known_players::remembered_households(data_dir.as_deref());
+        let players = discover_known
+            .as_ref()
+            .map_or_else(Vec::new, crate::known_players::Cache::remembered_households);
         let found = fsonos_core::inventory::discover_with_diagnostics(
             transport,
             &seeds,
-            &known,
+            &players,
             discover_config.wait(),
         )?;
-        crate::known_players::remember_survey(data_dir.as_deref(), &found);
+        if let Some(cache) = &discover_known {
+            cache.remember_survey(&found);
+        }
         Ok(found)
     });
     let survey_config = global.clone();
+    let survey_known = known;
     let survey: fsonos_api::surface::Survey = Box::new(move |transport| {
         let seeds = survey_config.seed_addrs()?;
-        let data_dir = survey_config.data_dir();
         let found = fsonos_core::inventory::survey_known_first(
             transport,
             &seeds,
-            || crate::known_players::remembered(data_dir.as_deref()),
+            || {
+                survey_known
+                    .as_ref()
+                    .map_or_else(Vec::new, crate::known_players::Cache::remembered)
+            },
             survey_config.wait(),
         )?;
         Ok(found.households)
@@ -155,8 +164,13 @@ pub fn live_surface(
     library: Option<Arc<LibrarySync>>,
 ) -> Result<(Surface, Arc<Live>), Failure> {
     let seeds = global.seed_addrs()?;
-    let data_dir = global.data_dir();
-    let remembered = move || crate::known_players::remembered(data_dir.as_deref());
+    let known = global.data_dir().map(crate::known_players::Cache::new);
+    let known_for_remembered = known.clone();
+    let remembered = move || {
+        known_for_remembered
+            .as_ref()
+            .map_or_else(Vec::new, crate::known_players::Cache::remembered)
+    };
     let wait = global.wait();
     let network = global.network()?;
     // The players fetch announcement clips from the event listener.
@@ -165,8 +179,9 @@ pub fn live_surface(
         callback_port: events_port,
         media: Some(files),
         remembered: remembered(),
-        // Each survey's players are remembered for the next start.
-        surveyed: crate::known_players::remembering(global),
+        // Each survey's players are remembered for the next start, reusing one
+        // store connection across both reads and writes.
+        surveyed: known.as_ref().map(crate::known_players::Cache::surveyed),
         ..LiveConfig::new(seeds.clone())
     };
     let live = Arc::new(Live::start_with(

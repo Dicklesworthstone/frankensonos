@@ -118,6 +118,35 @@ pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Default read buffer size in bytes.
 pub const DEFAULT_READ_BUFFER_SIZE: usize = 8192;
 
+enum AcceptWait {
+    Accepted(io::Result<(TcpStream, SocketAddr)>),
+    Reap,
+    Stop,
+}
+
+struct AcceptReadinessWaker {
+    ready: AtomicBool,
+    outer: Mutex<Option<std::task::Waker>>,
+}
+
+impl std::task::Wake for AcceptReadinessWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ready.store(true, Ordering::Release);
+        if let Some(waker) = self
+            .outer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            waker.wake();
+        }
+    }
+}
+
 /// Default maximum connections (0 = unlimited).
 pub const DEFAULT_MAX_CONNECTIONS: usize = 0;
 
@@ -2102,7 +2131,7 @@ impl TcpServer {
     ) -> Result<(), ServerError> {
         let runtime_handle = Runtime::current_handle()
             .expect("serve_app_concurrent must be called inside an asupersync runtime");
-        let accept_poll_interval = Duration::from_millis(50);
+        let accept_poll_interval = Duration::from_millis(250);
 
         loop {
             self.cleanup_completed_handles(cx).await;
@@ -2113,20 +2142,23 @@ impl TcpServer {
                 return Ok(());
             }
 
-            let accept_future = Box::pin(listener.accept());
-            let (mut stream, peer_addr) =
-                match timeout(current_time(), accept_poll_interval, accept_future).await {
-                    Ok(Ok(conn)) => conn,
-                    Ok(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    Ok(Err(e)) => {
-                        cx.trace(&format!("Accept error: {e}"));
-                        if is_fatal_accept_error(&e) {
-                            return Err(ServerError::Io(e));
-                        }
-                        continue;
+            let (mut stream, peer_addr) = match self
+                .accept_until_stop(cx, &listener, accept_poll_interval)
+                .await
+            {
+                AcceptWait::Accepted(Ok(conn)) => conn,
+                AcceptWait::Accepted(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    continue;
+                }
+                AcceptWait::Accepted(Err(e)) => {
+                    cx.trace(&format!("Accept error: {e}"));
+                    if is_fatal_accept_error(&e) {
+                        return Err(ServerError::Io(e));
                     }
-                    Err(_elapsed) => continue,
-                };
+                    continue;
+                }
+                AcceptWait::Reap | AcceptWait::Stop => continue,
+            };
 
             if !self.try_acquire_connection() {
                 cx.trace(&format!(
@@ -2307,7 +2339,7 @@ impl TcpServer {
     {
         let runtime_handle = Runtime::current_handle()
             .expect("serve_concurrent must be called inside an asupersync runtime");
-        let accept_poll_interval = Duration::from_millis(50);
+        let accept_poll_interval = Duration::from_millis(250);
 
         loop {
             self.cleanup_completed_handles(cx).await;
@@ -2319,24 +2351,25 @@ impl TcpServer {
                 return Ok(());
             }
 
-            // Poll accept periodically so shutdown is observed promptly even
-            // when the listener is otherwise idle.
-            let accept_future = Box::pin(listener.accept());
-            let (mut stream, peer_addr) =
-                match timeout(current_time(), accept_poll_interval, accept_future).await {
-                    Ok(Ok(conn)) => conn,
-                    Ok(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                        continue;
+            // Wait on reactor readiness while checking shutdown periodically
+            // without re-polling `accept()` on timer wakeups.
+            let (mut stream, peer_addr) = match self
+                .accept_until_stop(cx, &listener, accept_poll_interval)
+                .await
+            {
+                AcceptWait::Accepted(Ok(conn)) => conn,
+                AcceptWait::Accepted(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    continue;
+                }
+                AcceptWait::Accepted(Err(e)) => {
+                    cx.trace(&format!("Accept error: {e}"));
+                    if is_fatal_accept_error(&e) {
+                        return Err(ServerError::Io(e));
                     }
-                    Ok(Err(e)) => {
-                        cx.trace(&format!("Accept error: {e}"));
-                        if is_fatal_accept_error(&e) {
-                            return Err(ServerError::Io(e));
-                        }
-                        continue;
-                    }
-                    Err(_elapsed) => continue,
-                };
+                    continue;
+                }
+                AcceptWait::Reap | AcceptWait::Stop => continue,
+            };
 
             // Check connection limit before processing
             if !self.try_acquire_connection() {
@@ -2458,6 +2491,63 @@ impl TcpServer {
                 eprintln!("Connection error from {peer_addr}: {e}");
             }
         })
+    }
+
+    fn has_finished_connection_handles(&self) -> bool {
+        self.connection_handles
+            .lock()
+            .is_ok_and(|handles| handles.iter().any(JoinHandle::is_finished))
+    }
+
+    async fn accept_until_stop(
+        &self,
+        cx: &Cx,
+        listener: &TcpListener,
+        poll_interval: Duration,
+    ) -> AcceptWait {
+        let mut accept_fut = std::pin::pin!(listener.accept());
+        let readiness = Arc::new(AcceptReadinessWaker {
+            ready: AtomicBool::new(true),
+            outer: Mutex::new(None),
+        });
+        let accept_waker = std::task::Waker::from(Arc::clone(&readiness));
+        let mut sleep_fut = std::pin::pin!(asupersync::time::sleep(current_time(), poll_interval));
+        std::future::poll_fn(|task_cx| {
+            {
+                let mut outer = readiness
+                    .outer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !outer
+                    .as_ref()
+                    .is_some_and(|existing| existing.will_wake(task_cx.waker()))
+                {
+                    *outer = Some(task_cx.waker().clone());
+                }
+            }
+            if cx.is_cancel_requested() || self.is_draining() {
+                return Poll::Ready(AcceptWait::Stop);
+            }
+            if readiness.ready.swap(false, Ordering::AcqRel) {
+                let mut accept_cx = std::task::Context::from_waker(&accept_waker);
+                if let Poll::Ready(accepted) = accept_fut.as_mut().poll(&mut accept_cx) {
+                    return Poll::Ready(AcceptWait::Accepted(accepted));
+                }
+            }
+            loop {
+                if sleep_fut.as_mut().poll(task_cx).is_pending() {
+                    return Poll::Pending;
+                }
+                if cx.is_cancel_requested() || self.is_draining() {
+                    return Poll::Ready(AcceptWait::Stop);
+                }
+                if self.has_finished_connection_handles() {
+                    return Poll::Ready(AcceptWait::Reap);
+                }
+                sleep_fut.set(asupersync::time::sleep(current_time(), poll_interval));
+            }
+        })
+        .await
     }
 
     fn take_finished_connection_handles(&self) -> Vec<JoinHandle<()>> {

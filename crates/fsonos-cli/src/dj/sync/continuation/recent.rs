@@ -3,16 +3,17 @@
 //! enrichment turn or changes the last full-library publication timestamp.
 
 use super::{Checkpoint, LibrarySync, Running, load, store_failure, write};
-use crate::dj::sync::{STACK, failure};
+use crate::dj::sync::{STACK, StoreLease, failure};
 use asupersync::{Cx, http::Client};
 use fsonos_api::surface::dj_sync::RecentListeningDto;
 use fsonos_api::{ErrorCode, Failure};
-use fsonos_core::store::{SpotifyLibraryOwner, SqliteStore, Store};
+use fsonos_core::store::{SpotifyLibraryOwner, Store};
 use fsonos_spotify::SpotifyError;
 use fsonos_spotify::client::TokenCache;
 use fsonos_spotify::recent::{RecentListening, refresh_recent_listening};
 use fsonos_spotify::session::Session;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 
@@ -139,8 +140,9 @@ impl LibrarySync {
         if !saved.recent.owner_bound() {
             return false;
         }
-        let owner = SqliteStore::open(&self.data_dir.join(crate::daemon::DB_FILE))
-            .and_then(|store| store.spotify_library_owner())
+        let owner = self
+            .checkout_store()
+            .and_then(|lease| lease.store().spotify_library_owner())
             .ok()
             .flatten();
         saved.recent.retain_owner(owner.as_ref())
@@ -214,6 +216,7 @@ impl LibrarySync {
     fn read_recent(&self, now: i64, authorization: Option<String>) -> Result<Read, Failure> {
         let config = self.settings.resolve(&self.data_dir)?;
         let dir = self.data_dir.clone();
+        let store_slot = Arc::clone(&self.store);
         thread::Builder::new()
             .stack_size(STACK)
             .spawn(move || {
@@ -235,8 +238,10 @@ impl LibrarySync {
                                 .into(),
                         ));
                     }
-                    let mut store = SqliteStore::open(&dir.join(crate::daemon::DB_FILE))?;
-                    let result = refresh_recent_listening(&mut session, &cx, &mut store, now).await;
+                    let mut lease =
+                        StoreLease::checkout(store_slot, &dir.join(crate::daemon::DB_FILE))?;
+                    let result =
+                        refresh_recent_listening(&mut session, &cx, lease.store_mut(), now).await;
                     Ok(Read {
                         result,
                         retry_after: session.retry_after_secs(),

@@ -7,7 +7,7 @@ use fsonos_core::store::{SqliteStore, Store};
 use fsonos_types::HouseholdId;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::config::GlobalArgs;
@@ -158,9 +158,145 @@ pub fn remember_survey(data_dir: Option<&Path>, found: &fsonos_core::inventory::
     }
 }
 
+/// One reusable store handle for remembered player hints and post-survey
+/// writes. Reopening `fsonos.db` on every survey while a daemon holds the same
+/// file causes fsqlite to defer closing redundant descriptors for the lifetime
+/// of the process.
+#[derive(Clone)]
+pub struct Cache {
+    data_dir: PathBuf,
+    store: Arc<Mutex<Option<CachedStore>>>,
+    #[cfg(test)]
+    opens: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct CachedStore {
+    store: SqliteStore,
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
+}
+
+impl CachedStore {
+    fn open(data_dir: &Path) -> Result<Self, String> {
+        let store = open(data_dir)?;
+        Ok(Self {
+            store,
+            #[cfg(unix)]
+            identity: file_identity(&data_dir.join(DB_FILE)),
+        })
+    }
+
+    fn matches_path(&self, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            self.identity.is_some() && self.identity == file_identity(path)
+        }
+        #[cfg(not(unix))]
+        {
+            path.exists()
+        }
+    }
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+impl Cache {
+    /// A lazy, reusable known-players store rooted in `data_dir`.
+    #[must_use]
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            store: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    /// Household and member identities cached in this data directory.
+    /// Does not create an empty database file before the first write.
+    #[must_use]
+    pub fn remembered_households(&self) -> Vec<HouseholdState> {
+        let db = self.data_dir.join(DB_FILE);
+        let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() && !db.exists() {
+            return Vec::new();
+        }
+        match self.ensure_open(&mut guard, &db) {
+            Ok(store) => cached_households(store),
+            Err(e) => {
+                tracing::warn!("no remembered players: the store: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Known-first survey addresses cached in this data directory.
+    #[must_use]
+    pub fn remembered(&self) -> Vec<IpAddr> {
+        addresses(self.remembered_households())
+    }
+
+    /// Remember `households` using the cached store handle.
+    pub fn remember(&self, households: &[HouseholdState]) {
+        let db = self.data_dir.join(DB_FILE);
+        let mut guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        match self.ensure_open(&mut guard, &db) {
+            Ok(store) => remember(store, households, now()),
+            Err(e) => tracing::warn!("the players found were not remembered: the store: {e}"),
+        }
+    }
+
+    /// Remember speaker addresses and room completions after a standalone survey.
+    pub fn remember_survey(&self, found: &fsonos_core::inventory::Survey) {
+        crate::completions::remember_rooms(
+            &self.data_dir,
+            found
+                .households
+                .iter()
+                .flat_map(|h| h.rooms.iter().map(|r| r.name.clone())),
+        );
+        if !found.households.is_empty() {
+            self.remember(&found.households);
+        }
+    }
+
+    /// Live-model callback that reuses this cache's single store connection.
+    #[must_use]
+    pub fn surveyed(&self) -> Surveyed {
+        let cache = self.clone();
+        Arc::new(move |households: &[HouseholdState]| cache.remember(households))
+    }
+
+    fn ensure_open<'a>(
+        &self,
+        guard: &'a mut Option<CachedStore>,
+        db: &Path,
+    ) -> Result<&'a mut SqliteStore, String> {
+        let reusable = guard.as_ref().is_some_and(|cached| cached.matches_path(db));
+        if !reusable {
+            *guard = Some(CachedStore::open(&self.data_dir)?);
+            #[cfg(test)]
+            self.opens
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(&mut guard.as_mut().expect("cached known-players store").store)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_opens(&self) -> usize {
+        self.opens.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// What the live model calls after each survey that found the households
 /// (see `fsonos_core::live::LiveConfig::surveyed`): it remembers them in the
 /// data directory's store, kept open. `None` without a store.
+#[allow(dead_code)]
 pub fn remembering(global: &GlobalArgs) -> Option<Surveyed> {
     let store: Box<dyn Store + Send> = match open(&global.data_dir()?) {
         Ok(store) => Box::new(store),
@@ -409,6 +545,37 @@ mod tests {
         assert_eq!(
             kept,
             ["192.0.2.32", "192.0.2.33", "192.0.2.42"].map(|ip| ip.parse::<IpAddr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn cache_reuses_one_store_across_surveys_and_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        assert!(cache.remembered().is_empty());
+        assert_eq!(
+            cache.store_opens(),
+            0,
+            "reading before any database exists must not create one"
+        );
+
+        // Hold an external store open as the daemon does while the cache runs
+        // repeated survey writes and reads.
+        let _daemon_store = SqliteStore::open(&dir.path().join(DB_FILE)).unwrap();
+        for n in 10_u8..20_u8 {
+            let house = HouseholdState {
+                id: Some(HouseholdId("Sonos_cache".into())),
+                players: vec![player("RINCON_000000000000001400", &format!("192.0.2.{n}"))],
+                ..HouseholdState::default()
+            };
+            cache.remember(&[house]);
+            let ips = cache.remembered();
+            assert_eq!(ips, vec![format!("192.0.2.{n}").parse::<IpAddr>().unwrap()]);
+        }
+        assert_eq!(
+            cache.store_opens(),
+            1,
+            "repeated survey saves and reads must reuse one SqliteStore handle"
         );
     }
 }

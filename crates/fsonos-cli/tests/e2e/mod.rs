@@ -689,6 +689,12 @@ impl Daemon {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// The daemon's OS process id.
+    #[allow(dead_code)]
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Send SIGINT and wait up to `timeout` for the exit code.
     pub fn interrupt(&mut self, timeout: Duration) -> Option<i32> {
         let _ = Command::new("kill")

@@ -30,11 +30,10 @@ use fastmcp_protocol::protocol_policy::ProtocolPolicy;
 
 use super::super::HttpSecurityPolicy;
 use crate::{
-    BoundHttpServer, HTTP_ACCEPT_CANCEL_POLL, HttpConnectionChildren,
-    HttpListenerShutdown, HttpNonquiescentShutdown, HttpServerShutdown,
-    MODERN_HTTP_SESSION_REAP_INTERVAL, Server, detach_live_modern_http_sessions,
-    expire_live_modern_http_sessions, finish_live_modern_http_sessions,
-    take_unsettled_retired_modern_http_dispatches,
+    BoundHttpServer, HTTP_ACCEPT_IDLE_CHECK, HttpConnectionChildren, HttpListenerShutdown,
+    HttpNonquiescentShutdown, HttpServerShutdown, MODERN_HTTP_SESSION_REAP_INTERVAL, Server,
+    accept_until_cancelled, detach_live_modern_http_sessions, expire_live_modern_http_sessions,
+    finish_live_modern_http_sessions, take_unsettled_retired_modern_http_dispatches,
 };
 
 /// Finite TLS-handshake, request-read and individual response-write bounds.
@@ -283,11 +282,13 @@ impl BoundSecuredHttpServer {
             let result = loop {
                 children.reap_finished();
                 if cx.checkpoint().is_err() { break Ok(()); }
-                let accepted = match asupersync::time::timeout(
-                    cx.now(), HTTP_ACCEPT_CANCEL_POLL, bound.listener.accept(),
-                ).await {
-                    Ok(accepted) => accepted,
-                    Err(_) => continue,
+                let Some(accepted) = accept_until_cancelled(
+                    &bound.listener,
+                    cx,
+                    HTTP_ACCEPT_IDLE_CHECK,
+                    || children.reap_finished(),
+                ).await else {
+                    break Ok(());
                 };
                 let (stream, _) = match accepted {
                     Ok(connection) => connection,

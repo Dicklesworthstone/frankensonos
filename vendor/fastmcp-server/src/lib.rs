@@ -624,6 +624,89 @@ const HTTP_TERMINAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// listens otherwise keep their writers parked until fixture teardown
 /// burns `HTTP_TERMINAL_DRAIN_TIMEOUT`.
 const HTTP_ACCEPT_CANCEL_POLL: Duration = Duration::from_millis(20);
+/// Poll interval for checking listener cancellation and session reaping while
+/// `accept` waits on reactor readiness. Kept well above asupersync's 50 ms
+/// accept-storm window and paired with readiness-gated polling so an idle
+/// listener never re-polls `accept()` on timer wakeups.
+pub(crate) const HTTP_ACCEPT_IDLE_CHECK: Duration = Duration::from_millis(200);
+
+struct AcceptReadinessWaker {
+    ready: AtomicBool,
+    outer: Mutex<Option<std::task::Waker>>,
+}
+
+impl std::task::Wake for AcceptReadinessWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ready.store(true, Ordering::Release);
+        if let Some(waker) = self
+            .outer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            waker.wake();
+        }
+    }
+}
+
+/// Wait for an inbound TCP connection while checking cancellation and running
+/// periodic maintenance (`on_tick`) without re-polling `listener.accept()` on
+/// timer wakeups.
+pub(crate) async fn accept_until_cancelled<F>(
+    listener: &asupersync::net::TcpListener,
+    cx: &Cx,
+    idle_check: Duration,
+    mut on_tick: F,
+) -> Option<std::io::Result<(asupersync::net::TcpStream, SocketAddr)>>
+where
+    F: FnMut(),
+{
+    let mut accept_fut = std::pin::pin!(listener.accept());
+    let readiness = Arc::new(AcceptReadinessWaker {
+        ready: AtomicBool::new(true),
+        outer: Mutex::new(None),
+    });
+    let accept_waker = std::task::Waker::from(Arc::clone(&readiness));
+    let mut sleep_fut = std::pin::pin!(asupersync::time::sleep(cx.now(), idle_check));
+    std::future::poll_fn(|task_cx| {
+        {
+            let mut outer = readiness
+                .outer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !outer
+                .as_ref()
+                .is_some_and(|existing| existing.will_wake(task_cx.waker()))
+            {
+                *outer = Some(task_cx.waker().clone());
+            }
+        }
+        if cx.checkpoint().is_err() {
+            return std::task::Poll::Ready(None);
+        }
+        if readiness.ready.swap(false, Ordering::AcqRel) {
+            let mut accept_cx = std::task::Context::from_waker(&accept_waker);
+            if let std::task::Poll::Ready(accepted) = accept_fut.as_mut().poll(&mut accept_cx) {
+                return std::task::Poll::Ready(Some(accepted));
+            }
+        }
+        loop {
+            if sleep_fut.as_mut().poll(task_cx).is_pending() {
+                return std::task::Poll::Pending;
+            }
+            on_tick();
+            if cx.checkpoint().is_err() {
+                return std::task::Poll::Ready(None);
+            }
+            sleep_fut.set(asupersync::time::sleep(cx.now(), idle_check));
+        }
+    })
+    .await
+}
 /// Bound the public HTTP lifecycle's cooperative connection drain.  A
 /// synchronous handler which ignores cancellation cannot be preempted, so a
 /// timeout returns a caller-owned handle retaining its still-live child.
@@ -7127,15 +7210,22 @@ impl BoundHttpServer {
                 }
                 #[cfg(test)]
                 lib_unit_tests::record_live_http_listener_wait();
-                let accepted = match asupersync::time::timeout(
-                    cx.now(),
-                    HTTP_ACCEPT_CANCEL_POLL,
-                    self.listener.accept(),
+                let Some(accepted) = accept_until_cancelled(
+                    &self.listener,
+                    cx,
+                    HTTP_ACCEPT_IDLE_CHECK,
+                    || {
+                        connection_children.reap_finished();
+                        let now = cx.now();
+                        if now.duration_since(last_session_reap) >= reap_interval_nanos {
+                            last_session_reap = now;
+                            expire_live_modern_http_sessions(&self.modern_sessions);
+                        }
+                    },
                 )
                 .await
-                {
-                    Ok(accepted) => accepted,
-                    Err(_) => continue,
+                else {
+                    break Ok(());
                 };
                 let (stream, peer_addr) = match accepted {
                     Ok(connection) => connection,
@@ -7415,15 +7505,15 @@ impl BoundWebSocketServer {
             if cx.checkpoint().is_err() {
                 break Ok(());
             }
-            let accepted = match asupersync::time::timeout(
-                cx.now(),
-                WEBSOCKET_ACCEPT_CANCEL_POLL,
-                self.listener.accept(),
+            let Some(accepted) = accept_until_cancelled(
+                &self.listener,
+                cx,
+                HTTP_ACCEPT_IDLE_CHECK,
+                || children.reap_finished(),
             )
             .await
-            {
-                Ok(accepted) => accepted,
-                Err(_) => continue,
+            else {
+                break Ok(());
             };
             let (stream, _) = match accepted {
                 Ok(connection) => connection,
